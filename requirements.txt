@@ -5,6 +5,9 @@ fastapi
 numpy
 opencv-python
 Pillow
+# provides `Crypto.Cipher` — imported by lgrgs_api/client/battle_crypto at load
+# time, so it is a hard dependency, not an optional extra
+pycryptodome
 pure-python-adb
 pyperclip
 pystray
@@ -13,3 +16,11 @@ requests
 tesserocr
 ttkbootstrap
 uvicorn
+
+# Optional: only needed for the capture / reverse-engineering tooling in
+# lgrgs_api/capture and lgrgs_api/analysis. The bot and the web panel run fine
+# without them.
+# capstone
+# mitmproxy
+# msgpack
+

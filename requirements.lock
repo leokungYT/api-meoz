@@ -16,8 +16,10 @@ opentelemetry-api==1.46.1
 pillow==13.0.0
 pure-python-adb==0.3.0.dev0
 pycparser==3.12
+pycryptodome==4.7.0
 pydantic==2.14.4
 pydantic_core==2.50.5
+pyflakes==4.1.0
 pyperclip==1.11.0
 pystray==0.19.5
 RapidFuzz==3.14.7

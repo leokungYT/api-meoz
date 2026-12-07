@@ -119,6 +119,14 @@ def _find_vpn_cli():
         p = os.path.join(d, "expressvpnctl.exe")
         if os.path.exists(p):
             return p
+    # ExpressVPN 12.x puts the ctl binary in the install root, and some builds
+    # nest it deeper — glob both trees before giving up.
+    import glob as _glob
+    for pat in (r"C:\Program Files\ExpressVPN\**\expressvpnctl.exe",
+                r"C:\Program Files (x86)\ExpressVPN\**\expressvpnctl.exe"):
+        hits = _glob.glob(pat, recursive=True)
+        if hits:
+            return hits[0]
     import shutil as _sh
     return _sh.which("expressvpnctl.exe")
 
@@ -161,9 +169,21 @@ def _vpn_fetch_locations():
     print(f"[vpn] loaded {len(VPN_LOCATIONS)} rare regions")
 
 def _vpn_is_connected():
+    """True only when the status line says so.
+
+    The old check was ``"connected" in out and "not connected" not in out``,
+    which matches "Disconnected" (substring) and also matches the unrelated
+    line "Network Lock: enabled when connected" — so it reported connected
+    while disconnected, and every failed swap looked like a success.
+    """
     rc, out = _vpn_run(["status"], timeout=30)
-    low = out.lower()
-    return rc == 0 and "connected" in low and "not connected" not in low
+    if rc != 0:
+        return False
+    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+    low = first.lower()
+    if low.startswith("disconnected") or low.startswith("not connected"):
+        return False
+    return low.startswith("connected")
 
 def _pick_next_location():
     if not VPN_LOCATIONS: return None
@@ -174,36 +194,61 @@ def _pick_next_location():
 def _ensure_swap_bot_running():
     _vpn_fetch_locations()
 
-def _rotate_ip(reason: str, wait_sec: int = 15) -> bool:
-    """Connect to a rare country via expressvpnctl, in-process.
-    Returns True if rotation attempted successfully."""
+_ROTATE_COOLOFF = 45  # seconds between real reconnects
+
+def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
+    """Reconnect to a different rare region via expressvpnctl, in-process.
+
+    ``log`` gets one line per step so the panel shows whether the swap actually
+    happened. The previous version only printed to stdout, which made a dead
+    rotator look exactly like a working one.
+
+    The cool-off now sleeps *then* rotates. It used to sleep and return False
+    without touching the connection, so every retry inside the window rode the
+    same banned IP while the caller believed it had rotated.
+    """
+    def _say(msg: str):
+        print(f"[vpn] {msg}")
+        if log:
+            try: log(msg)
+            except Exception: pass
+
     with _rotate_lock:
         import time as _t
-        gap = _t.time() - _last_rotate[0]
-        if gap < 60:  # cool-off: ride the previous swap
-            remain = int(60 - gap)
-            print(f"[vpn] skip rotate ({gap:.0f}s ago) — waiting {remain}s")
-            _t.sleep(remain)
-            return False
         if not VPN_CLI:
-            print(f"[vpn] no CLI — skip ({reason})"); return False
+            _say("no expressvpnctl.exe found — VPN swap unavailable")
+            return False
+        if not VPN_LOCATIONS:
+            _vpn_fetch_locations()          # startup fetch may have failed
+        if not VPN_LOCATIONS:
+            _say("no regions loaded — cannot rotate")
+            return False
+
+        gap = _t.time() - _last_rotate[0]
+        if gap < _ROTATE_COOLOFF:
+            remain = int(_ROTATE_COOLOFF - gap) + 1
+            _say(f"cool-off ({gap:.0f}s since last swap) — wait {remain}s")
+            _t.sleep(remain)
+
         loc = _pick_next_location()
         if not loc:
-            print("[vpn] no locations loaded"); return False
-        print(f"[vpn] rotate: {reason} → connect {loc}")
-        # best-effort disconnect first (ignore result)
+            _say("no candidate region — cannot rotate")
+            return False
+
+        _say(f"rotate ({reason}) → {loc}")
         _vpn_run(["disconnect"], timeout=30)
         rc, out = _vpn_run(["connect", loc], timeout=180)
         ok = (rc == 0 and _vpn_is_connected())
-        _recent_locs.append(loc)
-        del _recent_locs[:-8]  # keep last 8
         _last_rotate[0] = _t.time()
         if not ok:
-            print(f"[vpn] connect {loc} FAILED: {out[:150]}")
+            _say(f"connect {loc} FAILED: {out.strip()[:150]}")
             return False
-        print(f"[vpn] connected: {loc}")
+
+        _recent_locs.append(loc)
+        del _recent_locs[:-8]
+        _say(f"connected: {loc}")
     import time as _t
-    _t.sleep(max(5, int(wait_sec)))  # let route settle before caller retries
+    _t.sleep(max(3, int(wait_sec)))  # let the route settle before caller retries
     return True
 
 def _is_ipban(exc) -> bool:
@@ -225,7 +270,10 @@ def _retry_on_ipban(jid, label, fn, max_tries=4):
         except Exception as exc:
             if _is_ipban(exc) and attempt < max_tries - 1:
                 _job_log(jid, f"  {label}: IP ban ({str(exc)[:60]}) — rotate VPN #{attempt+1}")
-                _rotate_ip(f"web_app:{label}")
+                rotated = _rotate_ip(f"web_app:{label}",
+                                     log=lambda m: _job_log(jid, f"     [vpn] {m}"))
+                if not rotated:
+                    time.sleep(10)   # don't hammer the same banned IP
                 continue
             return False, exc
     return False, None
@@ -558,6 +606,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     out = None
                     final_error = None
                     funds_out = False
+                    pull_403 = 0
 
                     while True:
                         try:
@@ -570,8 +619,16 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         except Exception as exc:
                             msg = str(exc)
                             if _is_403(exc):
-                                _job_log(jid, f"  [r{round_n}] pull 403 — rotate VPN")
-                                _rotate_ip("web_app:pull-403")
+                                pull_403 += 1
+                                if pull_403 > 8:
+                                    _job_log(jid, f"  [r{round_n}] 403 ติดกัน {pull_403-1} ครั้ง — ยอมแพ้รอบนี้")
+                                    final_error = msg
+                                    break
+                                _job_log(jid, f"  [r{round_n}] pull 403 ({pull_403}/8) — rotate VPN")
+                                rotated = _rotate_ip("web_app:pull-403",
+                                                     log=lambda m: _job_log(jid, f"     [vpn] {m}"))
+                                if not rotated:
+                                    time.sleep(15)   # no swap happened; back off instead of spinning
                                 continue
                             # 104203 = no ticket of this type left.
                             # 104107 = currency short; server sends playErrorPrice/gachaPrice.
@@ -633,7 +690,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 st = runner.status(name)
                 left_ruby = st.get("ruby")
                 left_tk = (st.get("tickets") or {}).get("total")
-                _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk} · ใช้ไป ruby={pre_ruby-left_ruby if pre_ruby is not None and left_ruby is not None else '?'} ตั๋ว={pre_tk-left_tk if pre_tk is not None and left_tk is not None else '?'}")
+                # tickets granted by the claim pass can land after the pre-snapshot,
+                # which used to print a negative "used" figure — clamp and say so
+                used_ruby = max(0, pre_ruby - left_ruby) if None not in (pre_ruby, left_ruby) else "?"
+                used_tk = max(0, pre_tk - left_tk) if None not in (pre_tk, left_tk) else "?"
+                _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk}"
+                              f" · ใช้ไป ruby={used_ruby} ตั๋ว={used_tk}")
             except Exception: pass
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
