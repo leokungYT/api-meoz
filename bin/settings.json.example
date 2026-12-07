@@ -1,0 +1,13 @@
+{
+  "window_geometry": "1133x619+200+200",
+  "schedule": {
+    "start_en": 0,
+    "stop_en": 0,
+    "start_h": "11",
+    "start_m": "57",
+    "stop_h": "12",
+    "stop_m": "00",
+    "mode": ""
+  },
+  "theme": "Garnet"
+}

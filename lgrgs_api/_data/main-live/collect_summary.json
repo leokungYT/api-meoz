@@ -1,0 +1,460 @@
+{
+  "meta": {
+    "account": "main",
+    "mid": "T0FF001YGCFL",
+    "level": 1,
+    "collected_at": "2026-12-06T08:58:51",
+    "ok": 38,
+    "failed": 16
+  },
+  "endpoints": {
+    "login": {
+      "ok": true,
+      "path": "/login",
+      "shape": {
+        "id": "r1mzyvlmy8ifofku8b9iax3d1l4ccmg",
+        "mid": "T0FF001YGCFL",
+        "rsn": "70f62ce5",
+        "userType": "GUEST",
+        "tutorialStep": "{dict x67}",
+        "level": 1,
+        "clientNetworkSetting": "{dict x7}",
+        "ruby": "{dict x7}",
+        "coin": "{dict x7}",
+        "lastStageCode": "st01",
+        "termsRecheckRecord": "TH:2508181200",
+        "guildMaster": false,
+        "isNew": false,
+        "block": false,
+        "blockPermanently": false,
+        "token": "0aYNmdfd6pVHKM1J9TgaBQ=="
+      }
+    },
+    "player_setting": {
+      "ok": true,
+      "path": "/player/setting",
+      "shape": {
+        "playerSetting": "{dict x9}"
+      }
+    },
+    "player_profile_images": {
+      "ok": true,
+      "path": "/player/profile/images",
+      "shape": {
+        "player": "{dict x48}",
+        "profileImages": "[list x20]"
+      }
+    },
+    "player_upgrade_status": {
+      "ok": true,
+      "path": "/player/upgrade/status",
+      "shape": {
+        "playerUpgradeLevelStatus": "{dict x20}",
+        "playerUpgradeStat": "{dict x34}"
+      }
+    },
+    "ruby_balance": {
+      "ok": true,
+      "path": "/ruby/balance",
+      "shape": {
+        "innerFree": 0,
+        "innerPaid": 0,
+        "cpFree": 20,
+        "outerFree": 0,
+        "free": 20,
+        "total": 20,
+        "paid": 0
+      }
+    },
+    "ruby_list": {
+      "ok": true,
+      "path": "/ruby/list",
+      "shape": "[list x8]"
+    },
+    "ruby_list_all": {
+      "ok": true,
+      "path": "/ruby/list/all?ruby=true&coin=true&heart=true&scndHeart=true&version=v2&marketLocale=TH&coinModified=0&rubyModified=0&heartModified=0&scndHeartModified=0",
+      "shape": {
+        "rubyBalance": "{dict x7}",
+        "scndHeart": "{dict x2}",
+        "heart": "{dict x2}",
+        "coin": "{dict x2}",
+        "ruby": "{dict x2}"
+      }
+    },
+    "player_item": {
+      "ok": true,
+      "path": "/player/item?pGacha=false&clsGacha=true&etGacha=true&battleAuto=false&battleManual=false&exp=false&evolve=true&equip=true",
+      "shape": {
+        "classicGachaTicketItems": "[list x0]",
+        "evolveMaterial": "[list x0]",
+        "towerSkins": "[list x0]",
+        "playerEquipItems": "[list x0]",
+        "eventGachaTicketItems": "[list x0]",
+        "shortenTimes": "[list x0]"
+      }
+    },
+    "player_units_equip": {
+      "ok": true,
+      "path": "/player/units/equip?inven=true&team=true&deck=true",
+      "shape": {
+        "rubyBalance": "{dict x7}",
+        "player": "{dict x48}",
+        "playerUnits": "[list x4]",
+        "playerUnitTeamGroupMap": "{dict x19}",
+        "eventStageRank": 0,
+        "labyrinthRank": 0,
+        "towerSkins": "[list x0]",
+        "guildMember": false,
+        "uid": "r1mzyvlmy8ifofku8b9iax3d1l4ccmg"
+      }
+    },
+    "player_units_potential": {
+      "ok": true,
+      "path": "/player/units/potential/main",
+      "shape": {
+        "potentialMaterialCountMap": "{dict x0}",
+        "maxSumLevel": 504
+      }
+    },
+    "stage_main": {
+      "ok": true,
+      "path": "/stage/main",
+      "shape": {
+        "hasNewlyExposedPersonalPackage": false,
+        "stageEvents": "[list x5]",
+        "guildBuffBoosterType": 0
+      }
+    },
+    "stage_last": {
+      "ok": true,
+      "path": "/stage/last",
+      "shape": {
+        "hasNewlyExposedPersonalPackage": false,
+        "todayClearedHardStages": "[list x0]",
+        "todayClearedExtremeStages": "[list x0]",
+        "lastStage": "{dict x9}",
+        "isSallyPopup": false,
+        "isYellowStonePopup": false,
+        "legendPlayer": "{dict x11}",
+        "legendPlayerResetTime": 1796569200000,
+        "receivedFirstClearRewardStageCodes": "[list x0]",
+        "guildBuffBoosterType": 0
+      }
+    },
+    "area_keyitem": {
+      "ok": true,
+      "path": "/area/player/keyitem",
+      "shape": {
+        "hasNewlyExposedPersonalPackage": false,
+        "areaKeyItems": "[list x61]",
+        "guildBuffBoosterType": 0
+      }
+    },
+    "gacha_info": {
+      "ok": true,
+      "path": "/gacha/info",
+      "shape": {
+        "gachaGroupResponseList": "[list x22]",
+        "gachaPityEventResponseList": "[list x6]",
+        "deliveredGiftBoxRewards": "[list x0]"
+      }
+    },
+    "gacha_history": {
+      "ok": false,
+      "path": "/gacha/history",
+      "code": 200
+    },
+    "giftbox_list": {
+      "ok": true,
+      "path": "/giftbox/list",
+      "shape": {
+        "promoList": "[list x2]",
+        "giftBox": "{dict x2}",
+        "ad": "{dict x7}"
+      }
+    },
+    "package_reward_history": {
+      "ok": true,
+      "path": "/package/reward/history",
+      "shape": "[list x0]"
+    },
+    "pass_main": {
+      "ok": true,
+      "path": "/pass/main",
+      "shape": {
+        "rangersPassEvent": "{dict x11}",
+        "playerRangersPass": "{dict x5}"
+      }
+    },
+    "pass_reward_history": {
+      "ok": true,
+      "path": "/pass/reward/history",
+      "shape": {
+        "rewardedRuby": "{dict x7}",
+        "rewardResults": "[list x0]",
+        "receiveAll": false,
+        "expBoostOn": false,
+        "rewardedMiniGachaBoxCount": 0
+      }
+    },
+    "mission_sevendays": {
+      "ok": true,
+      "path": "/mission/sevendays/list",
+      "shape": "[list x1]"
+    },
+    "dailyquest": {
+      "ok": true,
+      "path": "/dailyquest",
+      "shape": {
+        "playerDailyQuest": "{dict x13}",
+        "rewardedMiniGachaBoxCount": 0
+      }
+    },
+    "attendance": {
+      "ok": true,
+      "path": "/attendance/cbu",
+      "shape": {
+        "receivedImmediateReward": false
+      }
+    },
+    "friend_main": {
+      "ok": true,
+      "path": "/friend/main",
+      "shape": {
+        "lineFriends": "[list x5]",
+        "inviteFriends": "[list x0]",
+        "inviteCount": 0,
+        "todayInviteCount": 0,
+        "friendshipSendHist": "[list x0]",
+        "todayHelpCount": 0,
+        "inviteReward": "[list x4]",
+        "brandFriends": "[list x5]",
+        "todayInviteLimit": 20,
+        "legendPlayer": "{dict x11}",
+        "gameFriends": "[list x0]",
+        "receiveRequestGameFriends": "[list x0]",
+        "recommendedGameFriends": "[list x30]"
+      }
+    },
+    "friend_mercenary": {
+      "ok": true,
+      "path": "/friend/mercenary",
+      "shape": {
+        "inviteFriends": "[list x0]",
+        "inviteCount": 0,
+        "todayInviteCount": 0,
+        "mercenary": "[list x20]"
+      }
+    },
+    "friend_request_received": {
+      "ok": true,
+      "path": "/friend/request/received",
+      "shape": {
+        "inviteFriends": "[list x0]",
+        "inviteCount": 0,
+        "todayInviteCount": 0,
+        "receiveRequestGameFriends": "[list x0]"
+      }
+    },
+    "guild_list": {
+      "ok": false,
+      "path": "/guild/list",
+      "code": 112004
+    },
+    "guild_attendance": {
+      "ok": false,
+      "path": "/guild/attendance",
+      "code": 112015
+    },
+    "guild_setting_member": {
+      "ok": false,
+      "path": "/guild/setting/member/list",
+      "code": 112002
+    },
+    "guild_raid_main": {
+      "ok": false,
+      "path": "/guild/raid/main",
+      "code": 112002
+    },
+    "guild_raid_schedule": {
+      "ok": false,
+      "path": "/guild/raid/schedule",
+      "code": 112002
+    },
+    "guild_raid_reward_list": {
+      "ok": true,
+      "path": "/guild/raid/reward/list",
+      "shape": {
+        "rewardBoxBadges": "[list x0]",
+        "guildBuffBoosterType": 0
+      }
+    },
+    "guildwar_main": {
+      "ok": false,
+      "path": "/guildwar/main",
+      "code": 112004
+    },
+    "guildwar_defencedeck": {
+      "ok": false,
+      "path": "/guildwar/defencedeck",
+      "code": 112002
+    },
+    "laboratory": {
+      "ok": true,
+      "path": "/laboratory",
+      "shape": {
+        "player": "{dict x48}",
+        "badge": "[list x0]",
+        "buildingLevel": "[list x4]",
+        "materials": "[list x0]"
+      }
+    },
+    "laboratory_production": {
+      "ok": true,
+      "path": "/laboratory/production",
+      "shape": {
+        "player": "{dict x48}",
+        "playerLaboratoryLevel": "{dict x3}",
+        "playerMaterialProductions": "[list x0]",
+        "evolveMaterials": "[list x9]",
+        "transcendMaterials": "[list x35]"
+      }
+    },
+    "laboratory_expedition": {
+      "ok": true,
+      "path": "/laboratory/expedition",
+      "shape": {
+        "playerLaboratoryLevel": "{dict x3}",
+        "playerExpeditionSlots": "[list x1]",
+        "playerExpeditionWeekly": "{dict x3}",
+        "playerExpeditionWeeklyRewardClaims": "[list x3]",
+        "expeditionFixedBonusGaugeCondition": "[list x20]"
+      }
+    },
+    "laboratory_secret": {
+      "ok": true,
+      "path": "/laboratory/secret/main",
+      "shape": {
+        "crystalSecretLaboratoryInfo": "{dict x4}",
+        "gemSecretLaboratoryInfo": "{dict x4}"
+      }
+    },
+    "labyrinth_point_info": {
+      "ok": false,
+      "path": "/labyrinth/point/info",
+      "code": 121701
+    },
+    "labyrinth_ranking_total": {
+      "ok": false,
+      "path": "/labyrinth/ranking/total",
+      "code": 121701
+    },
+    "pvp_main": {
+      "ok": true,
+      "path": "/pvp/main",
+      "shape": {
+        "playerPvPInfo": "{dict x7}",
+        "nextResetDate": 1797087600000,
+        "pickAgainNextResetDate": 1796569200000,
+        "elementalMapInfo": "{dict x5}",
+        "hasNewlyExposedPersonalPackage": false,
+        "personalPackageExposureSceneType": "PVP_MAIN",
+        "newPersonalPackageIds": "[list x0]",
+        "league": "{dict x3}",
+        "records": "[list x0]"
+      }
+    },
+    "pvp_flag_list": {
+      "ok": true,
+      "path": "/pvp/flag/list",
+      "shape": "[list x39]"
+    },
+    "pvp_guardianlist": {
+      "ok": true,
+      "path": "/pvp/battle/guardianlist",
+      "shape": {
+        "hasNewlyExposedPersonalPackage": false,
+        "playerGuildGuardians": "[list x0]"
+      }
+    },
+    "eventstage_main": {
+      "ok": false,
+      "path": "/eventstage/main",
+      "code": 102009
+    },
+    "eventstage_rank_player": {
+      "ok": true,
+      "path": "/eventstage/rank/player",
+      "shape": {
+        "guildBuffBoosterType": 0
+      }
+    },
+    "bingo_main": {
+      "ok": false,
+      "path": "/bingo/main",
+      "code": 121801
+    },
+    "roulette_main": {
+      "ok": false,
+      "path": "/roulette/main",
+      "code": 121504
+    },
+    "puzzle_main": {
+      "ok": false,
+      "path": "/puzzle/main",
+      "code": 119601
+    },
+    "randomdice_main": {
+      "ok": false,
+      "path": "/randomdice/main",
+      "code": 121552
+    },
+    "advent_area_schedule": {
+      "ok": true,
+      "path": "/advent/area/schedule",
+      "shape": {
+        "hasNewlyExposedPersonalPackage": false,
+        "guildBuffBoosterType": 0,
+        "adventScheduleMap": "{dict x7}"
+      }
+    },
+    "collection_user_list": {
+      "ok": true,
+      "path": "/collection/user/list",
+      "shape": {
+        "userCollectionInfos": "[list x5]",
+        "masterCollections": "[list x4]",
+        "lastEvents": "[list x0]",
+        "lastEventGuildRaids": "[list x0]",
+        "lastLabyrinths": "[list x0]",
+        "lastSpaceTrains": "[list x0]",
+        "towerSkins": "[list x0]",
+        "unitRewardStageUrl": "https://rangers.line-apps.com/info/reward"
+      }
+    },
+    "cgp_list": {
+      "ok": true,
+      "path": "/cgp/list",
+      "shape": "[list x4]"
+    },
+    "notice_news": {
+      "ok": true,
+      "path": "/notice/news",
+      "shape": {
+        "notices": "{dict x3}",
+        "eventSchedule": "[list x22]"
+      }
+    },
+    "crosspromotion": {
+      "ok": true,
+      "path": "/crosspromotion",
+      "shape": "[list x0]"
+    },
+    "package_personal_newly_exposed": {
+      "ok": false,
+      "path": "/package/personal/newly/exposed",
+      "code": 400
+    }
+  }
+}

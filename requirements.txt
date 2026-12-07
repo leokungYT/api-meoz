@@ -1,0 +1,15 @@
+# Main application dependencies; tkinter is included with Python for Windows.
+colorama
+cryptography
+fastapi
+numpy
+opencv-python
+Pillow
+pure-python-adb
+pyperclip
+pystray
+rapidfuzz
+requests
+tesserocr
+ttkbootstrap
+uvicorn

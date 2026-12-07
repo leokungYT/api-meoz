@@ -1,0 +1,1591 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""web_app.py — local-only control panel for NoelAPI's lgrgs_api.
+
+Usage:
+  python web_app.py                 # http://127.0.0.1:8770
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import traceback
+import uuid
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from lgrgs_api.flows import runner, session as store
+
+WEB_DIR = os.path.join(HERE, "web")
+ACCOUNTS_DIR = store.DEFAULT_DIR
+HIT_DIR = os.path.join(ACCOUNTS_DIR, "HIT")
+NORAND_DIR = os.path.join(ACCOUNTS_DIR, "NORANDOM")
+CHECKED_DIR = os.path.join(ACCOUNTS_DIR, "CHECKED")
+CHECKED_DB = os.path.join(CHECKED_DIR, "_db.json")
+
+# --- VPN rotator (inline, no external swap_bot.py) ---
+import random as _random
+import subprocess as _sp
+
+PROJ_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+# ---------- live-reload (SSE + file watcher) ----------
+LIVERELOAD_TICK = [0]            # bumped on any watched-file change
+_LR_PY_STAMP = [0.0]             # latest mtime across watched .py files
+BOOT_ID = str(int(time.time()))  # changes each process start — client reloads on mismatch
+
+def _lr_scan_files():
+    """Return (max_web_mtime, max_py_mtime) across watched folders."""
+    import glob as _glob
+    web_m = 0.0; py_m = 0.0
+    for root, patterns, bucket in (
+        (WEB_DIR, ("*.html", "*.js", "*.css"), "web"),
+        (os.path.join(HERE, "lgrgs_api"), ("**/*.py",), "py"),
+    ):
+        for pat in patterns:
+            for p in _glob.glob(os.path.join(root, pat), recursive=True):
+                try:
+                    m = os.path.getmtime(p)
+                    if bucket == "web" and m > web_m: web_m = m
+                    if bucket == "py"  and m > py_m: py_m = m
+                except Exception: pass
+    try:
+        m = os.path.getmtime(os.path.join(HERE, "web_app.py"))
+        if m > py_m: py_m = m
+    except Exception: pass
+    return web_m, py_m
+
+def _lr_watcher():
+    """Thread: bump LIVERELOAD_TICK on web change; os.execv on .py change."""
+    web0, py0 = _lr_scan_files()
+    _LR_PY_STAMP[0] = py0
+    while True:
+        time.sleep(1.0)
+        try:
+            web, py = _lr_scan_files()
+            if py > py0 + 0.1:
+                print(f"[livereload] .py changed → restarting process")
+                LIVERELOAD_TICK[0] += 1   # bump so last SSE client sees change
+                time.sleep(0.3)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+            if web > web0 + 0.1:
+                print(f"[livereload] web asset changed → notify clients")
+                LIVERELOAD_TICK[0] += 1
+                web0 = web
+        except Exception:
+            pass
+
+# rare/obscure ExpressVPN regions — lower contention than US/UK/SG
+_RARE_COUNTRIES = [
+    "Uruguay","Uzbekistan","Venezuela","Bangladesh","Belarus","Bermuda","Bhutan",
+    "Bolivia","Bosnia and Herzegovina","Bulgaria","Chile","Colombia","Costa Rica",
+    "Croatia","Cuba","Cyprus","Dominican Republic","Ecuador","Albania","Algeria",
+    "Andorra","Armenia","Azerbaijan","Georgia","Guatemala","Honduras","Iceland",
+    "Kazakhstan","Kenya","Kyrgyzstan","Latvia","Liechtenstein","Lithuania",
+    "Luxembourg","Malta","Mongolia","Montenegro","Moldova","Monaco","Nepal",
+    "Nicaragua","North Macedonia","Pakistan","Panama","Paraguay","Peru","Serbia",
+    "Slovakia","Slovenia","Sri Lanka","Tajikistan","Trinidad and Tobago","Tunisia",
+    "Turkmenistan","Jersey","Isle of Man","Jamaica","Bahamas","Barbados","Belize",
+    "Haiti","El Salvador","Suriname","Guyana","Aruba","Cayman Islands",
+    "British Virgin Islands","Puerto Rico","Greenland","Faroe Islands","Gibraltar",
+    "Guernsey","San Marino","Kosovo","Mauritius","Morocco","Nigeria","Ghana",
+    "Angola","Ethiopia","Zimbabwe","Zambia","Senegal","Rwanda","Uganda","Tanzania",
+    "Mozambique","Botswana","Cameroon","Madagascar","Mali","Namibia","Jordan",
+    "Lebanon","Oman","Bahrain","Qatar","Kuwait","Iraq","Palestine","Afghanistan",
+    "Maldives","Papua New Guinea","Fiji",
+]
+
+_VPN_CLI_DIRS = [
+    r"C:\Program Files (x86)\ExpressVPN\services",
+    r"C:\Program Files\ExpressVPN\services",
+    r"C:\Program Files (x86)\ExpressVPN",
+    r"C:\Program Files\ExpressVPN",
+]
+
+def _find_vpn_cli():
+    for d in _VPN_CLI_DIRS:
+        p = os.path.join(d, "expressvpnctl.exe")
+        if os.path.exists(p):
+            return p
+    import shutil as _sh
+    return _sh.which("expressvpnctl.exe")
+
+VPN_CLI = _find_vpn_cli()
+VPN_LOCATIONS: list[str] = []  # populated at startup
+_rotate_lock = threading.Lock()
+_last_rotate = [0.0]
+_recent_locs: list[str] = []
+
+def _vpn_run(args, timeout=60):
+    if not VPN_CLI:
+        return 1, "no expressvpnctl.exe"
+    try:
+        r = _sp.run([VPN_CLI, *args], capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=timeout,
+                    creationflags=0x08000000)  # CREATE_NO_WINDOW
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as exc:
+        return 1, str(exc)
+
+def _vpn_fetch_locations():
+    global VPN_LOCATIONS
+    if not VPN_CLI:
+        return
+    rc, out = _vpn_run(["get", "regions"], timeout=60)
+    if rc != 0:
+        print(f"[vpn] get regions failed: {out[:120]}"); return
+    locs = []
+    for line in out.splitlines():
+        s = line.strip().strip('"').strip()
+        if not s or s.lower().startswith(("smart","region","----","available","to connect","note")):
+            continue
+        if len(s) > 2 and s[0].isdigit() and s[1] in ".:":
+            s = s[2:].strip().strip('"').strip()
+        if s and len(s) > 1:
+            locs.append(s)
+    rare_lc = {c.lower() for c in _RARE_COUNTRIES}
+    picked = sorted({l for l in locs if any(r in l.lower() for r in rare_lc)})
+    VPN_LOCATIONS = picked or list(_RARE_COUNTRIES)
+    print(f"[vpn] loaded {len(VPN_LOCATIONS)} rare regions")
+
+def _vpn_is_connected():
+    rc, out = _vpn_run(["status"], timeout=30)
+    low = out.lower()
+    return rc == 0 and "connected" in low and "not connected" not in low
+
+def _pick_next_location():
+    if not VPN_LOCATIONS: return None
+    recent_ban = set(_recent_locs[-4:])
+    candidates = [x for x in VPN_LOCATIONS if x not in recent_ban] or list(VPN_LOCATIONS)
+    return _random.choice(candidates)
+
+def _ensure_swap_bot_running():
+    _vpn_fetch_locations()
+
+def _rotate_ip(reason: str, wait_sec: int = 15) -> bool:
+    """Connect to a rare country via expressvpnctl, in-process.
+    Returns True if rotation attempted successfully."""
+    with _rotate_lock:
+        import time as _t
+        gap = _t.time() - _last_rotate[0]
+        if gap < 60:  # cool-off: ride the previous swap
+            remain = int(60 - gap)
+            print(f"[vpn] skip rotate ({gap:.0f}s ago) — waiting {remain}s")
+            _t.sleep(remain)
+            return False
+        if not VPN_CLI:
+            print(f"[vpn] no CLI — skip ({reason})"); return False
+        loc = _pick_next_location()
+        if not loc:
+            print("[vpn] no locations loaded"); return False
+        print(f"[vpn] rotate: {reason} → connect {loc}")
+        # best-effort disconnect first (ignore result)
+        _vpn_run(["disconnect"], timeout=30)
+        rc, out = _vpn_run(["connect", loc], timeout=180)
+        ok = (rc == 0 and _vpn_is_connected())
+        _recent_locs.append(loc)
+        del _recent_locs[:-8]  # keep last 8
+        _last_rotate[0] = _t.time()
+        if not ok:
+            print(f"[vpn] connect {loc} FAILED: {out[:150]}")
+            return False
+        print(f"[vpn] connected: {loc}")
+    import time as _t
+    _t.sleep(max(5, int(wait_sec)))  # let route settle before caller retries
+    return True
+
+def _is_ipban(exc) -> bool:
+    """IP-level block: 403 forbidden, 429 rate-limit, 451 legal — all mean rotate."""
+    s = str(exc).lower()
+    for marker in ("errorcode=403", "errorcode=429", "errorcode=451",
+                   " 403 ", " 429 ", " 451 ", "forbidden", "too many requests"):
+        if marker in s:
+            return True
+    return False
+
+_is_403 = _is_ipban  # backward-compat alias
+
+def _retry_on_ipban(jid, label, fn, max_tries=4):
+    """Call fn(); on 403/429/451 rotate VPN then retry. Returns (ok, result_or_exc)."""
+    for attempt in range(max_tries):
+        try:
+            return True, fn()
+        except Exception as exc:
+            if _is_ipban(exc) and attempt < max_tries - 1:
+                _job_log(jid, f"  {label}: IP ban ({str(exc)[:60]}) — rotate VPN #{attempt+1}")
+                _rotate_ip(f"web_app:{label}")
+                continue
+            return False, exc
+    return False, None
+
+
+def _json(payload) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+# ---------- account index ----------
+def _xml_path(name: str) -> str:
+    return os.path.join(ACCOUNTS_DIR, f"{name}_LINE_COCOS_PREF_KEY.xml")
+
+
+def _acc_key(acc) -> str:
+    return (acc.user_key or acc.name)
+
+
+def _list_accounts() -> list[dict]:
+    rows = []
+    seen = set()
+    # walk main dir + all bucket subdirs (HIT, NORANDOM, CHECKED) so reroll/check
+    # accounts do not vanish after their files are moved out of accounts/ root.
+    for bucket, src_dir in (("", ACCOUNTS_DIR),
+                            ("HIT", HIT_DIR),
+                            ("NORANDOM", NORAND_DIR),
+                            ("CHECKED", CHECKED_DIR)):
+        if not os.path.isdir(src_dir): continue
+        for entry in sorted(os.listdir(src_dir)):
+            if not entry.endswith(".json") or entry.startswith("_"):
+                continue
+            try:
+                acc = store.load(entry[:-5], src_dir)
+            except Exception:
+                acc = None
+            if acc is None or not getattr(acc, "name", None):
+                continue
+            if acc.name in seen: continue
+            seen.add(acc.name)
+            # locate xml file wherever it lives
+            xml_candidates = [
+                os.path.join(src_dir, f"{acc.name}_LINE_COCOS_PREF_KEY.xml"),
+                _xml_path(acc.name),
+            ]
+            xml_fp = next((p for p in xml_candidates if os.path.exists(p)), "")
+            rows.append({
+                "key": _acc_key(acc),
+                "user_key": acc.user_key,
+                "name": acc.name,
+                "mid": acc.mid,
+                "level": acc.level,
+                "type": acc.user_type,
+                "last_stage": acc.last_stage,
+                "saved_at": acc.saved_at,
+                "bucket": bucket,
+                "has_xml": bool(xml_fp),
+                "xml_exists": bool(xml_fp),
+            })
+    rows.sort(key=lambda r: r.get("saved_at") or "", reverse=True)
+    return rows
+
+
+def _resolve_name(key: str) -> str | None:
+    if not key:
+        return None
+    for src_dir in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR, CHECKED_DIR):
+        if not os.path.isdir(src_dir): continue
+        for entry in sorted(os.listdir(src_dir)):
+            if not entry.endswith(".json") or entry.startswith("_"):
+                continue
+            try:
+                acc = store.load(entry[:-5], src_dir)
+            except Exception:
+                acc = None
+            if acc is None or not getattr(acc, "name", None):
+                continue
+            if _acc_key(acc) == key or acc.name == key or acc.user_key == key:
+                return acc.name
+    return None
+
+
+# ---------- jobs ----------
+JOBS: dict = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _job_new(kind: str, payload) -> str:
+    jid = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[jid] = {
+            "id": jid, "kind": kind, "state": "running",
+            "started_at": int(time.time()), "log": [],
+            "payload": payload, "result": None, "error": None,
+        }
+    return jid
+
+
+def _job_log(jid: str, msg: str) -> None:
+    with JOBS_LOCK:
+        j = JOBS.get(jid)
+        if j is not None:
+            j["log"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+
+def _job_done(jid: str, result=None, error=None) -> None:
+    with JOBS_LOCK:
+        j = JOBS.get(jid)
+        if j is not None:
+            j["state"] = "error" if error else "done"
+            j["result"] = result
+            j["error"] = error
+            j["finished_at"] = int(time.time())
+
+
+# ---------- workers ----------
+def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
+    def step(label, fn):
+        t0 = time.time()
+        try:
+            r = fn()
+            _job_log(jid, f"  {label} ok ({time.time()-t0:.1f}s)")
+            return r
+        except Exception as exc:
+            _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {str(exc)[:150]}")
+            return None
+    counter = {"i": 0}
+    lock = threading.Lock()
+
+    def _one():
+        while True:
+            with lock:
+                if counter["i"] >= count:
+                    return
+                counter["i"] += 1
+                i = counter["i"]
+            name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
+            _job_log(jid, f"[{i}/{count}] mint {name}")
+            if step("mint", lambda: runner.create_guest_account(name=name, auto_claim=False)) is None:
+                continue
+            step("tutorial", lambda: runner.run_tutorial(name))
+            if target_level > 1:
+                step(f"grind→lv{target_level}",
+                     lambda: runner.grind_to_level(name, target_level=target_level,
+                                                   wait_sec=1, max_runs=20))
+            if do_claim:
+                step("first-login", lambda: runner.trigger_first_login(name))
+                step("giftbox all", lambda: runner.claim_giftbox(name, box_type="all"))
+                step("sevendays", lambda: runner.sevendays(name, claim=True))
+                step("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift"))
+            step("export xml",
+                 lambda: runner.export_xml(name, nation_code="TH", out_path=_xml_path(name)))
+    try:
+        ts = []
+        for _ in range(max(1, int(workers))):
+            t = threading.Thread(target=_one, daemon=True)
+            t.start(); ts.append(t)
+        for t in ts: t.join()
+        _job_done(jid, result={"count": count})
+    except Exception as exc:
+        _job_done(jid, error=f"{exc}\n{traceback.format_exc()[:400]}")
+
+
+def _run_single_claim(jid, name, do_missions=True):
+    try:
+        if do_missions:
+            _job_log(jid, "sevendays claim...")
+            runner.sevendays(name, claim=True)
+        _job_log(jid, "first-login trigger...")
+        runner.trigger_first_login(name)
+        _job_log(jid, "giftbox claim all...")
+        runner.claim_giftbox(name, box_type="all")
+        if do_missions:
+            runner.sevendays(name, claim=True)
+        runner.claim_giftbox(name, box_type="gift")
+        _job_done(jid, result={"account": name, "ok": True})
+    except Exception as exc:
+        _job_done(jid, error=str(exc))
+
+
+def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
+                      min_grade, max_attempts, prefix, use_ticket, workers,
+                      pay_mode="ticket", claim_first=True, per_guest=1,
+                      keep_rolling=False, banners_list=None):
+    # banners_list: optional [{group, gacha, index, targets, pay}] chain.
+    # When set, each guest cycles through the banners in order — hit on one
+    # advances to the next on the SAME guest (ตู้หลัก→ตู้รอง).
+    _chain = [b for b in (banners_list or []) if b.get("group") and b.get("gacha")]
+    if not _chain:
+        _chain = [{"group": group, "gacha": gacha_id, "index": gacha_index,
+                   "targets": targets, "pay": pay_mode}]
+    os.makedirs(HIT_DIR, exist_ok=True)
+    os.makedirs(NORAND_DIR, exist_ok=True)
+    hits, misses = [], []
+    lock = threading.Lock()
+
+    def _safe(s):
+        return re.sub(r"[^A-Za-z0-9ก-๙_\-]+", "", (s or "")).strip() or "_"
+
+    def _file_the_account(name, keep, extra):
+        bucket = HIT_DIR if keep else NORAND_DIR
+        tag = "HIT" if keep else "NORANDOM"
+        jpath = os.path.join(ACCOUNTS_DIR, f"{name}.json")
+        # HIT file naming: <HeroName>+[uid8]+_LINE_COCOS_PREF_KEY.xml
+        xml_base = name  # default (NORANDOM keeps account name)
+        if keep:
+            matched = extra.get("matched") or []
+            hero = ""
+            if matched:
+                m = matched[0]
+                if isinstance(m, dict):
+                    hero = m.get("name") or m.get("code") or ""
+                else:
+                    hero = str(m)
+            # grab uid from stored account (short last 8 of user_key)
+            uid = ""
+            try:
+                acc = store.load(name)
+                uid = (acc.user_key or "")[-8:] or (acc.mid or "")[-8:]
+            except Exception: pass
+            xml_base = f"{_safe(hero) or 'HIT'}+[{_safe(uid)}]+"
+        try:
+            xml = runner.export_xml(
+                name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
+            extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR)
+        except Exception as exc:
+            extra["xml_error"] = str(exc)[:120]
+        try:
+            if os.path.exists(jpath):
+                json_name = f"{xml_base}.json" if keep else f"{name}.json"
+                shutil.move(jpath, os.path.join(bucket, json_name))
+                extra["json"] = os.path.join(tag, json_name)
+        except Exception as exc:
+            extra["move_error"] = str(exc)[:120]
+        with lock:
+            (hits if keep else misses).append(extra)
+
+    counter = {"i": 0, "done": 0}
+    cond = threading.Lock()
+
+    per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"{int(per_guest)} รอบ/ไอดี"
+    _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first}")
+
+    def _bump_progress(hit=False, miss=False):
+        with JOBS_LOCK:
+            j = JOBS.get(jid)
+            if not j: return
+            p = j.setdefault("progress", {"total": max_attempts, "done": 0,
+                                           "hits": 0, "misses": 0})
+            p["total"] = max_attempts
+            p["done"] = counter["done"]
+            p["hits"] = len(hits); p["misses"] = len(misses)
+            # snapshot recent attempts so UI can render as a live table
+            with lock:
+                p["rows"] = [{**h, "hit": True} for h in hits] + \
+                            [{**m, "hit": False} for m in misses]
+            if hit: p["last_hit"] = True
+            if miss: p["last_hit"] = False
+
+    def _one_run():
+        while True:
+            with cond:
+                if counter["i"] >= max_attempts:
+                    return
+                counter["i"] += 1
+                i = counter["i"]
+            name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
+            _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
+            ok, _ = _retry_on_ipban(jid, "mint",
+                lambda: runner.create_guest_account(name=name, auto_claim=False))
+            if not ok:
+                _job_log(jid, f"  mint failed after retries")
+                with cond: counter["done"] += 1
+                _bump_progress(miss=True)
+                continue
+            ok, _ = _retry_on_ipban(jid, "tutorial", lambda: runner.run_tutorial(name))
+            if not ok: _job_log(jid, "  tutorial failed after retries")
+            # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
+            if claim_first:
+                ok, g = _retry_on_ipban(jid, "grind→lv3",
+                    lambda: runner.grind_to_level(name, target_level=3,
+                                                  wait_sec=1, max_runs=20))
+                if ok: _job_log(jid, f"  grind lv={g.get('final_level')}")
+                _retry_on_ipban(jid, "first-login",
+                    lambda: runner.trigger_first_login(name))
+                _retry_on_ipban(jid, "giftbox all",
+                    lambda: runner.claim_giftbox(name, box_type="all"))
+                _retry_on_ipban(jid, "sevendays",
+                    lambda: runner.sevendays(name, claim=True))
+                _retry_on_ipban(jid, "giftbox gift",
+                    lambda: runner.claim_giftbox(name, box_type="gift"))
+                _job_log(jid, "  claim pass done")
+            # pull loop per guest — chain through each banner in _chain.
+            # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
+            per = int(per_guest) if per_guest else 0  # 0 = all-in (until err)
+            all_picked, all_matched = [], []
+            final_keep = False
+            final_error = None
+            round_n = 0
+            ticket_exhausted = False
+            pre_ruby = None; pre_tk = None
+            try:
+                st_pre = runner.status(name)
+                pre_ruby = st_pre.get("ruby")
+                pre_tk = (st_pre.get("tickets") or {}).get("total")
+                _job_log(jid, f"  ก่อนสุ่ม: ruby={pre_ruby} · ตั๋ว={pre_tk}")
+            except Exception: pass
+            banner_hits = 0
+            stop_guest = False
+            for b_idx, banner in enumerate(_chain):
+                if stop_guest: break
+                b_group  = banner["group"]; b_gacha = banner["gacha"]
+                b_index  = int(banner.get("index") or 1)
+                b_tgts   = banner.get("targets") or targets
+                b_pay    = str(banner.get("pay") or pay_mode).lower()
+                if b_pay not in ("ticket","ruby","all"): b_pay = pay_mode
+                role = "หลัก" if b_idx==0 else ("รอง" if b_idx==1 else f"#{b_idx+1}")
+                _job_log(jid, f"  ── ตู้{role}: {b_group}/{b_gacha} idx={b_index} · เป้า={','.join(b_tgts) or '(ใช้ default)'}")
+                banner_hit_here = False
+                ticket_exhausted = False  # reset per banner (different ticket types)
+                while True:
+                    round_n += 1
+                    tried_fallback = False
+                    use_ticket_now = (b_pay != "ruby") and not ticket_exhausted
+                    out = None
+                    while True:
+                        try:
+                            out = runner.gacha_pull_and_check(
+                                name, group_id=b_group, gacha_id=b_gacha,
+                                gacha_index=b_index, use_ticket=use_ticket_now,
+                                targets=b_tgts or None, presets=presets or None,
+                                min_grade=min_grade)
+                            break
+                        except Exception as exc:
+                            msg = str(exc)
+                            if _is_403(exc):
+                                _job_log(jid, f"  [r{round_n}] pull 403 — rotate VPN")
+                                _rotate_ip("web_app:pull-403")
+                                continue
+                            if "104203" in msg and use_ticket_now:
+                                ticket_exhausted = True
+                            if b_pay == "all" and not tried_fallback and use_ticket_now:
+                                _job_log(jid, f"  [r{round_n}] ticket pull failed ({msg[:80]}) — fall back to ruby")
+                                tried_fallback = True; use_ticket_now = False
+                                continue
+                            final_error = msg
+                            out = None
+                            break
+                    if out is None:
+                        _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")
+                        stop_guest = True
+                        break
+                    picked = out.get("pulled") or []
+                    matched = out.get("matched") or []
+                    keep = bool(out.get("keep"))
+                    def _lab(p):
+                        if isinstance(p, dict):
+                            nm = p.get("name") or p.get("code") or ""
+                            gr = p.get("grade")
+                            return f"{nm}" + (f"(★{gr})" if gr else "")
+                        return str(p)
+                    pulled_txt = ", ".join(_lab(p) for p in picked) or "(?)"
+                    tag = "★ HIT" if keep else "·"
+                    _job_log(jid, f"  [r{round_n}] [{role}] {tag} สุ่มได้: {pulled_txt}")
+                    if matched:
+                        _job_log(jid, f"     ตรงเป้า: {matched}")
+                    all_picked.extend(picked)
+                    for m in matched:
+                        if m not in all_matched: all_matched.append(m)
+                    if keep:
+                        final_keep = True
+                        banner_hit_here = True
+                        banner_hits += 1
+                        if not keep_rolling:
+                            _job_log(jid, f"     ✓ ตู้{role} hit — สลับไปตู้ถัดไป")
+                            break   # advance to next banner on same guest
+                    if per and round_n >= per:
+                        stop_guest = True
+                        break
+            # snapshot remaining AFTER pulls
+            left_ruby = None; left_tk = None
+            try:
+                st = runner.status(name)
+                left_ruby = st.get("ruby")
+                left_tk = (st.get("tickets") or {}).get("total")
+                _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk} · ใช้ไป ruby={pre_ruby-left_ruby if pre_ruby is not None and left_ruby is not None else '?'} ตั๋ว={pre_tk-left_tk if pre_tk is not None and left_tk is not None else '?'}")
+            except Exception: pass
+            _file_the_account(name, final_keep,
+                              {"name": name, "matched": all_matched,
+                               "pulled": all_picked,
+                               "rounds": round_n,
+                               "pre_ruby": pre_ruby, "pre_tickets": pre_tk,
+                               "ruby": left_ruby, "tickets": left_tk,
+                               **({"error": final_error[:120]} if final_error and not all_picked else {})})
+            with cond: counter["done"] += 1
+            _bump_progress(hit=final_keep, miss=not final_keep)
+
+    try:
+        ts = []
+        for _ in range(max(1, int(workers))):
+            t = threading.Thread(target=_one_run, daemon=True)
+            t.start(); ts.append(t)
+        for t in ts: t.join()
+        _job_done(jid, result={
+            "attempts": max_attempts, "hits": hits, "misses": misses,
+            "hit_count": len(hits), "miss_count": len(misses),
+            "hit_dir": HIT_DIR, "norandom_dir": NORAND_DIR})
+    except Exception as exc:
+        _job_done(jid, error=str(exc))
+
+
+# ---------- Hero check (upload .xml -> login -> enumerate team/units -> match) ----------
+# accepts both NoelAPI export (`_DEVICE_UUID_KEY` + encrypted `_ENC_LF_AC_KEY`)
+# and raw/legacy exports (`_UDID` + plain `LF_AC`).
+_XML_UDID_RE  = re.compile(r'<string\s+name="_UDID"[^>]*>([^<]+)</string>')
+_XML_UDID2_RE = re.compile(r'<string\s+name="_DEVICE_UUID_KEY"[^>]*>([^<]+)</string>')
+_XML_ENC_RE   = re.compile(r'<string\s+name="_ENC_LF_AC_KEY"[^>]*>([^<]+)</string>')
+_XML_LF_RE    = re.compile(r'<string\s+name="LF_AC"[^>]*>([^<]+)</string>')
+_XML_NAT_RE   = re.compile(r'<string\s+name="(?:_NATION_CODE|USER_NATION_CODE)"[^>]*>([^<]+)</string>')
+
+def _parse_pref_xml(text: str):
+    from xml.sax.saxutils import unescape
+    udid = ""
+    m = _XML_UDID_RE.search(text) or _XML_UDID2_RE.search(text)
+    if m: udid = unescape(m.group(1)).strip()
+    if not udid: return None
+    lf = ""
+    m_lf = _XML_LF_RE.search(text)
+    if m_lf:
+        lf = m_lf.group(1).replace("&#10;", "").replace("\n", "").replace("\r", "").strip()
+    if not lf:
+        m_enc = _XML_ENC_RE.search(text)
+        if m_enc:
+            enc = m_enc.group(1).replace("&#10;", "").replace("\n", "").replace("\r", "").strip()
+            # NoelAPI stores LF_AC encrypted with the device uuid as key
+            try:
+                from lgrgs_api.client.guest import decrypt_pref
+                lf = decrypt_pref(udid, enc).strip()
+            except Exception:
+                lf = enc  # fall through — treat as plaintext (legacy)
+    nation = "TH"
+    m_nat = _XML_NAT_RE.search(text)
+    if m_nat: nation = m_nat.group(1).strip() or "TH"
+    if len(udid) != 32 or not lf: return None
+    return {"udid": udid, "LF_AC": lf, "nation": nation}
+
+def _checked_db_load():
+    try:
+        with open(CHECKED_DB, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _checked_db_save(db):
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    tmp = CHECKED_DB + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CHECKED_DB)
+
+def _match_hits(codes, targets):
+    """targets: list[str] (substring-insensitive match on unit codes)."""
+    hits = []
+    low = [c.lower() for c in codes]
+    for t in targets or []:
+        t_clean = (t or "").lower().strip()
+        if not t_clean: continue
+        for c, cl in zip(codes, low):
+            if t_clean in cl:
+                hits.append({"target": t_clean, "code": c})
+                break
+    return hits
+
+def _account_units(name: str, directory: str = None):
+    """Login + /home + /collection -> (codes_all, team_slots, snapshot).
+
+    An XML export carries the permanent ``guestCookie`` only. On ``/login`` the
+    server may still 401 because it also wants a live ``cc`` from the Trident
+    refresh token, which the XML does not store. Workaround: first try to use
+    LF_AC as a live session cookie against ``/home`` directly (works when the
+    XML is freshish). Only if that 401s do we fall back to ``/login``.
+    """
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+    acc = store.load(name, directory or store.DEFAULT_DIR)
+    if acc is None: raise FileNotFoundError(name)
+    api = LgrgsApi()
+    api.load_cookies(acc.cookies)
+    lr = None
+    try:
+        lr = api.login()
+    except ApiError as exc:
+        # 401 at /login on a stale guestCookie — try reading /home directly
+        if str(exc.code) not in ("401", "403"): raise
+    # refresh cookies (LF_AC rotated on success)
+    try:
+        for k, v in api.dump_cookies().items():
+            if k in store.KEEP_COOKIES: acc.cookies[k] = v
+        store.save(acc, directory or store.DEFAULT_DIR)
+    except Exception: pass
+    home = api.call("GET", "/home")
+    seen = set(); codes = []; team = []
+    teams = (home or {}).get("playerUnitTeams") or {}
+    if isinstance(teams, dict):
+        for tn in sorted(teams.keys()):
+            for slot in (teams[tn] or []):
+                if not isinstance(slot, dict): continue
+                uc = slot.get("unitCode") or slot.get("dataCode") or slot.get("code")
+                lv = slot.get("level")
+                if uc:
+                    if uc not in seen: seen.add(uc); codes.append(uc)
+                    team.append({"team": tn, "code": uc, "level": lv})
+    for u in (home.get("playerUnits") or home.get("units") or []):
+        if isinstance(u, dict):
+            uc = u.get("unitCode") or u.get("dataCode") or u.get("code")
+            if uc and uc not in seen: seen.add(uc); codes.append(uc)
+    try:
+        col = api.call("GET", "/collection/user/list")
+        for u in (col or {}).get("masterCollections") or []:
+            uc = u.get("unitCode") if isinstance(u, dict) else None
+            if uc and uc not in seen: seen.add(uc); codes.append(uc)
+    except Exception: pass
+    tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
+    try:
+        item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
+        def _sum(lst):
+            n = 0
+            for it in (lst or []):
+                try: n += int(it.get("amount") or 0)
+                except Exception: pass
+            return n
+        prem = _sum(item.get("premiumGachaTicketItems"))
+        clc  = _sum(item.get("classicGachaTicketItems"))
+        evt  = _sum(item.get("eventGachaTicketItems"))
+        tickets = {"premium": prem, "classic": clc, "event": evt,
+                   "total": prem + clc + evt}
+    except Exception: pass
+    def _n(v):
+        if isinstance(v, dict):
+            for k in ("amount", "value", "count", "total"):
+                if k in v: v = v[k]; break
+            else: v = 0
+        try: return int(v or 0)
+        except Exception: return 0
+    def _s(v):
+        return str(v) if (v is not None and not isinstance(v, (dict, list))) else ""
+    if lr is not None:
+        snap = {
+            "user_key": _s(lr.user_key), "mid": _s(lr.mid), "rsn": _s(lr.rsn),
+            "level": _n(lr.level), "ruby": _n(lr.ruby), "coin": _n(lr.coin),
+            "guild": _s(lr.guild_name), "last_stage": _s(lr.last_stage),
+            "tickets": tickets,
+        }
+    else:
+        player = (home or {}).get("player") or {}
+        snap = {
+            "user_key": _s(player.get("userKey")), "mid": _s(player.get("mid")),
+            "rsn": _s(player.get("rsn")), "level": _n(player.get("level")),
+            "ruby": _n(player.get("ruby")), "coin": _n(player.get("coin")),
+            "guild": "", "last_stage": _s(player.get("lastStageCode")),
+            "tickets": tickets,
+        }
+    return codes, team, snap
+
+def _stage_hero_xml(xml_text: str, filename: str):
+    """Persist a raw XML to db as a pending row (no login yet)."""
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่มี _UDID หรือ LF_AC)")
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
+    cid = f"chk_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    name = f"chk_{short[:40]}_{cid[-6:]}"
+    xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
+    with open(xml_path, "w", encoding="utf-8") as f:
+        f.write(xml_text)
+    rec = {
+        "id": cid, "name": name, "filename": filename,
+        "udid": parsed["udid"], "nation": parsed["nation"],
+        "xml_path": xml_path, "saved_at": int(time.time()),
+        "codes": [], "team": [], "snapshot": {}, "targets": [],
+        "hits": [], "status": "pending",
+        "_lf_ac": parsed["LF_AC"],   # held so run can create Account without re-parsing
+    }
+    db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
+    return rec
+
+def _run_pending_check(cid: str, targets):
+    """Process one pending db row: login + enumerate + match. Updates db."""
+    db = _checked_db_load(); rec = db.get(cid)
+    if not rec: raise ValueError("no such id")
+    # build & save Account (only if not already present)
+    from lgrgs_api.flows.session import Account
+    name = rec["name"]
+    acc_path = store._path(CHECKED_DIR, name)
+    if not os.path.exists(acc_path):
+        lf = rec.get("_lf_ac") or ""
+        if not lf:
+            # re-parse the stored XML
+            try:
+                with open(rec["xml_path"], encoding="utf-8") as f:
+                    parsed = _parse_pref_xml(f.read())
+                lf = (parsed or {}).get("LF_AC") or ""
+            except Exception: pass
+        acc = Account(name=name,
+                      cookies={"LF_AC": lf, "guestCookie": lf, "udid": rec["udid"]},
+                      device_id=rec["udid"], user_type="GUEST")
+        store.save(acc, CHECKED_DIR)
+    # login + enumerate with VPN retry
+    for attempt in range(4):
+        try:
+            codes, team, snap = _account_units(name, CHECKED_DIR)
+            break
+        except Exception as exc:
+            if _is_ipban(exc) and attempt < 3:
+                _rotate_ip(f"hero-check:{name}")
+                continue
+            # keep stub row + error
+            db = _checked_db_load()
+            rec = db.get(cid) or rec
+            rec["status"] = "error"
+            rec["err"] = str(exc)[:300]
+            rec["snapshot"] = {"err": str(exc)[:120]}
+            db[cid] = rec; _checked_db_save(db)
+            raise
+    hits = _match_hits(codes, list(targets or []))
+    db = _checked_db_load()
+    rec = db.get(cid) or rec
+    rec.update({"codes": codes, "team": team, "snapshot": snap,
+                "targets": list(targets or []), "hits": hits,
+                "status": "done"})
+    rec.pop("err", None)
+    db[cid] = rec; _checked_db_save(db)
+    return rec
+
+def _run_hero_check(xml_text: str, filename: str, targets):
+    """Parse XML -> make Account -> login+enumerate -> match. VPN rotate on 403."""
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่มี _UDID หรือ LF_AC)")
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
+    cid = f"chk_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    name = f"chk_{short[:40]}_{cid[-6:]}"
+    # persist xml file
+    xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
+    with open(xml_path, "w", encoding="utf-8") as f:
+        f.write(xml_text)
+    # build & save Account
+    # NOTE: the decrypted "LF_AC" from the XML is actually the permanent
+    # guestCookie; set BOTH so api.login can mint a fresh session cookie,
+    # mirroring what import_from_capture does on a captured login flow.
+    from lgrgs_api.flows.session import Account
+    acc = Account(
+        name=name,
+        cookies={
+            "LF_AC": parsed["LF_AC"],
+            "guestCookie": parsed["LF_AC"],
+            "udid": parsed["udid"],
+        },
+        device_id=parsed["udid"],
+        user_type="GUEST",
+    )
+    store.save(acc, CHECKED_DIR)
+    # login + enumerate with VPN rotate retry
+    for attempt in range(4):
+        try:
+            codes, team, snap = _account_units(name, CHECKED_DIR)
+            break
+        except Exception as exc:
+            if _is_ipban(exc) and attempt < 3:
+                _rotate_ip(f"hero-check:{short}")
+                continue
+            raise
+    hits = _match_hits(codes, targets)
+    rec = {
+        "id": cid, "name": name, "filename": filename,
+        "udid": parsed["udid"], "nation": parsed["nation"],
+        "xml_path": xml_path, "saved_at": int(time.time()),
+        "codes": codes, "team": team, "snapshot": snap,
+        "targets": list(targets or []), "hits": hits,
+    }
+    db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
+    return rec
+
+def _purge_stray_chk_accounts():
+    """Earlier builds saved hero-check accounts into ACCOUNTS_DIR by mistake,
+    flooding the main account list. Move stray ``chk_*.json`` under CHECKED_DIR."""
+    if not os.path.isdir(ACCOUNTS_DIR): return 0
+    moved = 0
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    for entry in list(os.listdir(ACCOUNTS_DIR)):
+        if not entry.startswith("chk_") or not entry.endswith(".json"): continue
+        src = os.path.join(ACCOUNTS_DIR, entry)
+        dst = os.path.join(CHECKED_DIR, entry)
+        try:
+            if os.path.exists(dst): os.remove(src)
+            else: shutil.move(src, dst)
+            moved += 1
+        except Exception: pass
+    return moved
+
+def _checked_delete(cid: str):
+    db = _checked_db_load()
+    rec = db.pop(cid, None)
+    if not rec: return False
+    try:
+        if os.path.exists(rec.get("xml_path", "")): os.remove(rec["xml_path"])
+    except Exception: pass
+    for _d in (CHECKED_DIR, ACCOUNTS_DIR):
+        try:
+            p = store._path(_d, rec.get("name", ""))
+            if os.path.exists(p): os.remove(p)
+        except Exception: pass
+    _checked_db_save(db)
+    return True
+
+
+# ---------- HTTP ----------
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args): pass
+
+    def handle_one_request(self):
+        try:
+            return super().handle_one_request()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # ordinary client-disconnect on SSE long-poll — not an error
+            self.close_connection = True
+            return
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8",
+              headers=None):
+        self.send_response(code)
+        self.send_header("content-type", ctype)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("cache-control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self):
+        n = int(self.headers.get("content-length") or 0)
+        if n <= 0: return {}
+        raw = self.rfile.read(n)
+        try: return json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception: return {}
+
+    def _serve_static(self, rel):
+        fp = os.path.join(WEB_DIR, rel)
+        if not os.path.exists(fp):
+            self._send(404, b"not found", "text/plain"); return
+        if fp.endswith(".html"): ct = "text/html; charset=utf-8"
+        elif fp.endswith(".json"): ct = "application/json; charset=utf-8"
+        elif fp.endswith(".js"): ct = "text/javascript; charset=utf-8"
+        elif fp.endswith(".css"): ct = "text/css; charset=utf-8"
+        else: ct = "application/octet-stream"
+        with open(fp, "rb") as fh:
+            body = fh.read()
+        if fp.endswith(".html"):
+            # inject a BUILD_ID the client can check against to force reload on mismatch
+            try: mt = int(os.path.getmtime(fp))
+            except Exception: mt = int(time.time())
+            tag = (f"<script>window.__BUILD_ID__='{mt}';"
+                   f"(function(){{var k='__bld_'+location.pathname;var p=sessionStorage.getItem(k);"
+                   f"if(p && p!==String({mt})){{sessionStorage.setItem(k,String({mt}));"
+                   f"location.reload(true);return;}}sessionStorage.setItem(k,String({mt}));}})();</script>").encode()
+            # drop immediately after <head>
+            body = body.replace(b"<head>", b"<head>" + tag, 1)
+        self._send(200, body, ct, headers={
+            "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+            "pragma": "no-cache",
+            "expires": "0",
+        })
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        path, qs = u.path, parse_qs(u.query)
+        q = lambda k, d="": (qs.get(k) or [d])[0]
+
+        if path in ("/", "/index.html"):
+            self._serve_static("index.html"); return
+        if path.startswith("/web/") or path.startswith("/static/"):
+            self._serve_static(path.split("/", 2)[-1]); return
+
+        if path == "/api/accounts":
+            self._send(200, _json({"accounts": _list_accounts(),
+                                   "dir": ACCOUNTS_DIR})); return
+
+        if path == "/api/catalog":
+            fp = os.path.join(WEB_DIR, "_catalog.json")
+            if os.path.exists(fp):
+                with open(fp, "rb") as fh:
+                    self._send(200, fh.read(), "application/json; charset=utf-8")
+            else:
+                self._send(200, _json({"units": [], "err": "no catalog"}))
+            return
+
+        if path == "/api/status":
+            name = _resolve_name(q("id") or q("name"))
+            if not name:
+                self._send(400, _json({"err": "need id"})); return
+            try: self._send(200, _json(runner.status(name)))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/check":
+            name = _resolve_name(q("id"))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            targets = [t.strip() for t in q("targets").split(",") if t.strip()]
+            presets = [t.strip() for t in q("presets").split(",") if t.strip()]
+            min_grade = int(q("min_grade") or 0)
+            try:
+                out = runner.check_account(
+                    name, targets=targets or None,
+                    presets=presets or None, min_grade=min_grade)
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/gifts":
+            name = _resolve_name(q("id"))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            do_missions = str(q("missions") or "1") not in ("0", "false", "")
+            jid = _job_new("gifts", {"name": name, "missions": do_missions})
+            threading.Thread(target=_run_single_claim,
+                             args=(jid, name, do_missions), daemon=True).start()
+            self._send(202, _json({"job_id": jid, "ok": True})); return
+
+        if path == "/api/missions":
+            name = _resolve_name(q("id"))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            do_claim = str(q("claim") or "1") not in ("0", "false", "")
+            try:
+                out = runner.sevendays(name, claim=do_claim)
+                self._send(200, _json({"ok": True, "result": out}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/gacha/info":
+            name = _resolve_name(q("id") or q("name"))
+            acc = store.load(name) if name else None
+            if acc is None:
+                pool = store.list_accounts()
+                if not pool:
+                    self._send(200, _json({"ok": False, "err": "no accounts in store — create guest first"})); return
+                acc = pool[0]
+                name = acc.name
+            try:
+                api = runner.open_session(acc)
+                api.login()
+                payload = api.gacha_info()
+                groups = []
+                for entry in payload.get("gachaGroupResponseList") or []:
+                    gg = entry.get("gachaGroup") or {}
+                    featured = gg.get("titleRewardCodes") or []
+                    bg = gg.get("bgUrl") or {}
+                    lbg = gg.get("listBgUrl") or {}
+                    for gi in gg.get("gachaGroupInfos") or []:
+                        groups.append({
+                            "name": gg.get("gachaName") or gg.get("groupId"),
+                            "display": gg.get("gachaDisplayType", ""),
+                            "featured": featured,
+                            "listBg": lbg.get("th") or lbg.get("en") or (next(iter(lbg.values()), "") if lbg else ""),
+                            "bg": bg.get("th") or bg.get("en") or (next(iter(bg.values()), "") if bg else ""),
+                            "start": gg.get("exposureStartDate"),
+                            "end": gg.get("exposureEndDate"),
+                            "groupId": gi.get("groupId"),
+                            "gachaId": gi.get("gachaId"),
+                            "index": gi.get("gachaIndex", 1),
+                            "count": gi.get("gachaCount", 1),
+                            "payType": gi.get("gachaPlayType") or gi.get("gachaType"),
+                            "needRuby": gi.get("needRuby", 0),
+                            "needTicket": gi.get("needTicket", 0),
+                            "needFriendship": gi.get("needFriendship", 0),
+                            "needEventTicket": gi.get("needEventTicket", 0),
+                        })
+                self._send(200, _json({"ok": True, "key": q("id"),
+                                       "groups": groups}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/gacha/pull":
+            name = _resolve_name(q("id"))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            group = q("group"); gacha = q("gacha")
+            index = int(q("index") or 1)
+            pay = (q("pay") or "ticket").lower()
+            use_ticket = pay in ("ticket", "1", "true", "yes")
+            targets = [t.strip() for t in q("targets").split(",") if t.strip()]
+            presets = [t.strip() for t in q("presets").split(",") if t.strip()]
+            min_grade = int(q("min_grade") or 0)
+            try:
+                out = runner.gacha_pull_and_check(
+                    name, group_id=group, gacha_id=gacha,
+                    gacha_index=index, use_ticket=use_ticket,
+                    targets=targets or None, presets=presets or None,
+                    min_grade=min_grade)
+                out["ok"] = True
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/xml":
+            # path=<rel> → serve the file directly from ACCOUNTS_DIR (sandboxed)
+            rel = q("path")
+            if rel:
+                rel_norm = os.path.normpath(rel).replace("\\", "/")
+                if ".." in rel_norm.split("/"):
+                    self._send(400, b"bad path", "text/plain"); return
+                fp = os.path.join(ACCOUNTS_DIR, rel_norm)
+                if not os.path.exists(fp):
+                    self._send(404, b"not found", "text/plain"); return
+                with open(fp, "rb") as fh:
+                    self._send(200, fh.read(), "application/xml; charset=utf-8",
+                               headers={"content-disposition":
+                                        f'attachment; filename="{os.path.basename(fp)}"'})
+                return
+            key = q("id") or q("name")
+            ids = [k for k in key.split(",") if k.strip()]
+            if len(ids) > 1 or q("zip"):
+                return self._zip_xml(ids or [key])
+            raw_key = ids[0] if ids else key
+            # try HIT / NORANDOM subdirs first — reroll puts XMLs there
+            for sub in (HIT_DIR, NORAND_DIR, ACCOUNTS_DIR):
+                fp = os.path.join(sub, f"{raw_key}_LINE_COCOS_PREF_KEY.xml")
+                if os.path.exists(fp):
+                    with open(fp, "rb") as fh:
+                        self._send(200, fh.read(),
+                                   "application/xml; charset=utf-8",
+                                   headers={"content-disposition":
+                                            f'attachment; filename="{raw_key}_LINE_COCOS_PREF_KEY.xml"'})
+                    return
+            # fall back to store lookup + fresh export (only works for live accounts)
+            name = _resolve_name(raw_key)
+            if not name:
+                self._send(404, b"not found (searched HIT/NORANDOM/accounts)", "text/plain"); return
+            fp = _xml_path(name)
+            if not os.path.exists(fp):
+                try: runner.export_xml(name, out_path=fp)
+                except Exception as exc:
+                    self._send(500, f"export failed: {exc}".encode(), "text/plain"); return
+            with open(fp, "rb") as fh:
+                data = fh.read()
+            self._send(200, data, "application/xml; charset=utf-8", headers={
+                "content-disposition":
+                    f'attachment; filename="{name}_LINE_COCOS_PREF_KEY.xml"'})
+            return
+
+        if path == "/api/xml_zip":
+            key = q("id") or ""
+            ids = [k for k in key.split(",") if k.strip()]
+            return self._zip_xml(ids)
+
+        if path == "/api/zip_hit":
+            # zip every XML in HIT/ (or NORANDOM/ with ?src=norandom) — live during run
+            src = (q("src") or "hit").lower()
+            src_dir = HIT_DIR if src == "hit" else NORAND_DIR
+            buf = io.BytesIO()
+            count = 0
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                if os.path.isdir(src_dir):
+                    for fn in sorted(os.listdir(src_dir)):
+                        if fn.lower().endswith(".xml"):
+                            zf.write(os.path.join(src_dir, fn), arcname=fn)
+                            count += 1
+            label = "hit" if src == "hit" else "norandom"
+            self._send(200, buf.getvalue(), "application/zip", headers={
+                "content-disposition":
+                    f'attachment; filename="{label}_xml_{count}.zip"'})
+            return
+
+        if path == "/api/auto_export":
+            key = q("id") or ""
+            ids = [k for k in key.split(",") if k.strip()]
+            if q("zip"):
+                return self._zip_xml(ids)
+            out_dir = q("dir") or ""
+            built = []
+            for k in ids:
+                name = _resolve_name(k)
+                if not name: continue
+                try:
+                    dest = os.path.join(out_dir, f"{name}_LINE_COCOS_PREF_KEY.xml") \
+                        if out_dir else _xml_path(name)
+                    if out_dir: os.makedirs(out_dir, exist_ok=True)
+                    xml = runner.export_xml(name, out_path=dest)
+                    built.append({"name": name, "xml": xml})
+                except Exception as exc:
+                    built.append({"name": name, "err": str(exc)[:120]})
+            self._send(200, _json({"ok": True, "built": built})); return
+
+        if path == "/api/daily":
+            run = q("run") == "1"
+            msg = "ok" if run else "idle"
+            self._send(200, _json({"ok": True, "msg": msg, "ran": run})); return
+
+        if path == "/api/recapture":
+            self._send(200, _json({"ok": True, "msg": "ไม่มี capture pipeline"})); return
+
+        if path == "/api/jobs":
+            with JOBS_LOCK:
+                rows = sorted(JOBS.values(), key=lambda j: j["started_at"],
+                              reverse=True)[:20]
+            self._send(200, _json({"jobs": rows})); return
+
+        if path == "/api/job":
+            jid = q("id")
+            with JOBS_LOCK:
+                j = JOBS.get(jid)
+            if not j:
+                self._send(404, _json({"err": "no such job"})); return
+            self._send(200, _json(j)); return
+
+        if path == "/api/livereload":
+            # Server-Sent Events: emits "reload" when any watched file changes.
+            try:
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream; charset=utf-8")
+                self.send_header("cache-control", "no-cache")
+                self.send_header("connection", "keep-alive")
+                self.end_headers()
+                start = LIVERELOAD_TICK[0]
+                self.wfile.write(f"event: boot\ndata: {BOOT_ID}\n\n".encode()); self.wfile.flush()
+                deadline = time.time() + 300  # 5-min long-poll, then client reconnects
+                while time.time() < deadline:
+                    time.sleep(1.0)
+                    if LIVERELOAD_TICK[0] != start:
+                        self.wfile.write(b"event: reload\ndata: 1\n\n")
+                        self.wfile.flush()
+                        return
+                    # heartbeat so proxies/browsers don't drop
+                    self.wfile.write(b": tick\n\n"); self.wfile.flush()
+            except Exception:
+                pass
+            return
+
+        if path == "/api/check/list":
+            db = _checked_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({"rows": rows})); return
+
+        if path == "/api/check/xml":
+            cid = q("id")
+            db = _checked_db_load(); rec = db.get(cid)
+            if not rec or not os.path.exists(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            with open(rec["xml_path"], "rb") as fh:
+                fn = os.path.basename(rec.get("filename") or rec.get("xml_path"))
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/check/zip_hits":
+            db = _checked_db_load()
+            buf = io.BytesIO()
+            n = 0
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in db.values():
+                    if not (rec.get("hits") or []): continue
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.exists(xp): continue
+                    hero = (rec["hits"][0].get("code") or "HIT")
+                    uid = (rec.get("snapshot", {}).get("user_key") or "")[-8:]
+                    base = re.sub(r"[^A-Za-z0-9_\-]+", "", f"{hero}+[{uid}]+") or rec.get("name", "hit")
+                    zf.write(xp, arcname=f"{base}_LINE_COCOS_PREF_KEY.xml")
+                    n += 1
+            if not n:
+                self._send(404, _json({"ok": False, "err": "ยังไม่เจอ HIT"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": 'attachment; filename="hero_check_hits.zip"'})
+            return
+
+        self._send(404, _json({"err": f"no route {path}"}))
+
+    def _zip_xml(self, keys):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for k in keys:
+                name = _resolve_name(k)
+                if not name: continue
+                fp = _xml_path(name)
+                if not os.path.exists(fp):
+                    try: runner.export_xml(name, out_path=fp)
+                    except Exception: continue
+                if os.path.exists(fp):
+                    zf.write(fp, arcname=f"{name}_LINE_COCOS_PREF_KEY.xml")
+        self._send(200, buf.getvalue(), "application/zip", headers={
+            "content-disposition": 'attachment; filename="xml_bundle.zip"'})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        path = u.path
+        body = self._read_body()
+
+        if path == "/api/check/stage":
+            # just persist raw xml to db as pending (no login)
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _stage_hero_xml(xml_text, filename)
+                safe = {k: v for k, v in rec.items() if k != "_lf_ac"}
+                self._send(200, _json({"ok": True, "rec": safe}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:300], "filename": filename}))
+            return
+
+        if path == "/api/check/run":
+            # run one staged row through login + match
+            cid = str(body.get("id") or "").strip()
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
+            if not cid:
+                self._send(400, _json({"err": "need id"})); return
+            try:
+                rec = _run_pending_check(cid, raw_t)
+                safe = {k: v for k, v in rec.items() if k != "_lf_ac"}
+                self._send(200, _json({"ok": True, "rec": safe}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "id": cid, "err": str(exc)[:300]}))
+            return
+
+        if path == "/api/check/run_all":
+            # start all pending/error rows in background, return job id
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
+            workers = max(1, int(body.get("workers") or 4))
+            db = _checked_db_load()
+            pending_ids = [cid for cid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
+            if not pending_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องเช็ค"})); return
+            jid = _job_new("hero_check", {"count": len(pending_ids), "workers": workers})
+            def _run_all():
+                import queue as _q
+                q = _q.Queue()
+                for cid in pending_ids: q.put(cid)
+                done = {"n": 0, "ok": 0, "fail": 0, "hit": 0}
+                lk = threading.Lock()
+                def _w():
+                    while True:
+                        try: cid = q.get_nowait()
+                        except Exception: return
+                        try:
+                            rec = _run_pending_check(cid, list(raw_t))
+                            with lk:
+                                done["n"] += 1; done["ok"] += 1
+                                if rec.get("hits"): done["hit"] += 1
+                            _job_log(jid, f"  ✓ {rec.get('filename','?')} · hits={len(rec.get('hits') or [])}")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1; done["fail"] += 1
+                            _job_log(jid, f"  ✗ {cid}: {str(exc)[:120]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(pending_ids),
+                                                 "done": done["n"], "hits": done["hit"],
+                                                 "misses": done["n"] - done["hit"]}
+                ts = []
+                for _ in range(workers):
+                    t = threading.Thread(target=_w, daemon=True); t.start(); ts.append(t)
+                for t in ts: t.join()
+                _job_done(jid, result=done)
+            threading.Thread(target=_run_all, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(pending_ids)}))
+            return
+
+        if path == "/api/check/upload":
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
+            try:
+                rec = _run_hero_check(xml_text, filename, list(raw_t))
+                self._send(200, _json({"ok": True, "rec": rec}))
+            except Exception as exc:
+                # save a stub row so the UI can show WHY the file failed
+                stub = {
+                    "id": f"err_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}",
+                    "filename": filename, "err": str(exc)[:300],
+                    "saved_at": int(time.time()),
+                    "codes": [], "team": [], "hits": [],
+                    "snapshot": {"err": str(exc)[:120]},
+                }
+                db = _checked_db_load(); db[stub["id"]] = stub; _checked_db_save(db)
+                self._send(200, _json({"ok": False, "err": str(exc)[:300], "rec": stub}))
+            return
+
+        if path == "/api/check/delete":
+            cid = str(body.get("id") or "").strip()
+            if not cid:
+                self._send(400, _json({"err": "need id"})); return
+            ok = _checked_delete(cid)
+            self._send(200, _json({"ok": ok})); return
+
+        if path == "/api/check/clear":
+            db = _checked_db_load()
+            n = 0
+            for cid in list(db.keys()):
+                if _checked_delete(cid): n += 1
+            self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path == "/api/check/match":
+            cid = str(body.get("id") or "").strip()
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
+            db = _checked_db_load(); rec = db.get(cid)
+            if not rec:
+                self._send(404, _json({"ok": False, "err": "no such id"})); return
+            rec["targets"] = list(raw_t)
+            rec["hits"] = _match_hits(rec.get("codes") or [], raw_t)
+            db[cid] = rec; _checked_db_save(db)
+            self._send(200, _json({"ok": True, "rec": rec})); return
+
+        if path == "/api/delete":
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._send(400, _json({"err": "need name"})); return
+            removed = []
+            for sub in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR):
+                for fn in (f"{name}.json", f"{name}_LINE_COCOS_PREF_KEY.xml",
+                           f"{name}_Cocos2dxPrefsFile.xml"):
+                    fp = os.path.join(sub, fn)
+                    if os.path.exists(fp):
+                        try: os.remove(fp); removed.append(os.path.relpath(fp, ACCOUNTS_DIR))
+                        except Exception: pass
+            self._send(200, _json({"ok": True, "removed": removed})); return
+
+        if path == "/api/create":
+            count = int(body.get("count") or 1)
+            prefix = str(body.get("prefix") or "guest")
+            level = int(body.get("level") or 1)
+            do_claim = bool(body.get("claim", True))
+            w = int(body.get("workers") or 1)
+            jid = _job_new("create", {"count": count, "prefix": prefix,
+                                      "level": level, "claim": do_claim,
+                                      "workers": w})
+            threading.Thread(target=_run_batch_create,
+                             args=(jid, count, prefix, level, do_claim, w),
+                             daemon=True).start()
+            self._send(202, _json({"job_id": jid})); return
+
+        if path == "/api/claim":
+            name = _resolve_name(str(body.get("id") or body.get("name") or ""))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            jid = _job_new("claim", {"name": name})
+            threading.Thread(target=_run_single_claim,
+                             args=(jid, name, True), daemon=True).start()
+            self._send(202, _json({"job_id": jid})); return
+
+        if path == "/api/reroll":
+            group = str(body.get("group") or "").strip()
+            gacha = str(body.get("gacha") or "").strip()
+            index = int(body.get("index") or 1)
+            prefix = str(body.get("prefix") or "rr").strip() or "rr"
+            attempts = int(body.get("attempts") or body.get("max") or 10)
+            workers = int(body.get("workers") or 1)
+            min_grade = int(body.get("min_grade") or 0)
+            pay_mode = str(body.get("pay") or "ticket").lower()
+            if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "ticket"
+            use_ticket = pay_mode != "ruby"
+            targets = [t.strip() for t in str(body.get("targets") or "").split(",") if t.strip()]
+            presets = [t.strip() for t in str(body.get("presets") or "").split(",") if t.strip()]
+            # optional multi-banner chain: [{group, gacha, index, targets, pay}]
+            banners_raw = body.get("banners") or []
+            banners_list = []
+            for b in banners_raw if isinstance(banners_raw, list) else []:
+                if not isinstance(b, dict): continue
+                bg = str(b.get("group") or "").strip()
+                bgc = str(b.get("gacha") or "").strip()
+                if not (bg and bgc): continue
+                bt = [t.strip() for t in str(b.get("targets") or "").split(",") if t.strip()] or targets
+                bp = str(b.get("pay") or pay_mode).lower()
+                if bp not in ("ticket","ruby","all"): bp = pay_mode
+                banners_list.append({
+                    "group": bg, "gacha": bgc,
+                    "index": int(b.get("index") or 1),
+                    "targets": bt, "pay": bp,
+                })
+            if not (group and gacha):
+                self._send(400, _json({"err": "need group + gacha"})); return
+            has_banner_tgt = any(b["targets"] for b in banners_list)
+            if not (targets or presets or min_grade or has_banner_tgt):
+                self._send(400, _json({"err": "need targets/presets/min_grade"})); return
+            jid = _job_new("reroll", {"group": group, "gacha": gacha,
+                                      "index": index, "attempts": attempts,
+                                      "workers": workers, "pay": pay_mode,
+                                      "targets": targets,
+                                      "banners": banners_list})
+            claim_first = bool(body.get("claim_first", True))
+            # NOTE: 0 is a valid value ("all-in"), so don't use `or 1`
+            _pg = body.get("per_guest")
+            per_guest = int(_pg) if _pg is not None else 1
+            keep_rolling = bool(body.get("keep_rolling", False))
+            threading.Thread(target=_run_reroll_worker,
+                             args=(jid, group, gacha, index, targets, presets,
+                                   min_grade, attempts, prefix, use_ticket, workers,
+                                   pay_mode, claim_first, per_guest, keep_rolling,
+                                   banners_list),
+                             daemon=True).start()
+            self._send(202, _json({"job_id": jid})); return
+
+        if path == "/api/gacha/pull":
+            name = _resolve_name(str(body.get("id") or body.get("name") or ""))
+            if not name:
+                self._send(400, _json({"err": "unknown id"})); return
+            group = str(body.get("group") or "")
+            gacha = str(body.get("gacha") or "")
+            index = int(body.get("index") or 1)
+            use_ticket = bool(body.get("use_ticket", True))
+            try:
+                out = runner.gacha_pull_and_check(
+                    name, group_id=group, gacha_id=gacha,
+                    gacha_index=index, use_ticket=use_ticket,
+                    targets=body.get("targets") or None,
+                    presets=body.get("presets") or None,
+                    min_grade=int(body.get("min_grade") or 0))
+                out["ok"] = True
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        self._send(404, _json({"err": f"no route {path}"}))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--host", default="127.0.0.1")
+    args = ap.parse_args()
+
+    _ensure_swap_bot_running()
+    _moved = _purge_stray_chk_accounts()
+    if _moved: print(f"[web_app] moved {_moved} stray chk_* accounts -> CHECKED/")
+    threading.Thread(target=_lr_watcher, daemon=True).start()
+    print("[web_app] live-reload watcher on (web assets + .py)")
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    url = f"http://{args.host}:{args.port}"
+    print(f"[web_app] serving {url}")
+    print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
+    print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
+    print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[web_app] bye.")
+
+
+if __name__ == "__main__":
+    main()

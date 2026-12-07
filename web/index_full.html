@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="th" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LGR RANGER</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Athiti:wght@300;400;500;600;700&display=swap">
+<style>
+  :root{
+    --bg:#0e1117; --panel:#161b22; --panel2:#1c232d; --line:#2a323d;
+    --tx:#e6edf3; --mut:#8b98a5; --acc:#4f9dff; --acc2:#7b5cff;
+    --ok:#3fb950; --hit:#f0b429; --err:#f85149; --chip:#22303f;
+  }
+  :root[data-theme="light"]{
+    --bg:#f6f8fc; --panel:#ffffff; --panel2:#eef2f8; --line:#e2e8f1;
+    --tx:#1b232e; --mut:#5b6672; --acc:#2b7cff; --acc2:#6b4bff;
+    --ok:#1a7f37; --hit:#bf8700; --err:#cf222e; --chip:#eef2f8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Athiti,system-ui,sans-serif;background:var(--bg);color:var(--tx);font-size:15px}
+  .wrap{max-width:1180px;margin:0 auto;padding:18px 16px 40px}
+  header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  .brand{font-weight:700;font-size:22px;letter-spacing:.5px;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .spacer{flex:1}
+  button,select,input{font-family:inherit;font-size:14px;color:var(--tx)}
+  .btn{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 14px;cursor:pointer;transition:.15s}
+  .btn:hover{border-color:var(--acc)}
+  .btn.primary{background:linear-gradient(90deg,var(--acc),var(--acc2));border:none;color:#fff;font-weight:600}
+  .btn.ghost{background:transparent}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input[type=text],select{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+  input[type=text]{min-width:220px;flex:1}
+  /* target bar */
+  .tbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .tpill{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--acc);border-radius:999px;padding:6px 14px;cursor:pointer;font-weight:600}
+  .tpill .n{background:var(--acc);color:#fff;border-radius:999px;padding:0 8px;font-size:13px}
+  .stats{display:flex;gap:8px;flex-wrap:wrap}
+  .stat{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:7px 14px;min-width:84px;text-align:center}
+  .stat b{display:block;font-size:20px;line-height:1.1}
+  .stat span{color:var(--mut);font-size:12px}
+  .prog{height:6px;background:var(--panel2);border-radius:999px;overflow:hidden;margin:10px 0 0;border:1px solid var(--line)}
+  .prog>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .2s}
+  /* table */
+  .tbl-wrap{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{padding:11px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--mut);font-weight:600;cursor:pointer;white-space:nowrap;font-size:13px;text-transform:uppercase;letter-spacing:.4px}
+  th[data-s]:after{content:" ⇅";opacity:.35}
+  th.asc:after{content:" ↑";opacity:1}
+  th.desc:after{content:" ↓";opacity:1}
+  tbody tr:hover td{background:var(--panel2)}
+  .num{text-align:right;font-variant-numeric:tabular-nums}
+  .idname{font-weight:600}
+  .heroes{color:var(--mut);font-size:13px;margin-top:4px;max-width:560px;line-height:1.5;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .heroes .lbl{font-size:12px}
+  .heroes .h{width:30px;height:30px;border-radius:6px;object-fit:cover;background:#0003;border:2px solid var(--line)}
+  .heroes .h.hit{border-color:var(--hit);box-shadow:0 0 0 1px var(--hit)}
+  .heroes .txt{color:var(--tx)}
+  .heroes .txt.hit{color:var(--hit);font-weight:700}
+  .mut{color:var(--mut)}
+  .badge{font-size:11px;padding:2px 9px;border-radius:999px;white-space:nowrap}
+  .b-wait{background:var(--panel2);color:var(--mut)} .b-run{background:var(--panel2);color:var(--acc)}
+  .b-ok{background:rgba(63,185,80,.16);color:var(--ok)} .b-hit{background:var(--hit);color:#000;font-weight:700}
+  .b-err{background:rgba(248,81,73,.16);color:var(--err)}
+  .act{display:flex;gap:6px}
+  .ico{width:34px;height:34px;display:grid;place-items:center;border:1px solid var(--line);border-radius:9px;background:var(--panel2);cursor:pointer;text-decoration:none;color:var(--tx)}
+  .ico:hover{border-color:var(--acc)}
+  /* modal */
+  .overlay{position:fixed;inset:0;background:#0008;backdrop-filter:blur(2px);display:none;z-index:50;align-items:center;justify-content:center;padding:16px}
+  .overlay.open{display:flex}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(960px,100%);max-height:90vh;display:flex;flex-direction:column;overflow:hidden}
+  .modal h3{margin:0;font-size:18px}
+  .mhead{padding:16px 18px;border-bottom:1px solid var(--line)}
+  .mbody{padding:14px 18px;overflow:auto}
+  .mfoot{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end;align-items:center}
+  .tabs{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+  .tab{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 13px;cursor:pointer;font-size:13px}
+  .tab.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:9px;margin-top:12px}
+  .cell{position:relative;border:2px solid var(--line);border-radius:11px;padding:5px;text-align:center;cursor:pointer;background:var(--panel2);transition:.12s}
+  .cell:hover{border-color:var(--acc)}
+  .cell.on{border-color:var(--hit);box-shadow:0 0 0 2px var(--hit) inset}
+  .cell img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:#0003}
+  .cell .nm{font-size:11px;display:block;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cell .gr{position:absolute;top:3px;left:4px;font-size:10px;color:var(--hit)}
+  .cell .tick{position:absolute;top:3px;right:4px;width:16px;height:16px;border-radius:5px;background:var(--hit);color:#000;font-size:12px;display:none;place-items:center}
+  .cell.on .tick{display:grid}
+  .x{cursor:pointer;font-size:22px;color:var(--mut);border:none;background:none}
+  @media(max-width:640px){ .heroes{max-width:200px} th.hcol,td.hcol{display:none} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="brand">LGR RANGER</span>
+    <span class="mut" id="src"></span>
+    <span class="spacer"></span>
+    <button class="btn ghost" id="theme">◐ ธีม</button>
+  </header>
+
+  <!-- target bar -->
+  <div class="tbar">
+    <div class="tpill" id="openpick">⚙ ตั้งค่าตัวที่จะเช็ค <span class="n" id="tcount">0</span></div>
+    <button class="btn ghost" id="cleart">ล้างเป้าหมาย</button>
+    <span class="spacer"></span>
+    <button class="btn" id="daily" title="เข้าเกมประจำวัน (เช็คอิน+รับของ) อัตโนมัติทุกวัน">📅 ประจำวัน</button>
+    <button class="btn" id="autog" title="สุ่มกาชาอัตโนมัติทุกไอดี ตามลำดับตู้ที่ตั้งไว้">🎰 Auto สุ่ม</button>
+    <button class="btn" id="giftlog" title="ดูว่ารับของอะไรไปบ้าง">📜 Log</button>
+    <button class="btn" id="gifts" title="รับของในกล่องของขวัญ + รางวัลภารกิจ ทุกไอดี">🎁 รับของทุกไอดี</button>
+    <button class="btn" id="recap" title="ยิง capture เอา CC cookie สดจาก mitm (ใช้เมื่อ 401 ทั้งแผง)">🔄 รีเฟรช CC</button>
+    <button class="btn primary" id="run">▶ เริ่มเช็ค</button>
+    <button class="btn" id="stop" disabled>■ หยุด</button>
+    <button class="btn" id="dlhit">⬇ ZIP ที่เจอเป้า</button>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <input type="text" id="q" placeholder="ค้นหาชื่อ / ไอดี / ตัวละคร...">
+      <select id="filter">
+        <option value="all">ทั้งหมด</option>
+        <option value="hit">เจอเป้าหมาย</option>
+        <option value="ok">สำเร็จ</option>
+        <option value="err">เช็คไม่ได้</option>
+      </select>
+      <label class="mut" style="display:flex;align-items:center;gap:6px">พร้อมกัน
+        <input type="number" id="conc" value="16" min="1" max="64" style="width:54px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px">
+      </label>
+      <span class="mut" id="status">กำลังโหลด...</span>
+    </div>
+    <div class="prog"><i id="bar"></i></div>
+  </div>
+
+  <div class="panel stats" id="stats"></div>
+
+  <div class="row" style="padding:0 12px 10px;gap:8px;align-items:center">
+    <button class="btn" id="viewToggle">🟰 ตาราง</button>
+    <span class="spacer"></span>
+    <label class="mut">หน้าละ
+      <select id="perPage" style="background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px">
+        <option>24</option><option>48</option><option selected>96</option><option>200</option>
+      </select>
+    </label>
+    <button class="btn" id="pgPrev">◀</button>
+    <span id="pgInfo" class="mut">1/1</span>
+    <button class="btn" id="pgNext">▶</button>
+  </div>
+
+  <div id="gridWrap" style="display:none;padding:0 12px 12px"></div>
+  <div class="tbl-wrap">
+    <table id="tbl">
+      <thead><tr>
+        <th data-s="rsn">ไอดี</th>
+        <th data-s="level" class="num">Lv</th>
+        <th data-s="nranger" class="num">Ranger</th>
+        <th data-s="nhit" class="num">เจอเป้า</th>
+        <th data-s="ruby" class="num">Ruby</th>
+        <th data-s="ticket" class="num">Ticket</th>
+        <th data-s="state">สถานะ</th>
+        <th>จัดการ</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</div>
+
+<style>
+.gcards{display:flex;flex-direction:column;gap:8px}
+.gcard{background:var(--panel2);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;align-items:center;gap:10px;padding:8px}
+.gcard img{width:220px;flex:none;height:auto;border-radius:8px;display:block}
+.gcard .gc-b{flex:1;min-width:0}
+@media (max-width:600px){.gcard{flex-direction:column;align-items:stretch}.gcard img{width:100%}}
+.gcard .gc-b{padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+.gcard .gc-n{font-weight:600;font-size:13px}
+.gcard .gc-p{display:flex;flex-wrap:wrap;gap:6px}
+.gcard .gc-p button{flex:1;min-width:110px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:inherit;cursor:pointer;font-size:12px}
+.gcard .gc-p button.on{outline:2px solid #6c8cff;background:#6c8cff22}
+.gcard.ended{opacity:.45}
+.gsplit{display:flex;gap:12px;align-items:flex-start}
+.gsplit .gcards{flex:1;min-width:0}
+.gres{width:320px;flex:none;position:sticky;top:0;max-height:70vh;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px}
+.gres-h{font-weight:600;margin-bottom:6px}
+@media (max-width:800px){.gsplit{flex-direction:column}.gres{width:auto;position:static}}
+</style>
+<!-- gacha modal -->
+<div class="overlay" id="goverlay">
+  <div class="modal" style="max-width:1280px;width:96vw">
+    <div class="mhead">
+      <div class="row"><h3>🎲 สุ่มกาชา <span id="gkey" class="mut"></span></h3><span class="spacer"></span><button class="x" id="gclose">×</button></div>
+      <div class="mut" style="font-size:13px;margin-top:2px">เป้าหมาย = ตัวที่เลือกไว้ (⚙ ด้านบน) — ถ้ามีเป้า จะรีโรลจนกว่าจะติด/หมด budget; ถ้าไม่มีเป้า สุ่มตามจำนวน</div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+        <select id="ggroup" style="flex:1;min-width:240px;display:none"></select>
+        <span id="gsel" class="mut" style="flex:1;min-width:200px">เลือกตู้จากการ์ดด้านล่าง</span>
+        <label class="mut" style="display:flex;align-items:center;gap:6px">จำนวน/เพดาน
+          <input type="number" id="gmax" value="10" min="1" max="200" style="width:64px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px">
+          <select id="gpay" title="จ่ายด้วย" style="background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px;color:inherit">
+            <option value="ruby">Ruby</option><option value="ticket">ตั๋ว</option><option value="all">All in (ตั๋วก่อน→ruby)</option>
+          </select>
+        </label>
+        <button class="btn primary" id="groll">▶ สุ่ม</button>
+        <button class="btn" id="gstop" disabled>■ หยุด</button>
+      </div>
+      <div class="mut" style="margin-top:6px" id="gtargets"></div>
+    </div>
+    <div class="mbody gsplit">
+      <div id="gcards" class="gcards"></div>
+      <div class="gres"><div class="gres-h">🎁 ผลการสุ่ม</div><div id="glog" style="font-size:13px;line-height:1.9"></div></div>
+    </div>
+    <div class="mfoot"><span class="mut" id="ginfo">—</span></div>
+  </div>
+</div>
+
+<!-- picker modal -->
+<div class="overlay" id="overlay">
+  <div class="modal">
+    <div class="mhead">
+      <div class="row"><h3>ตั้งค่าตัวละครที่จะเช็ค</h3><span class="spacer"></span><button class="btn" id="refreshCat" title="ดึง catalog ใหม่จาก server (ตัวที่ออกตู้ใหม่)">🔄 อัพเดต</button><button class="x" id="mclose">×</button></div>
+      <div class="mut" style="font-size:13px;margin-top:2px">เลือกตัวที่ต้องการค้นหาในไอดี (คลิกที่รูป) — เฉพาะเรนเจอร์ 6★ · ชื่อจากโค้ดเกม</div>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="pq" placeholder="ค้นหาชื่อ/โค้ด เช่น kappa, leonard, -ka...">
+      </div>
+      <div class="tabs" id="tabs"></div>
+    </div>
+    <div class="mbody"><div class="grid" id="grid"></div><div id="more" class="mut" style="text-align:center;padding:10px"></div></div>
+    <div class="mfoot">
+      <span class="mut" id="selinfo">เลือกไว้ 0</span>
+      <span class="spacer"></span>
+      <button class="btn" id="pclear">ยกเลิกทั้งหมด</button>
+      <button class="btn primary" id="papply">บันทึกและนำไปใช้</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s), rowsEl=$("#rows");
+let DATA=[], SELT=new Set(), sortKey="nhit", sortDir=-1, running=false, abort=false;
+let CAT=[], IMG_BASE="https://rangers.lerico.net/res", tab="all", pageN=200;
+const NAMEMAP=new Map();   // base code -> ชื่อจริง (จาก catalog)
+const cap=s=>s?s.charAt(0).toUpperCase()+s.slice(1):s;
+const sufOf=code=>{const m=(code||"").match(/-([a-z0-9]+)$/i);return m?m[1]:code;};
+const baseCode=c=>(c||"").toLowerCase().replace(/^(u\d+)[a-z]+(-.+)$/,"$1$2");
+const heroImg=c=>IMG_BASE+"/"+c+"/"+c+"-thum.png";
+// ชื่ออ่านออก: ใช้ชื่อ "ตรงร่าง" ก่อน ถ้าไม่มีค่อยใช้ชื่อ base (ร่างอื่นในตระกูล) ไม่งั้น suffix
+const dispName=code=>{const c=(code||"").toLowerCase();
+  return NAMEMAP.get(c)||NAMEMAP.get(baseCode(c))||cap(sufOf(code));};
+// จับ hit ให้ตรงกับ backend: โค้ดเต็ม=จับทุกร่าง(เทียบ base), ข้อความอิสระ=substring
+function hitCode(owned,target){
+  const o=owned.toLowerCase(), t=target.toLowerCase();
+  if(t.startsWith("u")&&t.includes("-")) return o===t||baseCode(o)===baseCode(t);
+  return o.includes(t);
+}
+
+// theme
+$("#theme").onclick=()=>{const r=document.documentElement,t=r.getAttribute("data-theme")==="dark"?"light":"dark";r.setAttribute("data-theme",t);try{localStorage.setItem("lgr_theme",t)}catch(e){}};
+try{const t=localStorage.getItem("lgr_theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}
+
+// ---------- boot
+async function boot(){
+  const j=await (await fetch("/api/accounts")).json();
+  $("#src").textContent="· "+j.count+" บัญชี";
+  DATA=(j.accounts||[]).map(a=>({...a,state:a.has_cred?"wait":"nocred",heroes:[],team:[],hits:[],nhit:0,nranger:0,checked:false}));
+  render(); $("#status").textContent="โหลด "+j.count+" บัญชีแล้ว — ตั้งค่าตัวเป้า แล้วกด ‘เริ่มเช็ค’";
+  loadCatalog();
+}
+async function loadCatalog(){
+  try{ const c=await (await fetch("/api/catalog")).json();
+       if(c.ok){ CAT=c.units; IMG_BASE=c.img_base||IMG_BASE;
+         CAT.forEach(u=>{ NAMEMAP.set(u.code.toLowerCase(),u.name); });
+         $("#openpick").title="เรนเจอร์ "+c.rangers+" · เกียร์ "+c.gears;
+         if($("#overlay").classList.contains("open")){renderTabs();renderGrid();}
+         render();
+       } }catch(e){}
+}
+
+// ---------- picker modal
+function openPick(){ $("#overlay").classList.add("open"); renderTabs(); renderGrid(); }
+function closePick(){ $("#overlay").classList.remove("open"); }
+$("#openpick").onclick=openPick; $("#mclose").onclick=closePick;
+$("#refreshCat").onclick=async()=>{
+  const b=$("#refreshCat"); b.disabled=true; b.textContent="🔄 กำลังโหลด...";
+  try{
+    const c=await (await fetch("/api/catalog?force=1")).json();
+    if(c.ok){ CAT=c.units; IMG_BASE=c.img_base||IMG_BASE;
+      $("#openpick").title="เรนเจอร์ "+c.rangers+" · เกียร์ "+c.gears;
+      renderTabs(); renderGrid();
+      b.textContent="✓ อัพเดตแล้ว ("+c.rangers+"+"+c.gears+")";
+    } else { b.textContent="✗ "+(c.err||"err"); }
+  }catch(e){ b.textContent="✗ "+e; }
+  setTimeout(()=>{ b.disabled=false; b.textContent="🔄 อัพเดต"; }, 2500);
+};
+$("#overlay").onclick=e=>{ if(e.target===$("#overlay"))closePick(); };
+function renderTabs(){
+  const nr=CAT.filter(u=>u.kind==="ranger").length, ng=CAT.filter(u=>u.kind==="gear").length;
+  const t=[["all","ทั้งหมด ("+CAT.length+")"],["ranger","เรนเจอร์ ("+nr+")"],["gear","เกียร์ ("+ng+")"],["sel","ที่เลือก ("+SELT.size+")"]];
+  $("#tabs").innerHTML=t.map(([k,l])=>'<span class="tab'+(tab===k?" on":"")+'" data-k="'+k+'">'+l+'</span>').join("");
+  $("#tabs").querySelectorAll(".tab").forEach(el=>el.onclick=()=>{tab=el.dataset.k;pageN=200;renderTabs();renderGrid();});
+}
+function pickList(){
+  const q=$("#pq").value.trim().toLowerCase();
+  let arr=CAT;
+  if(tab==="sel") arr=arr.filter(u=>SELT.has(u.code));
+  else if(tab==="ranger"||tab==="gear") arr=arr.filter(u=>u.kind===tab);
+  if(q) arr=arr.filter(u=>u.name.toLowerCase().includes(q)||u.code.toLowerCase().includes(q));
+  return arr;
+}
+function renderGrid(){
+  const arr=pickList(), show=arr.slice(0,pageN);
+  $("#grid").innerHTML=show.map(u=>
+    '<div class="cell'+(SELT.has(u.code)?" on":"")+'" data-c="'+u.code+'" title="'+u.code+'">'
+    +(u.kind==="gear"?'<span class="gr">⚙</span>':'')+'<span class="tick">✓</span>'
+    +'<img loading="lazy" src="'+u.img+'" onerror="this.style.opacity=.12">'
+    +'<span class="nm">'+u.name+'</span></div>').join("")
+    || '<span class="mut">ไม่พบ</span>';
+  $("#more").textContent=arr.length>show.length?("แสดง "+show.length+"/"+arr.length+" — เลื่อนลงเพื่อโหลดเพิ่ม"):"";
+  $("#grid").querySelectorAll(".cell").forEach(el=>el.onclick=()=>{
+    const c=el.dataset.c; SELT.has(c)?SELT.delete(c):SELT.add(c);
+    el.classList.toggle("on");
+    if(tab==="sel")renderGrid(); renderTabs();
+    $("#selinfo").textContent="เลือกไว้ "+SELT.size;
+  });
+  $("#selinfo").textContent="เลือกไว้ "+SELT.size;
+}
+$("#pq").oninput=()=>{pageN=200;renderGrid();};
+document.querySelector(".mbody").addEventListener("scroll",e=>{
+  const el=e.target; if(el.scrollTop+el.clientHeight>el.scrollHeight-80){ if(pageN<pickList().length){pageN+=200;renderGrid();} }
+});
+$("#pclear").onclick=()=>{SELT.clear();renderGrid();renderTabs();};
+$("#papply").onclick=()=>{ closePick(); recomputeHits(); updateTargetBar(); render(); };
+$("#cleart").onclick=()=>{SELT.clear();recomputeHits();updateTargetBar();render();};
+function updateTargetBar(){ $("#tcount").textContent=SELT.size; }
+function recomputeHits(){
+  const ts=[...SELT];
+  DATA.forEach(a=>{ if(a.checked&&a.state==="ok"){
+    a.hits=ts.filter(t=>a.heroes.some(h=>hitCode(h,t))); a.nhit=a.hits.length; } });
+}
+
+// ---------- checking
+let ABORT_CTRL=null;
+async function runCheck(){
+  if(running)return; running=true; abort=false;
+  ABORT_CTRL=new AbortController();
+  $("#run").disabled=true; $("#stop").disabled=false;
+  const todo=DATA.filter(a=>a.has_cred); let done=0;
+  const conc=Math.max(1,Math.min(64,+$("#conc").value||4)), ts=[...SELT].join(",");
+  let i=0;
+  async function worker(){
+    while(i<todo.length&&!abort){
+      const a=todo[i++]; a.state="run"; renderRow(a); render();
+      try{
+        const j=await (await fetch("/api/check?id="+encodeURIComponent(a.key)+"&targets="+encodeURIComponent(ts), {signal:ABORT_CTRL.signal})).json();
+        if(j.ok){ a.state="ok"; a.rsn=j.rsn||a.rsn; a.level=j.level; a.ruby=j.ruby; a.ticket=j.ticket; a.userName=j.userName;
+                  a.heroes=j.heroes||[]; a.team=j.team||[]; a.hits=j.hits||[]; a.nhit=a.hits.length; a.nranger=a.heroes.length; }
+        else{ a.state="err"; a.err=j.err||("status "+(j.status||"?")); }
+      }catch(e){ if(e.name==="AbortError"){ a.state="wait"; a.checked=false; } else { a.state="err"; a.err=String(e); } }
+      if(a.state!=="wait") a.checked=true;
+      done++;
+      const pct=Math.round(done/todo.length*100);
+      $("#bar").style.width=pct+"%"; $("#status").textContent="เช็คแล้ว: "+done+"/"+todo.length+" ("+pct+"%)";
+      renderRow(a); updateStats();
+    }
+  }
+  await Promise.all(Array.from({length:conc},worker));
+  running=false; $("#run").disabled=false; $("#stop").disabled=true;
+  $("#status").textContent=abort?("หยุดที่ "+done+"/"+todo.length):("เสร็จ "+done+"/"+todo.length+" บัญชี");
+  render();
+}
+$("#run").onclick=runCheck;
+$("#stop").onclick=()=>{ abort=true; if(ABORT_CTRL)try{ABORT_CTRL.abort();}catch(e){} $("#status").textContent="⏸ กำลังหยุด..."; };
+// ---------- Auto สุ่มทุกไอดี: ตั้งลำดับตู้ + วิธีจ่าย + จำนวน แล้วไล่ทีละบัญชี
+let APLAN=[]; try{ APLAN=JSON.parse(localStorage.getItem("autoplan")||"[]"); }catch(e){}
+let AOPTS=[], ARUN=false, ASTOP=false;
+let ATGT=new Set(); try{ ATGT=new Set(JSON.parse(localStorage.getItem("autotgt")||"[]")); }catch(e){}
+function saveAtgt(){ try{ localStorage.setItem("autotgt",JSON.stringify([...ATGT])); }catch(e){} }
+// ตัวเป้า = ตัวเด่นของทุกตู้ที่เปิด (ติ๊กแล้ว: ไอดีไหนสุ่มติด -> หยุดไอดีนั้น ข้ามไปไอดีต่อไป)
+function renderTargets(){
+  const seen=new Set(), list=[];
+  AOPTS.forEach(g=>(g.featured||[]).forEach(c=>{ if(c.startsWith("u")&&!seen.has(c)){ seen.add(c); list.push(c); } }));
+  $("#atgt").style.display="grid";
+  $("#atgt").style.gridTemplateColumns="repeat(auto-fill,minmax(130px,1fr))";
+  $("#atgt").style.gap="8px";
+  $("#atgt").innerHTML=list.length?list.map(c=>{
+    const on=ATGT.has(c);
+    return '<label data-t="'+c+'" style="display:flex;flex-direction:column;align-items:center;gap:4px;border:2px solid '+(on?'#6c8cff':'var(--line)')+';border-radius:12px;padding:10px 6px;cursor:pointer;background:'+(on?'rgba(108,140,255,.12)':'var(--panel2)')+';transition:all .15s;position:relative">'
+      +'<input type="checkbox" data-t="'+c+'"'+(on?' checked':'')+' style="position:absolute;top:4px;right:4px;accent-color:#6c8cff">'
+      +'<div style="width:72px;height:72px;border-radius:10px;overflow:hidden;background:#0003;display:flex;align-items:center;justify-content:center">'
+      +'<img src="'+heroImg(c)+'" style="width:100%;height:100%;object-fit:cover;image-rendering:-webkit-optimize-contrast" onerror="this.style.display=\'none\';this.parentElement.innerHTML=\'<span class=mut>?</span>\'">'
+      +'</div>'
+      +'<div style="font-size:12px;font-weight:600;text-align:center;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+aesc(dispName(c))+'</div>'
+      +'<div class="mut" style="font-size:10px">'+c+'</div></label>';
+  }).join(""):'<span class="mut">-</span>';
+  $("#atgt").querySelectorAll('label[data-t]').forEach(lab=>{
+    lab.onclick=(ev)=>{ if(ev.target.tagName==="INPUT")return; const cb=lab.querySelector('input'); cb.checked=!cb.checked; cb.onchange(); };
+  });
+  $("#atgt").querySelectorAll("input[data-t]").forEach(el=>el.onchange=()=>{ el.checked?ATGT.add(el.dataset.t):ATGT.delete(el.dataset.t); saveAtgt(); renderTargets(); });
+}
+const aesc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function saveAplan(){ try{ localStorage.setItem("autoplan",JSON.stringify(APLAN)); }catch(e){} }
+function aKey(g){ return g.groupId+"|"+g.gachaId+"|"+g.index; }
+function aCost(g){
+  let c=g.needRuby?(g.displayRuby+" 💎"):(g.needFriendship?(g.needFriendship*g.count+" FP"):(g.needEventTicket?"ตั๋วอีเวนต์":"ฟรี"));
+  return g.ticketCost?c+" / 🎫"+g.ticketCost:c;
+}
+function aImg(g,w){ return (g.listBg||g.bg)?'<img src="'+(g.listBg||g.bg)+'" style="width:'+w+'px;border-radius:6px;flex:none">':''; }
+function aSel(i,v){
+  return '<select data-i="'+i+'" class="apay" style="background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;color:inherit">'
+    +[["all","All in"],["ticket","ตั๋ว"],["ruby","Ruby"]].map(([k,t])=>'<option value="'+k+'"'+(v===k?' selected':'')+'>'+t+'</option>').join("")+'</select>';
+}
+function renderAuto(){
+  const inPlan=new Set(APLAN.map(p=>p.k));
+  const plan=APLAN.map((p,i)=>{ const g=p.g;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;flex-wrap:wrap">'
+      +'<b style="width:22px;text-align:center">'+(i+1)+'</b>'+aImg(g,120)
+      +'<div style="flex:1;min-width:140px;font-size:12.5px"><div><b>'+aesc(g.name||g.groupId)+'</b></div><div class="mut">'+g.count+'ใบ'+(g.bonus?'(+'+g.bonus+')':'')+' · '+aCost(g)+'</div></div>'
+      +aSel(i,p.pay)
+      +'<label class="mut" style="font-size:12px">ครั้ง <input type="number" min="0" data-i="'+i+'" class="an" value="'+p.n+'" style="width:56px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;color:inherit"></label>'
+      +'<button class="btn ghost" data-up="'+i+'" title="ขึ้น">▲</button><button class="btn ghost" data-dn="'+i+'" title="ลง">▼</button>'
+      +'<button class="btn ghost" data-rm="'+i+'" title="เอาออก">✕</button></div>'; }).join("");
+  const opts=AOPTS.filter(g=>!inPlan.has(aKey(g))).map(g=>
+    '<div style="display:flex;align-items:center;gap:8px;padding:5px;border-bottom:1px solid var(--line)">'+aImg(g,96)
+    +'<div style="flex:1;font-size:12.5px"><b>'+aesc(g.name||g.groupId)+'</b><div class="mut">'+g.count+'ใบ'+(g.bonus?'(+'+g.bonus+')':'')+' · '+aCost(g)+'</div></div>'
+    +'<button class="btn" data-add="'+aKey(g)+'">＋ เพิ่ม</button></div>').join("");
+  $("#aplan").innerHTML=plan||'<div class="mut">ยังไม่ได้เลือกตู้ — กด ＋ เพิ่ม ด้านล่าง (สุ่มตามลำดับบนลงล่าง)</div>';
+  $("#aopts").innerHTML=opts||'<div class="mut">-</div>';
+  const P=$("#aplan");
+  P.querySelectorAll(".apay").forEach(el=>el.onchange=()=>{APLAN[+el.dataset.i].pay=el.value;saveAplan();});
+  P.querySelectorAll(".an").forEach(el=>el.onchange=()=>{APLAN[+el.dataset.i].n=Math.max(0,+el.value||0);saveAplan();});
+  P.querySelectorAll("[data-up]").forEach(b=>b.onclick=()=>{const i=+b.dataset.up;if(i>0){[APLAN[i-1],APLAN[i]]=[APLAN[i],APLAN[i-1]];saveAplan();renderAuto();}});
+  P.querySelectorAll("[data-dn]").forEach(b=>b.onclick=()=>{const i=+b.dataset.dn;if(i<APLAN.length-1){[APLAN[i+1],APLAN[i]]=[APLAN[i],APLAN[i+1]];saveAplan();renderAuto();}});
+  P.querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{APLAN.splice(+b.dataset.rm,1);saveAplan();renderAuto();});
+  $("#aopts").querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{
+    const g=AOPTS.find(o=>aKey(o)===b.dataset.add); if(!g) return;
+    APLAN.push({k:b.dataset.add,pay:g.ticketCost?"all":"ruby",n:0,g:{groupId:g.groupId,gachaId:g.gachaId,index:g.index,name:g.name,
+      count:g.count,bonus:g.bonus,listBg:g.listBg,bg:g.bg,needRuby:g.needRuby,displayRuby:g.displayRuby,ticketCost:g.ticketCost,
+      needFriendship:g.needFriendship,needEventTicket:g.needEventTicket}});
+    saveAplan(); renderAuto(); });
+}
+async function openAuto(){
+  let ov=$("#aov");
+  if(!ov){ ov=document.createElement("div"); ov.id="aov"; ov.className="overlay";
+    ov.innerHTML='<div class="modal" style="max-width:1100px;width:96vw"><div class="mhead"><div class="row"><h3>🎰 Auto สุ่มทุกไอดี</h3><span class="spacer"></span><button class="x" id="ax">×</button></div>'
+      +'<div class="mut" style="font-size:13px;margin-top:2px">แต่ละไอดีสุ่มตู้ลำดับ 1 จนครบจำนวน/ทรัพยากรหมด แล้วต่อลำดับ 2 … · ครั้ง = 0 คือสุ่มจนหมด · All in = ใช้ตั๋วก่อนแล้วต่อ ruby</div>'
+      +'<div class="row" style="margin-top:8px;gap:8px;align-items:center"><button class="btn primary" id="ago">▶ เริ่ม Auto สุ่ม</button><button class="btn" id="astop" disabled>■ หยุด</button>'
+      +'<label class="mut" style="display:flex;align-items:center;gap:4px">พร้อมกัน<input type="number" id="aconc" value="4" min="1" max="16" style="width:48px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 6px"></label>'
+      +'<span class="mut" id="ast"></span></div></div>'
+      +'<div class="mbody gsplit"><div style="flex:1;min-width:0">'
+      +'<div class="gres-h">🎯 ตัวเป้า — ไอดีไหนสุ่มได้ตัวที่ติ๊ก จะหยุดไอดีนั้นแล้วข้ามไปไอดีต่อไป (ไม่ติ๊ก = สุ่มตามจำนวน)</div><div id="atgt" style="margin-bottom:10px"></div>'
+      +'<div class="gres-h">ลำดับการสุ่ม</div><div id="aplan"></div>'
+      +'<div class="gres-h" style="margin-top:12px">ตู้ที่เปิดอยู่</div><div id="aopts" class="mut">กำลังโหลด…</div></div>'
+      +'<div class="gres"><div class="gres-h">🎁 ผลการสุ่ม</div><div id="alog" style="font-size:12.5px;line-height:1.8"></div></div></div></div>';
+    document.body.appendChild(ov);
+    $("#ax").onclick=()=>{ ov.style.display="none"; };
+    $("#ago").onclick=runAuto; $("#astop").onclick=()=>{ ASTOP=true; };
+  }
+  ov.style.display="flex"; renderAuto();
+  // ตู้เหมือนกันทุกไอดี -> ไล่ลองทีละบัญชีจนโหลดได้ (บางไอดี session หมด/เปิดเกมอยู่ = 401)
+  const accs=DATA.filter(a=>a.has_cred); if(!accs.length){ $("#aopts").textContent="ไม่มีบัญชี"; return; }
+  try{
+    let j=null;
+    for(const acc of accs){
+      $("#aopts").textContent="กำลังโหลดตู้จาก "+acc.key+"…";
+      j=await (await fetch("/api/gacha/info?id="+encodeURIComponent(acc.key))).json();
+      if(j.ok||j.status===403) break;
+    }
+    if(!j.ok){ $("#aopts").textContent="โหลดตู้ไม่ได้: "+(j.status===403?"IP โดนบล็อก (403)":(j.err||j.status||"?")); return; }
+    AOPTS=(j.groups||[]).filter(g=>!/tuto|_qa$/i.test(g.groupId)&&!/tuto|튜토리얼/i.test(g.name||"")&&!(g.end&&g.end<Date.now()));
+    renderAuto(); renderTargets();
+  }catch(e){ $("#aopts").textContent="error: "+e; }
+}
+async function runAuto(){
+  if(ARUN||running) return;
+  if(!APLAN.length){ $("#ast").textContent="ยังไม่ได้เลือกตู้"; return; }
+  ARUN=true; ASTOP=false; $("#ago").disabled=true; $("#astop").disabled=false;
+  const log=$("#alog"); log.innerHTML="";
+  const todo=DATA.filter(a=>a.has_cred); let total=0, done=0, nhit=0;
+  const tq=[...ATGT].join(",");
+  const AHIT=[], AMISS=[];
+  const pad=n=>String(n).padStart(2,"0"), d=new Date();
+  const ADIR="auto-"+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+"-"+pad(d.getHours())+pad(d.getMinutes())+pad(d.getSeconds());
+  const AWORKERS = Math.max(1, Math.min(16, +(($("#aconc")&&$("#aconc").value)||4)));
+  const rollOne = async (a) => {
+    if(ASTOP) return;
+    log.innerHTML+='<div style="margin-top:6px"><b>'+aesc(a.key)+'</b></div>';
+    let hit=null;
+    for(const p of APLAN){
+      if(ASTOP||hit) break;
+      const g=p.g;
+      let j;
+      try{ j=await (await fetch("/api/gacha/pull?id="+encodeURIComponent(a.key)+"&group="+encodeURIComponent(g.groupId)
+          +"&gacha="+encodeURIComponent(g.gachaId)+"&index="+g.index+"&max="+(p.n||0)+"&pay="+p.pay+"&targets="+encodeURIComponent(tq))).json(); }
+      catch(e){ log.innerHTML+='<div class="badge b-err">'+aesc(a.key)+' error: '+aesc(e)+'</div>'; continue; }
+      if(!j.ok){ log.innerHTML+='<div class="mut">· '+aesc(a.key)+' '+aesc(g.name||g.groupId)+': '+aesc(j.err||j.status||"?")+'</div>';
+        if(j.status===403) ASTOP=true; continue; }
+      const got=(j.pulls||[]).filter(x=>x.rewards); total+=got.length;
+      const names=got.map(x=>x.rewards.map(r=>aesc(r.name||r.code)).join(", ")).join(" | ");
+      log.innerHTML+='<div>· <span class="mut">'+aesc(a.key)+' '+aesc(g.name||g.groupId)+'</span> ×'+got.length+(names?': '+names:'')+'</div>';
+      if(j.hit){ hit=j.hit; nhit++;
+        log.innerHTML+='<div class="badge b-hit">★ '+aesc(a.key)+' เจอ '+aesc(j.hit.name||j.hit.code)+'</div>'; }
+      if(j.ruby!=null) a.ruby=j.ruby;
+      if(j.tickets!=null) a.ticket=j.tickets;
+      log.scrollTop=log.scrollHeight;
+    }
+    let one=null;
+    if(hit){ one="hit="+encodeURIComponent(a.key+":"+(hit.name||hit.code)); AHIT.push(a.key+":"+(hit.name||hit.code)); }
+    else if(!ASTOP){ one="miss="+encodeURIComponent(a.key); AMISS.push(a.key); }
+    if(one){ try{ await fetch("/api/auto_export?"+one+"&dir="+ADIR); }catch(err){} }
+    done++; renderRow(a); updateStats();
+    $("#ast").textContent="เสร็จ "+done+"/"+todo.length+" ไอดี"+(nhit?" · เจอ "+nhit:"");
+  };
+  // worker pool
+  let idx=0;
+  const workers = Array.from({length:AWORKERS}, async()=>{
+    while(!ASTOP && idx<todo.length){ const a=todo[idx++]; await rollOne(a); }
+  });
+  await Promise.all(workers);
+  ARUN=false; $("#ago").disabled=false; $("#astop").disabled=true;
+  // สรุป + ZIP ทั้งรอบ (ไฟล์ถูกส่งออกทีละไอดีระหว่างทางแล้ว)
+  if(AHIT.length||AMISS.length){
+    const q="hit="+encodeURIComponent(AHIT.join(","))+"&miss="+encodeURIComponent(AMISS.join(","))+"&dir="+ADIR;
+    log.innerHTML+='<div style="margin-top:8px;border-top:1px solid var(--line);padding-top:6px">📁 เจอเป้า '+AHIT.length+' · norandom '+AMISS.length
+      +'<div class="mut" style="font-size:11.5px">api/output/'+ADIR+'/</div>'
+      +'<a class="btn" style="margin-top:4px;display:inline-block" href="/api/auto_export?'+q+'&zip=1">⬇ ดาวน์โหลด ZIP</a></div>';
+    log.scrollTop=log.scrollHeight;
+  }
+  $("#ast").textContent=(ASTOP?"หยุดที่ ":"เสร็จ ")+done+"/"+todo.length+" ไอดี · สุ่มรวม "+total+" ครั้ง"+(ATGT.size?" · เจอเป้า "+nhit+" ไอดี":"");
+}
+$("#autog").onclick=openAuto;
+
+// ---------- เข้าเกมประจำวัน (backend รันเองทุกวันตามเวลา) — หน้าต่างดูสถานะ + รันเดี๋ยวนี้
+let DTIMER=null;
+async function showDaily(run){
+  let ov=$("#dov");
+  if(!ov){ ov=document.createElement("div"); ov.id="dov"; ov.className="overlay";
+    ov.innerHTML='<div class="modal" style="max-width:820px"><div class="mhead"><div class="row"><h3>📅 เข้าเกมประจำวัน</h3><span class="spacer"></span><button class="x" id="dx">×</button></div>'
+      +'<div class="mut" style="font-size:13px;margin-top:2px" id="dinfo"></div>'
+      +'<div class="row" style="margin-top:8px"><button class="btn primary" id="drun">▶ เข้าเกมทุกไอดีเดี๋ยวนี้</button><span class="mut" id="dst" style="margin-left:8px"></span></div></div>'
+      +'<div class="mbody" id="dbody" style="font-size:12.5px;line-height:1.8"></div></div>';
+    document.body.appendChild(ov);
+    $("#dx").onclick=()=>{ ov.style.display="none"; clearInterval(DTIMER); };
+    $("#drun").onclick=()=>showDaily(true);
+  }
+  ov.style.display="flex";
+  const load=async(r)=>{
+    let j; try{ j=await (await fetch("/api/daily"+(r?"?run=1":""))).json(); }catch(e){ $("#dst").textContent="error: "+e; return; }
+    $("#dinfo").textContent="รันเองทุกวันเวลา "+j.at+" (ต้องเปิด web_app ค้างไว้) · ล็อกอิน = เช็คอินวันนั้น แล้วรับของในกล่อง + ภารกิจ · ล่าสุด: "+(j.finished||j.last_date||"-");
+    $("#drun").disabled=!!j.running;
+    $("#dst").textContent=j.running?("กำลังเข้าเกม "+j.done+"/"+j.total+" …"):("เสร็จ "+(j.results||[]).length+" ไอดี");
+    const ok=(j.results||[]).filter(x=>x.ok).length;
+    $("#dbody").innerHTML=(j.results||[]).length?('<div class="mut" style="margin-bottom:6px">สำเร็จ '+ok+' / '+j.results.length+'</div>'+j.results.map(x=>
+      '<div style="border-top:1px solid var(--line);padding:4px 0"><b>'+aesc(x.key)+'</b> <span class="mut">'+aesc(x.time||"")+'</span> '
+      +(x.ok?('<span class="badge b-ok">เข้าแล้ว</span>'+(x.attend_days?' เช็คอินสะสม '+x.attend_days+' วัน':'')+' · ของ '+(x.gifts||0)+' · ภารกิจ '+(x.missions||0)
+        +((x.items||[]).length?'<div class="mut">'+x.items.map(i=>aesc(i.name)+' ×'+aesc(i.count)).join(", ")+'</div>':''))
+       :'<span class="badge b-err">'+aesc(x.err||"ไม่ได้")+'</span>')+'</div>').join(""))
+      :'<div class="mut">ยังไม่มีผล — กด ▶ เข้าเกมทุกไอดีเดี๋ยวนี้ หรือรอถึงเวลา</div>';
+    if(!j.running) clearInterval(DTIMER);
+  };
+  clearInterval(DTIMER); await load(run); DTIMER=setInterval(()=>load(false),3000);
+}
+$("#daily").onclick=()=>showDaily(false);
+
+// ---------- log การรับของ (เก็บในหน้า + localStorage)
+let GLOG=[]; try{ GLOG=JSON.parse(localStorage.getItem("giftlog")||"[]"); }catch(e){}
+function saveGlog(){ try{ localStorage.setItem("giftlog",JSON.stringify(GLOG.slice(-200))); }catch(e){} }
+function showGlog(){
+  const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const tot={}; GLOG.forEach(r=>r.items.forEach(it=>{ const k=it.name; tot[k]=(tot[k]||0)+(+it.count||0); }));
+  const sum=Object.entries(tot).sort((a,b)=>b[1]-a[1]).map(([n,c])=>'<span class="badge b-ok" style="margin:2px">'+esc(n)+' ×'+c+'</span>').join("");
+  const rows=GLOG.slice().reverse().map(r=>'<div style="border-top:1px solid var(--line);padding:8px 0">'
+    +'<b>'+esc(r.key)+'</b> <span class="mut">'+esc(r.time)+' · '+r.items.length+' รายการ</span>'
+    +(r.items.length?'<div style="font-size:12.5px;margin-top:4px">'+r.items.map(it=>
+      '<div><span class="mut">['+esc(it.src)+']</span> '+esc(it.name)+' <b>×'+esc(it.count)+'</b>'
+      +(it.note?' <span class="mut">— '+esc(it.note)+'</span>':'')+'</div>').join("")+'</div>'
+     :'<div class="mut" style="font-size:12.5px">ไม่มีของค้าง</div>')+'</div>').join("");
+  let ov=$("#lgov");
+  if(!ov){ ov=document.createElement("div"); ov.id="lgov"; ov.className="overlay";
+    ov.innerHTML='<div class="modal" style="max-width:760px"><div class="mhead"><div class="row"><h3>📜 Log การรับของ</h3><span class="spacer"></span>'
+      +'<button class="btn ghost" id="lgclr">ล้าง log</button><button class="x" id="lgx">×</button></div></div>'
+      +'<div class="mbody" id="lgbody"></div></div>';
+    document.body.appendChild(ov);
+    ov.onclick=e=>{ if(e.target===ov) ov.style.display="none"; };
+    $("#lgx").onclick=()=>ov.style.display="none";
+    $("#lgclr").onclick=()=>{ GLOG=[]; saveGlog(); showGlog(); };
+  }
+  $("#lgbody").innerHTML=GLOG.length?('<div style="margin-bottom:8px"><b>รวมทั้งหมด</b><div>'+(sum||'<span class="mut">-</span>')+'</div></div>'+rows)
+    :'<div class="mut">ยังไม่มี log — กด 🎁 รับของทุกไอดี ก่อน</div>';
+  ov.style.display="flex";
+}
+$("#giftlog").onclick=showGlog;
+
+// ---------- รับของทุกไอดี (ทีละบัญชี — backend จำกัดความถี่อยู่แล้ว)
+async function runGifts(){
+  if(running)return; running=true; abort=false;
+  $("#gifts").disabled=true; $("#run").disabled=true; $("#stop").disabled=false;
+  const todo=DATA.filter(a=>a.has_cred); let done=0, tg=0, tm=0, bad=0;
+  for(const a of todo){
+    if(abort)break;
+    a.state="run"; renderRow(a);
+    try{
+      const j=await (await fetch("/api/gifts?id="+encodeURIComponent(a.key))).json();
+      if(j.ok){ tg+=j.gifts||0; tm+=j.missions||0;
+        if(j.ruby!=null)a.ruby=j.ruby; if(j.ticket!=null)a.ticket=j.ticket;
+        GLOG.push({key:a.key,time:new Date().toLocaleTimeString(),items:j.items||[]});
+        a.state=a.checked&&a.heroes.length?"ok":"wait"; a.gift="🎁 "+(j.gifts||0)+" ชิ้น · ภารกิจ "+(j.missions||0); }
+      else{ bad++; a.state="err"; a.err=j.err||("status "+(j.status||"?")); }
+    }catch(e){ bad++; a.state="err"; a.err=String(e); }
+    done++;
+    const pct=Math.round(done/todo.length*100);
+    $("#bar").style.width=pct+"%";
+    $("#status").textContent="รับของ: "+done+"/"+todo.length+" · ของ "+tg+" · ภารกิจ "+tm+(bad?" · ไม่ได้ "+bad:"");
+    renderRow(a); updateStats();
+  }
+  saveGlog();
+  running=false; $("#gifts").disabled=false; $("#run").disabled=false; $("#stop").disabled=true;
+  $("#status").textContent=(abort?"หยุดรับของที่ ":"รับของเสร็จ ")+done+"/"+todo.length+" บัญชี · ของ "+tg+" ชิ้น · ภารกิจ "+tm+(bad?" · ไม่ได้ "+bad:"");
+}
+$("#gifts").onclick=runGifts;
+$("#recap").onclick=async()=>{
+  if(!confirm("จะยิง capture_auto เพื่อ dump CC cookie สด — ใช้เวลา ~30-60s. เริ่มเลย?"))return;
+  $("#recap").disabled=true; $("#recap").textContent="🔄 กำลัง capture...";
+  try{ const r=await fetch("/api/recapture").then(x=>x.json()); alert(r.msg||"ส่งคำสั่งแล้ว"); }
+  catch(e){ alert("err: "+e); }
+  setTimeout(()=>{ $("#recap").disabled=false; $("#recap").textContent="🔄 รีเฟรช CC"; }, 90000);
+};
+$("#dlhit").onclick=()=>{
+  const ids=DATA.filter(a=>a.checked&&a.nhit>0&&a.has_xml).map(a=>a.key);
+  if(!ids.length){alert("ยังไม่มีบัญชีที่เจอเป้า (หรือไม่มีไฟล์ .xml)");return;}
+  window.location="/api/xml_zip?id="+encodeURIComponent(ids.join(","));
+};
+
+// ---------- render table
+const SB={wait:["b-wait","รอเช็ค"],run:["b-run","กำลังเช็ค"],ok:["b-ok","สำเร็จ"],err:["b-err","เช็คไม่ได้"],nocred:["b-err","ไม่มี cred"]};
+function heroLine(a){
+  const g=a.gift?'<div class="mut" style="font-size:12px">'+a.gift+'</div>':"";
+  if(a.state==="err") return '<div class="heroes">'+(a.err||"")+'</div>'+g;
+  if(!a.checked) return g;
+  const ts=[...SELT], show=(a.team&&a.team.length?a.team:a.heroes).slice(0,12);
+  const parts=show.map(h=>{const code=h.split("(")[0];const hit=ts.some(t=>hitCode(code,t));
+    return '<img class="h'+(hit?" hit":"")+'" loading="lazy" src="'+heroImg(code)+'" '
+      +'title="'+dispName(code)+'" alt="'+dispName(code)+'" '
+      +'onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'txt'+(hit?' hit':'')+'\',textContent:this.alt}))">';});
+  const extra=a.heroes.length>show.length?('<span class="mut">+'+(a.heroes.length-show.length)+'</span>'):"";
+  return '<div class="heroes"><span class="lbl">ตัวในทีม:</span>'+(parts.join("")||'—')+extra+'</div>';
+}
+function rowHTML(a){
+  const [cls,txt]=SB[a.state]||["b-wait",a.state];
+  const nh=a.checked&&a.state==="ok"?(a.nhit>0?'<span class="badge b-hit">'+a.nhit+' ✓</span>':'<span class="mut">0</span>'):'<span class="mut">—</span>';
+  const dl=a.has_xml?'<a class="ico" title="โหลด .xml" href="/api/xml?id='+encodeURIComponent(a.key)+'">⬇</a>':'';
+  const ga=a.has_cred?'<button class="ico" title="สุ่มกาชา" onclick="openGacha(\''+a.key+'\')">🎲</button>':'';
+  return '<td><div class="idname" style="cursor:pointer;color:var(--acc);text-decoration:underline" onclick="openHeroes(\''+a.key+'\')" title="ดูตัวทั้งหมด">'+(a.rsn||a.key)+'</div>'
+        +'<div class="mut" style="font-size:12px">'+(a.userName||"[no name]")+'</div>'+heroLine(a)+'</td>'
+        +'<td class="num">'+(a.level||"")+'</td>'
+        +'<td class="num">'+(a.checked&&a.state==="ok"?a.nranger:"—")+'</td>'
+        +'<td class="num">'+nh+'</td>'
+        +'<td class="num">'+fmt(a.ruby)+'</td><td class="num">'+fmt(a.ticket)+'</td>'
+        +'<td><span class="badge '+cls+'">'+txt+'</span></td>'
+        +'<td><div class="act">'+dl+ga+'</div></td>';
+}
+function fmt(n){n=+n||0;return n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":n;}
+function renderRow(a){const tr=document.getElementById("r-"+a.key);if(tr)tr.innerHTML=rowHTML(a);}
+function visible(){
+  const q=$("#q").value.trim().toLowerCase(), f=$("#filter").value;
+  let arr=DATA.filter(a=>{
+    if(f==="hit"&&!(a.checked&&a.nhit>0))return false;
+    if(f==="ok"&&a.state!=="ok")return false;
+    if(f==="err"&&!(a.state==="err"||a.state==="nocred"))return false;
+    if(q){const hay=(a.rsn+" "+a.key+" "+(a.userName||"")+" "+(a.heroes||[]).join(" ")).toLowerCase();if(!hay.includes(q))return false;}
+    return true;
+  });
+  arr.sort((x,y)=>{let a=x[sortKey],b=y[sortKey];if(typeof a==="string"){return(a||"").localeCompare(b||"")*sortDir;}return((+a||0)-(+b||0))*sortDir;});
+  return arr;
+}
+let VIEW="table", PAGE=1;
+function perPage(){ return +$("#perPage").value || 96; }
+function cardHTML(a){
+  const [cls,txt]=SB[a.state]||["b-wait",a.state];
+  const dl=a.has_xml?'<a class="ico" title="โหลด .xml" href="/api/xml?id='+encodeURIComponent(a.key)+'">⬇</a>':'';
+  const ga=a.has_cred?'<button class="ico" title="สุ่มกาชา" onclick="openGacha(\''+a.key+'\')">🎲</button>':'';
+  const heroes=(a.team&&a.team.length?a.team:a.heroes||[]).slice(0,8);
+  const ts=[...SELT];
+  const mini=heroes.map(h=>{const c=h.split("(")[0];const hit=ts.some(t=>hitCode(c,t));
+    return '<img src="'+heroImg(c)+'" style="width:26px;height:26px;border-radius:5px;object-fit:cover;background:#0003;border:1.5px solid '+(hit?'var(--hit)':'var(--line)')+'" title="'+dispName(c)+'" onerror="this.style.display=\'none\'">';}).join("");
+  const extra=(a.heroes&&a.heroes.length>heroes.length)?'<span class="mut" style="font-size:11px">+'+(a.heroes.length-heroes.length)+'</span>':"";
+  return '<div class="card" onclick="openHeroes(\''+a.key+'\')" style="background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color .15s" onmouseover="this.style.borderColor=\'var(--acc)\'" onmouseout="this.style.borderColor=\'var(--line)\'">'
+    +'<div style="display:flex;align-items:start;justify-content:space-between;gap:6px">'
+      +'<div style="min-width:0;flex:1"><div style="font-weight:700;font-size:13px;color:var(--acc);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+(a.rsn||a.key)+'</div>'
+      +'<div class="mut" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+(a.userName||"[no name]")+'</div></div>'
+      +'<span class="badge '+cls+'" style="font-size:10px">'+txt+'</span></div>'
+    +'<div style="display:flex;gap:10px;font-size:12px"><div><span class="mut">Lv</span> '+(a.level||"-")+'</div>'
+      +'<div style="color:#ffb84d">💎 '+fmt(a.ruby)+'</div><div style="color:#8ab6ff">🎫 '+fmt(a.ticket)+'</div>'
+      +(a.nhit>0?'<div style="color:var(--hit)">🎯 '+a.nhit+'</div>':'')+'</div>'
+    +'<div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-height:28px">'+(mini||'<span class="mut" style="font-size:11px">—</span>')+extra+'</div>'
+    +'<div onclick="event.stopPropagation()" style="display:flex;gap:4px">'+dl+ga+'</div>'
+    +'</div>';
+}
+function render(){
+  const arr=visible();
+  const pp=perPage(), pages=Math.max(1,Math.ceil(arr.length/pp));
+  if(PAGE>pages)PAGE=pages; if(PAGE<1)PAGE=1;
+  const slice=arr.slice((PAGE-1)*pp, PAGE*pp);
+  if(VIEW==="grid"){
+    $("#tbl").parentElement.style.display="none";
+    $("#gridWrap").style.display="grid";
+    $("#gridWrap").style.gridTemplateColumns="repeat(auto-fill,minmax(260px,1fr))";
+    $("#gridWrap").style.gap="8px";
+    $("#gridWrap").innerHTML=slice.map(cardHTML).join("")||'<div class="mut" style="padding:40px;text-align:center;grid-column:1/-1">ไม่มีรายการ</div>';
+  } else {
+    $("#tbl").parentElement.style.display="";
+    $("#gridWrap").style.display="none";
+    rowsEl.innerHTML=slice.map(a=>'<tr id="r-'+a.key+'">'+rowHTML(a)+'</tr>').join("");
+  }
+  $("#pgInfo").textContent=PAGE+"/"+pages+" ("+arr.length+")";
+  updateStats(); updateTargetBar();
+  document.querySelectorAll("th[data-s]").forEach(th=>{th.className=(th.classList.contains("num")?"num ":"")+(th.dataset.s===sortKey?(sortDir>0?"asc":"desc"):"");});
+}
+$("#viewToggle").onclick=()=>{ VIEW=VIEW==="table"?"grid":"table"; $("#viewToggle").textContent=VIEW==="grid"?"▦ การ์ด":"🟰 ตาราง"; PAGE=1; render(); };
+$("#pgPrev").onclick=()=>{ PAGE--; render(); };
+$("#pgNext").onclick=()=>{ PAGE++; render(); };
+$("#perPage").onchange=()=>{ PAGE=1; render(); };
+function updateStats(){
+  const total=DATA.length,checked=DATA.filter(a=>a.checked).length;
+  const ok=DATA.filter(a=>a.state==="ok").length,err=DATA.filter(a=>a.state==="err"||a.state==="nocred").length;
+  const hit=DATA.filter(a=>a.checked&&a.nhit>0).length;
+  const ruby=DATA.reduce((s,a)=>s+(+a.ruby||0),0),tk=DATA.reduce((s,a)=>s+(+a.ticket||0),0);
+  $("#stats").innerHTML=[["ทั้งหมด",total],["เช็คแล้ว",checked],["เจอเป้า",hit],["สำเร็จ",ok],["ไม่ได้",err],["Ruby",fmt(ruby)],["Ticket",fmt(tk)]]
+    .map(([s,b])=>'<div class="stat"><b>'+b+'</b><span>'+s+'</span></div>').join("");
+}
+// ---------- gacha ----------
+let GKEY=null, GSTOP=false, GROLLING=false;
+function closeGacha(){ $("#goverlay").style.display="none"; GSTOP=true; }
+$("#gclose").onclick=closeGacha;
+$("#goverlay").onclick=e=>{ if(e.target===$("#goverlay"))closeGacha(); };
+$("#gstop").onclick=()=>{ GSTOP=true; };
+function openHeroes(key){
+  const a=DATA.find(x=>x.key===key); if(!a) return;
+  let heroes=a.heroes||[];
+  if(!heroes.length && !a.checked){
+    alert("ยังไม่ได้เช็คบัญชีนี้ — กด ▶ เริ่มเช็ค ก่อน"); return;
+  }
+  const ts=[...SELT];
+  const team=new Set((a.team||[]).map(h=>h.split("(")[0]));
+  const tiles=heroes.map(h=>{
+    const code=h.split("(")[0], lv=(h.match(/\(([^)]+)\)/)||[])[1]||"";
+    const hit=ts.some(t=>hitCode(code,t));
+    const inTeam=team.has(code);
+    return '<div style="display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px;border-radius:8px;background:'
+      +(hit?'rgba(0,255,100,.12)':inTeam?'rgba(100,150,255,.08)':'transparent')
+      +';border:1px solid '+(hit?'var(--hit)':inTeam?'var(--acc)':'var(--line)')+'">'
+      +'<img src="'+heroImg(code)+'" style="width:48px;height:48px;border-radius:6px;object-fit:cover;background:#0003" '
+      +'onerror="this.style.display=\'none\'">'
+      +'<div style="font-size:11px;text-align:center;line-height:1.2;'+(hit?'color:var(--hit);font-weight:700':'')+'">'+dispName(code)+'</div>'
+      +(lv?'<div class="mut" style="font-size:10px">Lv '+lv+'</div>':'')
+      +(inTeam?'<div style="font-size:9px;color:var(--acc)">ในทีม</div>':'')
+      +'</div>';
+  }).join("");
+  const ov=document.getElementById("hoverlay")||(()=>{
+    const d=document.createElement("div"); d.id="hoverlay"; d.className="overlay"; document.body.appendChild(d); return d;
+  })();
+  ov.innerHTML='<div class="modal" style="max-width:1100px;width:96vw">'
+    +'<div class="mhead"><div class="row"><h3>🦸 ตัวทั้งหมด · '+(a.rsn||key)+'</h3>'
+    +'<span class="mut" style="margin-left:8px">'+heroes.length+' ตัว · ทีม '+(a.team||[]).length+' · ตรงเป้า '+a.nhit+'</span>'
+    +'<span class="spacer"></span><button class="x" id="hx">×</button></div></div>'
+    +'<div style="padding:12px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:6px">'+tiles+'</div></div>';
+  ov.classList.add("open"); ov.style.display="flex";
+  document.getElementById("hx").onclick=()=>{ov.classList.remove("open");ov.style.display="none";};
+  ov.onclick=e=>{ if(e.target===ov){ov.classList.remove("open");ov.style.display="none";} };
+}
+async function openGacha(key){
+  GKEY=key; GSTOP=false;
+  const a=DATA.find(x=>x.key===key)||{};
+  $("#gkey").textContent="· "+(a.rsn||key);
+  $("#glog").innerHTML="<span class='mut'>กำลังโหลดตู้กาชา...</span>";
+  $("#ggroup").innerHTML=""; $("#ginfo").textContent="—";
+  const ts=[...SELT];
+  $("#gtargets").innerHTML = ts.length
+    ? "เป้าหมาย ("+ts.length+"): "+ts.map(t=>'<span class="badge b-hit">'+dispName(t.split("(")[0])+'</span>').join(" ")
+    : "<span class='mut'>ยังไม่ได้เลือกเป้า → จะสุ่มตามจำนวน (ไม่รีโรล)</span>";
+  $("#goverlay").style.display="flex";
+  try{
+    const j=await (await fetch("/api/gacha/info?id="+encodeURIComponent(key))).json();
+    if(!j.ok){ $("#glog").innerHTML="<span class='badge b-err'>โหลดไม่ได้: "+(j.err||j.status||"?")+"</span>"; return; }
+    $("#ginfo").textContent="Ruby "+fmt(j.ruby)+" · ตั๋ว "+(j.tickets&&j.tickets.total||0);
+    $("#ggroup").innerHTML=j.groups.map(g=>{
+      let cost=g.needRuby?(g.displayRuby+" ruby"):(g.needFriendship?(g.needFriendship*g.count+" FP"):(g.needEventTicket?"ตั๋วอีเวนต์":"ฟรี"));
+      if(g.ticketCost) cost+=" / ตั๋ว "+g.ticketCost;
+      const kind=(g.display||"").replace(/_/g," ").toLowerCase();
+      return '<option value="'+g.groupId+'|'+g.gachaId+'|'+g.index+'" title="'+g.groupId+'/'+g.gachaId+'">'
+        +(g.badge==="EVENT"?"★ ":"")+(g.title||g.groupId)+(kind?' ['+kind+']':'')
+        +' · '+g.count+'ใบ'+(g.bonus?'(+'+g.bonus+')':'')+' · '+cost+'</option>';
+    }).join("");
+    renderGachaCards(j.groups);
+    $("#glog").innerHTML="<span class='mut'>เลือกตู้แล้วกด ▶ สุ่ม</span>";
+  }catch(e){ $("#glog").innerHTML="<span class='badge b-err'>error: "+e+"</span>"; }
+}
+function gLeft(ms){
+  if(!ms) return "";
+  if(ms-Date.now()>365*86400000) return "ถาวร";
+  const d=ms-Date.now(); if(d<=0) return "ปิดแล้ว";
+  const h=Math.floor(d/3600000);
+  return "เหลือ "+(h>=24?Math.floor(h/24)+" วัน "+(h%24)+" ชม.":h+" ชม. "+Math.floor(d%3600000/60000)+" นาที");
+}
+function renderGachaCards(groups){
+  const by={};
+  groups.forEach(g=>{ (by[g.groupId]=by[g.groupId]||{...g,pulls:[]}).pulls.push(g); });
+  // ซ่อนตู้ tutorial/QA (บัญชีใหม่เห็น แต่ไม่ใช่ตู้ที่สุ่มจริง)
+  const list=Object.values(by).filter(b=>!/tuto|_qa$/i.test(b.groupId)&&!/tuto|튜토리얼/i.test(b.name||""))
+    .sort((a,b)=>(a.sort||0)-(b.sort||0));
+  $("#gcards").innerHTML=list.map(b=>{
+    const ended=b.end&&b.end<Date.now();
+    const pulls=b.pulls.map(g=>{
+      let cost=g.needRuby?(g.displayRuby+" 💎"):(g.needFriendship?(g.needFriendship*g.count+" FP"):(g.needEventTicket?"ตั๋วอีเวนต์":"ฟรี"));
+      if(g.ticketCost) cost+=" / 🎫"+g.ticketCost;
+      const v=g.groupId+'|'+g.gachaId+'|'+g.index;
+      return '<button data-v="'+v+'">'+g.count+'ใบ'+(g.bonus?'(+'+g.bonus+')':'')+' · '+cost+'</button>';
+    }).join("");
+    return '<div class="gcard'+(ended?' ended':'')+'">'
+      +((b.listBg||b.bg)?'<img loading="lazy" src="'+(b.listBg||b.bg)+'" onerror="this.style.display=\'none\'">':'')
+      +'<div class="gc-b"><div class="gc-n">'+(b.badge==="EVENT"?"★ ":"")+b.name+'</div>'
+      +'<div class="mut">'+(b.display||"").replace(/_/g," ").toLowerCase()+(b.end?' · '+gLeft(b.end):'')+'</div>'
+      +(b.title?'<div class="mut" title="ตัวเด่น">'+b.title+'</div>':'')
+      +'<div class="gc-p">'+pulls+'</div></div></div>';
+  }).join("");
+  $("#gcards").querySelectorAll(".gc-p button").forEach(btn=>btn.onclick=()=>{
+    $("#gcards").querySelectorAll(".gc-p button.on").forEach(x=>x.classList.remove("on"));
+    btn.classList.add("on");
+    $("#ggroup").value=btn.dataset.v;
+    $("#gsel").textContent="เลือก: "+btn.closest(".gcard").querySelector(".gc-n").textContent+" · "+btn.textContent;
+  });
+  const first=$("#gcards").querySelector(".gcard:not(.ended) .gc-p button"); if(first) first.click();
+}
+$("#groll").onclick=async()=>{
+  if(GROLLING) return;
+  const sel=$("#ggroup").value; if(!sel){return;}
+  const [group,gacha,index]=sel.split("|");
+  const ts=[...SELT], maxp=Math.max(1,+$("#gmax").value||1);
+  GROLLING=true; GSTOP=false; $("#groll").disabled=true; $("#gstop").disabled=false;
+  const log=$("#glog"); log.innerHTML="";
+  let done=0, hit=null;
+  // ยิงทีละครั้ง (เห็นผลสด + หยุดได้) — targets ส่งให้ backend หยุดเองด้วยถ้าติด
+  for(let i=0;i<maxp && !GSTOP && !hit;i++){
+    let j;
+    try{ j=await (await fetch("/api/gacha/pull?id="+encodeURIComponent(GKEY)
+        +"&group="+encodeURIComponent(group)+"&gacha="+encodeURIComponent(gacha)
+        +"&index="+encodeURIComponent(index)
+        +"&targets="+encodeURIComponent(ts.join(","))+"&max=1&pay="+$("#gpay").value)).json();
+    }catch(e){ log.innerHTML+='<div class="badge b-err">error: '+e+'</div>'; break; }
+    if(!j.ok){ log.innerHTML+='<div class="badge b-err">หยุด: '+(j.err||j.status||"?")+'</div>'; break; }
+    const p=(j.pulls&&j.pulls[0])||{};
+    if(p.err){ log.innerHTML+='<div class="badge b-err">['+(done+1)+'] '+p.err+'</div>'; break; }
+    done++;
+    const names=(p.rewards||[]).map(r=>{const isHit=ts.some(t=>hitCode(r.code.split(":").pop(),t));
+      return '<span class="'+(isHit?'badge b-hit':'')+'">'+(r.name||r.code)+'</span>';}).join(", ");
+    log.innerHTML+='<div>['+done+'] '+names+'</div>';
+    $("#ginfo").textContent="Ruby "+fmt(j.ruby)+" · สุ่มไป "+done+" ครั้ง";
+    if(j.hit){ hit=j.hit; log.innerHTML+='<div class="badge b-hit">★ ติดเป้า: '+(j.hit.name||j.hit.code)+' (ครั้งที่ '+done+')</div>'; }
+    log.scrollTop=log.scrollHeight;
+    // อัปเดต ruby ในตารางหลัก
+    const a=DATA.find(x=>x.key===GKEY); if(a){a.ruby=j.ruby;renderRow(a);updateStats();}
+  }
+  if(ts.length && !hit && !GSTOP) log.innerHTML+='<div class="mut">— ครบเพดาน ยังไม่ติดเป้า —</div>';
+  GROLLING=false; $("#groll").disabled=false; $("#gstop").disabled=true;
+};
+
+document.querySelectorAll("th[data-s]").forEach(th=>th.onclick=()=>{const k=th.dataset.s;if(sortKey===k)sortDir*=-1;else{sortKey=k;sortDir=(k==="rsn")?1:-1;}render();});
+$("#q").oninput=render; $("#filter").onchange=render;
+boot();
+</script>
+</body>
+</html>

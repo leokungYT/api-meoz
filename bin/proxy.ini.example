@@ -1,0 +1,7 @@
+[PROXY]
+enabled = 0
+rotation = per_reroll
+route = hybrid
+rotate_url = 0
+rotate_cooldown = 15
+base_port = 19001

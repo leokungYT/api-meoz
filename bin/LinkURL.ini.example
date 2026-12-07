@@ -1,0 +1,16 @@
+[link]
+; Discord webhook for bot notifications - paste your own webhook URL
+discord_webhook = https://discord.com/api/webhooks/CHANGE_ME
+url01 = 0
+url02 = 0
+url03 = 0
+url04 = 0
+url05 = 0
+; Path to the MuMu Player installation (nx_main folder)
+pathmumu = C:\Program Files\Netease\MuMuPlayer\nx_main
+; Discord bot token - create a bot at https://discord.com/developers/applications
+discord_bot_token = CHANGE_ME
+; Comma-separated Discord user IDs allowed to command the bot
+discord_allowed_users =
+; Comma-separated Discord channel IDs the bot listens in
+discord_allowed_channels =

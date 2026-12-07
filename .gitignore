@@ -1,0 +1,82 @@
+# ---- Build artifacts ----
+/START.exe
+/dist/
+/build/
+/.pyarmor/
+EXE/BOTLRG/START.patched.spec
+
+# ---- Python caches ----
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+
+# ---- Local virtual environments (README creates .venv) ----
+.venv/
+.venv*/
+venv/
+
+# ---- Secrets / credentials (commit *.example templates instead) ----
+bin/LinkURL.ini
+bin/settings.json
+bin/session.json
+bin/certs/
+bin/proxy.ini
+bin/proxy.txt
+bin/proxy_runtime.json
+code/guest_proxy_service_bundle/certs/
+
+# ---- Runtime data / generated state ----
+/inputID/
+/outputID/
+/bin/process/
+bin/history.log
+bin/stats.json
+bin/stats_history.json
+
+# ---- Scratch dumps (APK extraction, disassembly, ad-hoc probes) ----
+/_tmp/
+/3
+/guest_check
+/guest_lv3
+C:Users*
+C：Users*
+C*Usersleoku*
+
+# ---- Local editor / tool config ----
+.claude/settings.local.json
+
+# ---- Misc backups / editor cruft ----
+*.bak
+*.swp
+*.tmp
+.DS_Store
+Thumbs.db
+
+# ---- Frida capture tool ----
+bin/frida/
+
+# ---- lgrgs_api: sessions, captures and reverse-engineering artifacts ----
+# accounts/ holds live LF_AC session cookies - never commit it.
+lgrgs_api/accounts/
+lgrgs_api/_captures/
+lgrgs_api/_certs/
+lgrgs_api/_artifacts/
+
+# frida-server binaries (download per-machine)
+proxy_system/frida/frida-server-*
+proxy_system/apk_patch/*.apk
+proxy_system/apk_patch/x/
+proxy_system/frida/*_out.txt
+outputID/error/frida_api.log
+
+.venv/
+
+code/bin/settings.json
+
+code/bin/session.json
+
+# Local data created by standalone legacy tools
+/code/inputID/
+/code/outputID/
+/code/bin/process/

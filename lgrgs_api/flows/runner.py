@@ -1,0 +1,1231 @@
+# -*- coding: utf-8 -*-
+"""Bot routines that run over the HTTP API instead of tapping the screen.
+
+Scope is deliberately honest: these cover everything the protocol currently
+supports end to end (session, account snapshot, gacha catalogue, gift box,
+stage list). The mutating gameplay calls are not here because their request
+bodies are not recovered yet - see README "Open items".
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+
+from ..client.api import ApiError, LgrgsApi, LoginResult
+from . import session as store
+
+
+def open_session(account: store.Account, proxy: Optional[str] = None) -> LgrgsApi:
+    """Build a client from a stored account. Does not hit the network."""
+    if not account.has_session:
+        raise ValueError(f"account {account.name!r} has no LF_AC or cc cookie")
+    use_proxy = proxy or getattr(account, "proxy", None) or None
+    api = LgrgsApi(proxy=use_proxy)
+    api.load_cookies(account.cookies)
+    return api
+
+
+def renew_session(account: store.Account, proxy: Optional[str] = None) -> store.Account:
+    """Refresh a stored account's ``cc`` from its refresh token.
+
+    The server rotates ``cc`` on every login, so a cookie saved earlier has
+    usually gone stale and every call answers 401. A guest account's
+    ``refreshUserToken`` does not expire for days, so exchanging it for a
+    fresh ``userToken`` is the durable way to keep a session alive - and it
+    needs no device, emulator or proxy.
+
+    Returns the updated account; the caller persists it.
+    """
+    if not account.refresh_user_token:
+        raise ValueError(
+            f"account {account.name!r} has no refresh token - "
+            "store one with `newguest` or `import`")
+    from ..client import guest as G
+
+    auth = G.GuestAuth(
+        user_key=account.user_key,
+        user_token=account.cookies.get("cc", ""),
+        refresh_user_token=account.refresh_user_token,
+        provider_id="GUEST",
+    )
+    device_id = account.device_id or account.cookies.get("udid") or G.new_device_id()
+    use_proxy = proxy or getattr(account, "proxy", None) or None
+    auth = G.guest_refresh(auth, device_id=device_id, proxy=use_proxy)
+
+    account.cookies["cc"] = auth.user_token
+    account.device_id = device_id
+    return account
+
+
+def _run(name: str, fn, directory: str = store.DEFAULT_DIR,
+         proxy: Optional[str] = None):
+    """Load an account, run ``fn(api)``, then persist any rotated cookies.
+
+    The server hands back a new ``LF_AC`` on login, so a call that is not
+    persisted leaves the next command holding a dead session (HTTP 401).
+    """
+    account = store.load(name, directory)
+    if account is None:
+        raise FileNotFoundError(f"no stored account named {name!r}")
+    api = open_session(account, proxy=proxy)
+    try:
+        return fn(api)
+    except ApiError as exc:
+        # A rotated-away cookie looks exactly like a bad one: 401. If we can
+        # mint a fresh `cc`, do that once and retry before giving up.
+        if exc.code == 401 and account.refresh_user_token:
+            renewed = renew_session(account, proxy=proxy)
+            api = open_session(renewed, proxy=proxy)
+            result = fn(api)
+            account = renewed
+            return result
+        raise
+    finally:
+        if api.login_result is not None:
+            store.save(store.from_login(name, api, api.login_result), directory)
+        else:
+            account.cookies = {k: v for k, v in api.dump_cookies().items()
+                               if k in store.KEEP_COOKIES}
+            store.save(account, directory)
+
+
+def login(name: str, directory: str = store.DEFAULT_DIR,
+          proxy: Optional[str] = None) -> LoginResult:
+    """Resume a stored session and refresh the saved snapshot."""
+    return _run(name, lambda api: api.login(), directory, proxy=proxy)
+
+
+def import_from_capture(capture_path: str, name: str,
+                        directory: str = store.DEFAULT_DIR) -> store.Account:
+    """Rebuild a stored account from a ``flows.jsonl`` produced by capture/."""
+    import glob
+    import json
+    import os
+
+    path = capture_path
+    if os.path.isdir(path):
+        path = os.path.join(path, "flows.jsonl")
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+
+    login_flow = None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            record = json.loads(line)
+            if record.get("path", "").startswith("/v12.4/login"):
+                login_flow = record
+    if login_flow is None:
+        raise ValueError(f"no /login flow in {path}")
+
+    headers = {k.lower(): v for k, v in login_flow["request_headers"]}
+    cookies: Dict[str, str] = {}
+    for part in headers.get("cookie", "").split(";"):
+        part = part.strip()
+        if "=" in part:
+            key, value = part.split("=", 1)
+            cookies[key.strip()] = value
+    # Prefer the cookie the login response handed back: it supersedes the request one.
+    for key, value in login_flow["response_headers"]:
+        if key.lower() == "set-cookie" and value.startswith("LF_AC="):
+            rotated = value.split("LF_AC=", 1)[1].split(";", 1)[0]
+            cookies["LF_AC"] = rotated
+            cookies["guestCookie"] = rotated
+
+    api = LgrgsApi()
+    api.load_cookies(cookies)
+    result = api.login()
+    account = store.from_login(name, api, result)
+    store.save(account, directory)
+    return account
+
+
+def refresh_from_capture(capture_path: str, name: str,
+                         directory: str = store.DEFAULT_DIR) -> store.Account:
+    """Re-sync a stored account with the newest cookie found in a capture.
+
+    The game rotates ``LF_AC`` on every login and a second session on the same
+    guest account invalidates the first, so a long-running bot may find its
+    saved cookie dead (HTTP 401 on ``/login``). Running the emulator once and
+    capturing it produces a fresh cookie; this function lifts it out and
+    re-establishes the session without re-importing the whole account.
+
+    Unlike :func:`import_from_capture` this keeps the existing account
+    identity (name, mid) and only replaces the cookie jar.
+    """
+    import json
+    import os
+
+    path = capture_path
+    if os.path.isdir(path):
+        path = os.path.join(path, "flows.jsonl")
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+
+    cookies: Dict[str, str] = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            record = json.loads(line)
+            headers = {k.lower(): v for k, v in record.get("request_headers", [])}
+            raw_cookie = headers.get("cookie")
+            if not raw_cookie:
+                continue
+            for part in raw_cookie.split(";"):
+                part = part.strip()
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    cookies[key.strip()] = value
+            # A login response may rotate the cookie again.
+            for key, value in record.get("response_headers", []):
+                if key.lower() == "set-cookie" and value.startswith("LF_AC="):
+                    rotated = value.split("LF_AC=", 1)[1].split(";", 1)[0]
+                    cookies["LF_AC"] = rotated
+                    cookies["guestCookie"] = rotated
+
+    if not cookies.get("LF_AC"):
+        raise ValueError(f"no LF_AC cookie found in {path}")
+
+    api = LgrgsApi()
+    api.load_cookies(cookies)
+    result = api.login()
+    account = store.from_login(name, api, result)
+    store.save(account, directory)
+    return account
+
+
+def create_guest_account(
+    name: str = "guest",
+    country: str = "TH",
+    device_id: Optional[str] = None,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+    timeout: float = 20.0,
+    fast_fail_429: bool = False,
+    auto_claim: bool = False,
+) -> store.Account:
+    """Create (or re-open) a guest account over the API and store it.
+
+    This is the ReID path: no emulator, no tapping. Three HTTP calls at most
+    against the auth host and the game API:
+
+    0. ``POST /auth/v3.5/check/GUEST`` - does this device id already own an
+       account? If so the answer carries a ready-made ``cc`` and steps 1-2 are
+       skipped entirely. This is what keeps repeated calls idempotent.
+    1. ``POST /auth/v3.8/authentication/GUEST`` - create the account, get a
+       ``userKey`` and a ``refreshUserToken``.
+    2. ``POST /auth/v3.8/refresh`` - exchange the refresh token for a
+       ``userToken`` (128 chars). That value *is* the ``cc`` cookie.
+    3. ``GET /v12.4/login`` with the ``cc`` cookie alone - authenticate.
+
+    The server keys accounts on the device id, so passing the same
+    ``device_id`` twice returns the *same* account; use a fresh one to get a
+    genuinely new id.
+
+    ``proxy`` sends every call through an HTTP proxy. The auth host throttles
+    per IP (``429``, and new-account creation is limited), so rotating proxies
+    is the supported way to keep making ids.
+    """
+    from ..client import guest as G
+
+    account = G.create_guest(country=country, device_id=device_id, verify=True,
+                             timeout=timeout, proxy=proxy,
+                             fast_fail_429=fast_fail_429)
+
+    stored = store.Account(
+        name=name,
+        cookies=account.cookies,
+        user_key=account.user_key,
+        mid=account.mid,
+        rsn=account.rsn,
+        user_type=account.user_type,
+        level=account.level,
+        last_stage=account.last_stage,
+        refresh_user_token=getattr(account, "refresh_user_token", ""),
+        device_id=account.device_id,
+    )
+    store.save(stored, directory)
+    if auto_claim:
+        try:
+            trigger_first_login(name, directory=directory, proxy=proxy)
+        except Exception:
+            pass
+    return stored
+
+
+def export_xml(
+    name: str,
+    out_path: str = "",
+    nation_code: str = "TH",
+    language: str = "en",
+    directory: str = store.DEFAULT_DIR,
+) -> str:
+    """Export a stored account to a game-compatible ``_LINE_COCOS_PREF_KEY.xml``."""
+    import os
+    from ..client import guest as G
+
+    account = store.load(name, directory)
+    if account is None:
+        raise FileNotFoundError(f"no stored account named {name!r}")
+    device_id = account.device_id or account.cookies.get("udid") or ""
+    if not device_id:
+        raise ValueError(f"account {name!r} has no device_id/udid")
+    lf_ac = account.cookies.get("LF_AC", "")
+    if not lf_ac:
+        raise ValueError(f"account {name!r} has no LF_AC cookie")
+    if not out_path:
+        label = account.mid or account.name
+        out_path = os.path.join(directory, f"{label}.xml")
+    return G.export_pref_xml(
+        path=out_path,
+        device_id=device_id,
+        lf_ac=lf_ac,
+        nation_code=nation_code,
+        language=language,
+        user_type=account.user_type or "GUEST",
+    )
+
+
+def load_proxy_pool(path: str) -> List[str]:
+    """Read non-empty, non-comment proxy lines and normalise to ``http://``."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = [ln.strip() for ln in fh]
+    except OSError:
+        return []
+    out: List[str] = []
+    for ln in lines:
+        if not ln or ln.startswith(("#", ";")):
+            continue
+        out.append(ln if "://" in ln else "http://" + ln)
+    return out
+
+
+def sync_webshare_proxies(
+    api_key: str,
+    out_path: str = "bin/proxy.txt",
+    page_size: int = 100,
+    timeout: float = 20.0,
+) -> List[str]:
+    """Fetch valid direct proxies from Webshare API v2 and save to ``out_path``."""
+    import os
+    import tempfile
+    import requests
+
+    if not api_key:
+        raise ValueError("Webshare API key is required")
+
+    proxies: List[str] = []
+    url = f"https://proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size={int(page_size)}"
+    headers = {"Authorization": f"Token {api_key}"}
+    while url:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Webshare API HTTP {resp.status_code}: {resp.text[:300]}")
+        payload = resp.json()
+        for row in payload.get("results") or []:
+            if row.get("valid", True) is False:
+                continue
+            user = row.get("username") or ""
+            pw = row.get("password") or ""
+            addr = row.get("proxy_address") or ""
+            port = row.get("port") or ""
+            if not (addr and port):
+                continue
+            auth = f"{user}:{pw}@" if (user and pw) else ""
+            proxies.append(f"http://{auth}{addr}:{port}")
+        url = payload.get("next") or ""
+
+    if out_path:
+        parent = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(proxies) + ("\n" if proxies else ""))
+            os.replace(tmp, out_path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+    return proxies
+
+
+def _next_batch_start(prefix: str, directory: str) -> int:
+    """Return the next unused 1-based index for ``{prefix}_NNN`` accounts."""
+    import re
+
+    pat = re.compile(rf"^{re.escape(prefix)}_(\d+)$")
+    highest = 0
+    for acc in store.list_accounts(directory):
+        m = pat.match(acc.name)
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return highest + 1
+
+
+def batch_create_guests(
+    count: int,
+    prefix: str = "guest",
+    country: str = "TH",
+    proxies: Optional[List[str]] = None,
+    xml_dir: str = "",
+    delay: float = 0.2,
+    directory: str = store.DEFAULT_DIR,
+    start: Optional[int] = None,
+    max_proxy_tries: int = 4,
+    workers: int = 5,
+    timeout: float = 12.0,
+) -> List[Dict[str, Any]]:
+    """Create ``count`` guest accounts rotating across ``proxies``, optionally exporting XMLs."""
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import sys
+    import threading
+    import time
+
+    total = max(0, int(count))
+    if total == 0:
+        return []
+
+    pool = list(proxies or [])
+    base_index = _next_batch_start(prefix, directory) if start is None else max(1, int(start))
+    cursor_lock = threading.Lock()
+    proxy_cursor = 0
+
+    def _next_proxy() -> Optional[str]:
+        nonlocal proxy_cursor
+        if not pool:
+            return None
+        with cursor_lock:
+            p = pool[proxy_cursor % len(pool)]
+            proxy_cursor += 1
+            return p
+
+    def _worker(idx: int) -> Dict[str, Any]:
+        name = f"{prefix}_{base_index + idx:03d}"
+        tries = min(len(pool), max(1, int(max_proxy_tries))) if pool else 1
+        last_exc: Optional[Exception] = None
+        used_proxy: Optional[str] = None
+        created: Optional[store.Account] = None
+
+        for _ in range(tries):
+            used_proxy = _next_proxy()
+            try:
+                created = create_guest_account(
+                    name=name,
+                    country=country,
+                    directory=directory,
+                    proxy=used_proxy,
+                    timeout=timeout,
+                    fast_fail_429=bool(pool),
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+
+        if created is not None:
+            xml_path = ""
+            if xml_dir:
+                fname = f"{created.mid or created.name}_{created.rsn or created.device_id[:8]}.xml"
+                xml_path = export_xml(
+                    created.name,
+                    out_path=os.path.join(xml_dir, fname),
+                    nation_code=country,
+                    directory=directory,
+                )
+            row = {
+                "ok": True,
+                "name": created.name,
+                "mid": created.mid,
+                "user_key": created.user_key,
+                "device_id": created.device_id,
+                "proxy": used_proxy or "direct",
+                "xml": xml_path,
+            }
+            print(f"[batch {idx + 1}/{total}] OK {created.name} -> {created.mid}", file=sys.stderr, flush=True)
+        else:
+            row = {
+                "ok": False,
+                "name": name,
+                "proxy": used_proxy or "direct",
+                "error": str(last_exc) if last_exc else "unknown error",
+            }
+            print(f"[batch {idx + 1}/{total}] FAIL {name}: {row['error']}", file=sys.stderr, flush=True)
+
+        if delay > 0:
+            time.sleep(delay)
+        return row
+
+    n_workers = min(total, max(1, int(workers))) if len(pool) > 1 else 1
+    if n_workers == 1:
+        return [_worker(i) for i in range(total)]
+
+    with ThreadPoolExecutor(max_workers=n_workers) as ex:
+        return list(ex.map(_worker, range(total)))
+
+
+def _sum_amount(items: Any) -> int:
+    if not isinstance(items, list):
+        return 0
+    total = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        total += int(it.get("amount") or it.get("freeAmount") or 0)
+    return total
+
+
+def status(name: str, directory: str = store.DEFAULT_DIR,
+           proxy: Optional[str] = None) -> Dict[str, Any]:
+    """One-line-ish account snapshot, with gacha ticket totals from /player/item."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        result = api.login()
+        tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
+        try:
+            item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
+            prem = _sum_amount(item.get("premiumGachaTicketItems"))
+            cls = _sum_amount(item.get("classicGachaTicketItems"))
+            evt = _sum_amount(item.get("eventGachaTicketItems"))
+            tickets = {"premium": prem, "classic": cls, "event": evt,
+                       "total": prem + cls + evt}
+        except Exception:
+            pass
+        return {
+            "user_key": result.user_key,
+            "mid": result.mid,
+            "type": result.user_type,
+            "level": result.level,
+            "ruby": result.ruby,
+            "coin": result.coin,
+            "guild": result.guild_name,
+            "last_stage": result.last_stage,
+            "tickets": tickets,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def gacha_overview(name: str, directory: str = store.DEFAULT_DIR,
+                   proxy: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Flatten ``/gacha/info`` into one row per purchasable pull option."""
+    def _inner(api: LgrgsApi) -> List[Dict[str, Any]]:
+        payload = api.gacha_info()
+        rows: List[Dict[str, Any]] = []
+        for entry in payload.get("gachaGroupResponseList") or []:
+            group = entry.get("gachaGroup") or {}
+            for info in group.get("gachaGroupInfos") or []:
+                rows.append({
+                    "group": group.get("groupId"),
+                    "name": group.get("gachaName"),
+                    "display": group.get("gachaDisplayType"),
+                    "title_rewards": group.get("titleRewardCodes") or [],
+                    "gacha_id": info.get("gachaId"),
+                    "index": info.get("gachaIndex"),
+                    "count": info.get("gachaCount"),
+                    "type": info.get("gachaType"),
+                    "ruby": info.get("needRuby") or 0,
+                    "ticket": info.get("needTicket") or 0,
+                    "coin": info.get("needCoin") or 0,
+                    "friendship": info.get("needFriendship") or 0,
+                })
+        return rows
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def target_catalog(
+    name: str = "",
+    sync_db: bool = False,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return built-in target presets and (when ``name`` given) live banner reward codes."""
+    from ..client import catalog
+
+    result: Dict[str, Any] = {
+        "presets": {k: list(v) for k, v in catalog.TARGET_PRESETS.items()},
+        "banners": [],
+    }
+    if name:
+        def _inner(api: LgrgsApi) -> Dict[str, Any]:
+            api.login()
+            if sync_db:
+                result["synced_dbs"] = catalog.sync_lang_dbs(api)
+            result["banners"] = catalog.list_banner_targets(api)
+            return result
+        return _run(name, _inner, directory, proxy=proxy)
+    return result
+
+
+def _export_matched_account(name: str, export_dir: str, country: str, directory: str) -> Dict[str, str]:
+    import os
+
+    os.makedirs(export_dir, exist_ok=True)
+    xml_pref = export_xml(
+        name,
+        out_path=os.path.join(export_dir, f"{name}_LINE_COCOS_PREF_KEY.xml"),
+        nation_code=country,
+        directory=directory,
+    )
+    xml_cocos = export_cocos_prefs(
+        name,
+        out_path=os.path.join(export_dir, f"{name}_Cocos2dxPrefsFile.xml"),
+        nation_code=country,
+        directory=directory,
+    )
+    return {"pref_xml": xml_pref, "cocos_xml": xml_cocos}
+
+
+def check_account(
+    name: str,
+    targets: Optional[Sequence[str]] = None,
+    presets: Optional[Sequence[str]] = None,
+    min_grade: int = 0,
+    ignore_starters: bool = True,
+    export_dir: str = "",
+    country: str = "TH",
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Inspect account units/equips against target rules to decide keep vs discard."""
+    from ..client import catalog
+
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        lr = api.login()
+        ue = api.player_units_equip(inven=True, team=False, deck=False)
+        items = list(ue.get("playerUnits") or []) + list(ue.get("playerEquips") or [])
+        ignore = catalog.STARTER_UNIT_CODES if ignore_starters else ()
+        verdict = catalog.match_items(
+            items,
+            targets=targets,
+            presets=presets,
+            min_grade=min_grade,
+            ignore_codes=ignore,
+        )
+        return {
+            "account": name,
+            "mid": lr.mid,
+            "level": lr.level,
+            "ruby": lr.ruby,
+            "keep": verdict["keep"],
+            "matched": verdict["matched"],
+            "checked_count": len(verdict["checked"]),
+            "patterns": verdict["patterns"],
+        }
+
+    out = _run(name, _inner, directory, proxy=proxy)
+    if out["keep"] and export_dir:
+        out["exported"] = _export_matched_account(name, export_dir, country, directory)
+    return out
+
+
+def gacha_pull_and_check(
+    name: str,
+    group_id: str,
+    gacha_index: int = 1,
+    gacha_id: str = "",
+    use_ticket: bool = True,
+    use_discount: bool = False,
+    targets: Optional[Sequence[str]] = None,
+    presets: Optional[Sequence[str]] = None,
+    min_grade: int = 0,
+    export_dir: str = "",
+    country: str = "TH",
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Pull a gacha banner headlessly, evaluate pulled units, and optionally export XMLs."""
+    from ..client import catalog
+
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        lr = api.login()
+        gid = gacha_id
+        if not gid:
+            info = api.gacha_info()
+            for entry in info.get("gachaGroupResponseList") or []:
+                grp = entry.get("gachaGroup") or {}
+                if grp.get("groupId") == group_id:
+                    for opt in grp.get("gachaGroupInfos") or []:
+                        if int(opt.get("gachaIndex") or 0) == int(gacha_index):
+                            gid = str(opt.get("gachaId") or "")
+                            break
+        if not gid:
+            raise ValueError(f"could not resolve gachaId for group={group_id!r}, index={gacha_index}")
+
+        pull = api.gacha_pull(
+            gid, group_id, gacha_index=gacha_index,
+            use_discount=use_discount, use_ticket=use_ticket,
+        )
+        verdict = catalog.match_items(
+            pull.units, targets=targets, presets=presets, min_grade=min_grade,
+        )
+        return {
+            "account": name,
+            "mid": lr.mid,
+            "group_id": group_id,
+            "gacha_id": gid,
+            "gacha_index": gacha_index,
+            "used_tickets": pull.used_tickets,
+            "used_rubies": pull.used_rubies,
+            "keep": verdict["keep"],
+            "matched": verdict["matched"],
+            "pulled": verdict["checked"],
+            "patterns": verdict["patterns"],
+        }
+
+    out = _run(name, _inner, directory, proxy=proxy)
+    if out["keep"] and export_dir:
+        out["exported"] = _export_matched_account(name, export_dir, country, directory)
+    return out
+
+
+def giftbox(name: str, directory: str = store.DEFAULT_DIR,
+            proxy: Optional[str] = None) -> Dict[str, Any]:
+    """Gift box contents as returned by the server."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        api.login()
+        payload = api.giftbox_list()
+        boxes = payload.get("giftBox") or {}
+        gifts = list((boxes.get("gift") or {}).get("playerGifts") or [])
+        friendship = list((boxes.get("friendship") or {}).get("playerGifts") or [])
+        return {
+            "promo": len(payload.get("promoList") or []),
+            "gift_count": len(gifts),
+            "friendship_count": len(friendship),
+            "gifts": gifts,
+            "friendship": friendship,
+            "ad": payload.get("ad"),
+            "raw_keys": sorted(payload.keys()),
+            "payload": payload,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def claim_giftbox(
+    name: str,
+    box_type: str = "all",
+    gift_sn: Optional[Union[int, str]] = None,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Claim one or all items from the gift and/or friendship boxes."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        api.login()
+        if gift_sn is not None:
+            box = "gift" if box_type == "all" else box_type
+            res = api.giftbox_receive(box, gift_sn)
+            return {
+                "mode": "single",
+                "box_type": box,
+                "gift_sn": gift_sn,
+                "received": res.get("received", res),
+            }
+
+        targets = ("gift", "friendship") if box_type == "all" else (box_type,)
+        claimed: Dict[str, Any] = {}
+        for box in targets:
+            res = api.giftbox_receive_all(box)
+            remaining = ((res.get("giftBox") or {}).get(box) or {}).get("playerGifts") or []
+            claimed[box] = {
+                "received": res.get("received") or {},
+                "remaining": len(remaining),
+            }
+        return {"mode": "all", "claimed": claimed}
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def trigger_first_login(
+    name: str,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Replay the game client's first-launch call chain so the server spawns
+    FTLE / maintenance / bug-compensation gifts into the giftbox, then claim all.
+    """
+    import time as _time
+
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        api.login()
+        steps: List[Dict[str, Any]] = []
+
+        def _do(method: str, path: str, **kw: Any) -> None:
+            try:
+                api.call(method, path, **kw)
+                steps.append({"path": path, "ok": True})
+            except Exception as exc:  # pragma: no cover - best effort
+                steps.append({"path": path, "ok": False, "error": str(exc)[:120]})
+
+        _do("POST", "/push/register", json_body={
+            "deviceType": "ANDROID", "language": "en", "deviceToken": ""})
+        _do("GET", "/new/resources/all")
+        ts = int(_time.time() * 1000)
+        _do("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
+        _do("GET", "/notice/news")
+        _do("GET", "/attendance/cbu")
+        _do("GET", "/package/reward/history")
+        _do("GET", "/home")
+
+        # Brute-force popup sourceCodes we have actually observed firing on
+        # live guests (FTLE / daily / maintenance / bug-comp / surprise). Each
+        # successful POST drops its gift into the giftbox; server returns
+        # error for codes that do not apply to this account.
+        popup_codes = [8240, 8241, 8242, 8255, 8256, 8264]
+        popups_ok = 0
+        for code in popup_codes:
+            try:
+                api.popup_reward(code)
+                popups_ok += 1
+            except Exception:
+                pass
+        steps.append({"popup_rewards_fired": popups_ok,
+                      "popup_rewards_attempted": len(popup_codes)})
+
+        before = api.giftbox_list()
+        before_n = len(((before.get("giftBox") or {}).get("gift") or {}).get("playerGifts") or [])
+
+        claimed: Dict[str, Any] = {}
+        for box in ("gift", "friendship"):
+            try:
+                res = api.giftbox_receive_all(box)
+                received = res.get("received") or {}
+                remaining = ((res.get("giftBox") or {}).get(box) or {}).get("playerGifts") or []
+                claimed[box] = {"count": len(received), "remaining": len(remaining)}
+            except Exception as exc:  # pragma: no cover
+                claimed[box] = {"error": str(exc)[:120]}
+
+        return {
+            "primed": steps,
+            "pre_claim_gifts": before_n,
+            "claimed": claimed,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def grind_to_level(
+    name: str,
+    target_level: int,
+    stage_code: str = "",
+    team_type: str = "team1",
+    wait_sec: int = 0,
+    max_runs: int = 40,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Loop ``stage_win`` until ``level >= target_level`` or ``max_runs`` hit."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        login_res = api.login()
+        code = stage_code or login_res.last_stage or "st01"
+        current_level = int(login_res.level or 0)
+        runs: List[Dict[str, Any]] = []
+        for _ in range(max(1, int(max_runs))):
+            if current_level >= int(target_level):
+                break
+            out = api.stage_win(
+                code, team_type=team_type, wait_sec=wait_sec,
+                rsn=login_res.rsn, uid=login_res.uid,
+            )
+            summary = _summarize_stage_win(out)
+            runs.append(summary)
+            lvl = summary.get("level")
+            if isinstance(lvl, int):
+                current_level = lvl
+        return {
+            "stage_code": code,
+            "target_level": int(target_level),
+            "final_level": current_level,
+            "runs": len(runs),
+            "reached": current_level >= int(target_level),
+            "results": runs,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def sevendays(
+    name: str,
+    claim: bool = False,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List 7-day quest state; optionally claim every available reward."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        api.login()
+        raw = api.sevendays_list()
+        events = raw if isinstance(raw, list) else [raw] if isinstance(raw, Mapping) else []
+
+        attempts: List[Dict[str, Any]] = []
+        summary: List[Dict[str, Any]] = []
+
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            seq = int(event.get("seq") or 0)
+            cur_day = int(event.get("currentContinuousDay") or 0)
+            final_done = bool(event.get("receiveFinalReward"))
+            final_ready = bool(event.get("finalMissionComplete"))
+            attendance = event.get("playerAttendanceMissions") or []
+            dailies = event.get("playerDailyMissions") or []
+
+            summary.append({
+                "seq": seq,
+                "current_day": cur_day,
+                "final_complete": final_ready,
+                "final_received": final_done,
+                "all_received": bool(event.get("allMissionRewardReceived")),
+                "attendance_total": len(attendance),
+                "daily_days": len(dailies),
+            })
+
+            if not claim:
+                continue
+
+            for idx, att in enumerate(attendance):
+                if not isinstance(att, Mapping):
+                    continue
+                if att.get("receiveReward"):
+                    continue
+                index = idx
+                try:
+                    res = api.sevendays_claim_attendance(seq, index)
+                    attempts.append({"kind": "attendance", "seq": seq, "index": index,
+                                     "ok": True, "resp": res})
+                except Exception as exc:  # pragma: no cover
+                    attempts.append({"kind": "attendance", "seq": seq, "index": index,
+                                     "ok": False, "error": str(exc)})
+
+            for daily in dailies:
+                if not isinstance(daily, Mapping):
+                    continue
+                mday = int(daily.get("day") or 0)
+                for d_idx, det in enumerate(daily.get("detail") or []):
+                    if not isinstance(det, Mapping):
+                        continue
+                    if det.get("receiveReward"):
+                        continue
+                    mtype = str(det.get("missionType") or "")
+                    index = d_idx
+                    if not mtype:
+                        continue
+                    try:
+                        res = api.sevendays_claim_daily(seq, mday, mtype, index)
+                        attempts.append({"kind": "daily", "seq": seq, "day": mday,
+                                         "mission_type": mtype, "index": index,
+                                         "ok": True, "resp": res})
+                    except Exception as exc:  # pragma: no cover
+                        attempts.append({"kind": "daily", "seq": seq, "day": mday,
+                                         "mission_type": mtype, "index": index,
+                                         "ok": False, "error": str(exc)})
+
+            if not final_done:
+                try:
+                    res = api.sevendays_claim_final(seq)
+                    attempts.append({"kind": "final", "seq": seq, "ok": True, "resp": res})
+                except Exception as exc:  # pragma: no cover
+                    attempts.append({"kind": "final", "seq": seq, "ok": False, "error": str(exc)})
+
+        return {
+            "events": summary,
+            "claimed": attempts if claim else None,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def stage_info(name: str, directory: str = store.DEFAULT_DIR,
+               proxy: Optional[str] = None) -> Dict[str, Any]:
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        last = api.stage_last()
+        stage = last.get("lastStage") or {}
+        return {
+            "stage_code": stage.get("stageCode"),
+            "area_code": stage.get("areaCode"),
+            "cleared_hard": len(last.get("todayClearedHardStages") or []),
+            "cleared_extreme": len(last.get("todayClearedExtremeStages") or []),
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def battle_setup(name: str, stage_code: str = "", team_type: str = "team1",
+                 directory: str = store.DEFAULT_DIR,
+                 proxy: Optional[str] = None) -> Dict[str, Any]:
+    """Enter a stage over the API and report the resulting battle setup.
+
+    This is the headless equivalent of picking a stage, confirming the team and
+    pressing START. The server answers with the enemy machine, the tower HP
+    pool and the energy tables - everything the client needs to run the battle
+    simulation locally, plus the ``battleSn`` that identifies this battle to
+    ``/stage/save``.
+
+    With no ``stage_code`` the account's last stage is used.
+    """
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        login_res = api.login()
+        code = stage_code or login_res.last_stage
+        if not code:
+            raise ValueError("no stage code given and the account has no last stage")
+        entry = api.stage_enter(code, team_type=team_type)
+        return {
+            "stage_code": entry.stage_code,
+            "battle_sn": entry.battle_sn,
+            "enemy_tower_hp": entry.enemy_tower_hp,
+            "is_enterable": entry.is_enterable,
+            "machine": entry.machine,
+            "need_energy": entry.need_energy,
+            "charge_speed": entry.charge_speed,
+            "max_energy": entry.max_energy,
+            "battle_game_item": entry.battle_game_item,
+            "team_slots": sorted(entry.teams.keys()),
+            "player_upgrade_level_status": entry.player_upgrade_level_status,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+def _summarize_stage_win(outcome: Dict[str, Any]) -> Dict[str, Any]:
+    save = outcome.get("save") or {}
+    br = save.get("battleResult") or save
+    after_player = br.get("afterRewardPlayer") or {}
+    after_stage = br.get("afterRewardStage") or {}
+    return {
+        "stage_code": outcome.get("stage_code"),
+        "battle_sn": outcome.get("battle_sn"),
+        "enemy_tower_hp": outcome.get("enemy_tower_hp"),
+        "wait_sec": outcome.get("wait_sec"),
+        "rewarded_coin": br.get("rewardedCoin"),
+        "bonus_coin": br.get("bonusCoin"),
+        "level": after_player.get("level"),
+        "last_stage": after_player.get("lastStageCode"),
+        "clear_count": after_stage.get("clearCount"),
+        "complete": after_stage.get("complete"),
+    }
+
+
+def stage_clear(
+    name: str,
+    stage_code: str = "",
+    team_type: str = "team1",
+    wait_sec: int = 3,
+    tutorial_type: str = "",
+    count: int = 1,
+    symmetric: bool = False,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Enter and win a stage headlessly ``count`` times."""
+    runs = max(1, int(count))
+
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        login_res = api.login()
+        code = stage_code or login_res.last_stage or "st01"
+        results = []
+        for _ in range(runs):
+            out = api.stage_win(
+                code,
+                team_type=team_type,
+                wait_sec=wait_sec,
+                tutorial_type=tutorial_type,
+                rsn=login_res.rsn,
+                uid=login_res.uid,
+                symmetric=symmetric,
+            )
+            results.append(_summarize_stage_win(out))
+        return {
+            "stage_code": code,
+            "clears": len(results),
+            "results": results,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+DEFAULT_TUTORIAL_CONFIRMS = (
+    "HOME_INTRO",
+    "TEAM",
+    "GO_STAGE2",
+    "GIFT",
+    "UPGRADE",
+    "UPGRADE_GET",
+    "UPGRADE_MAX",
+    "UPGRADE_MAX_GET",
+    "GACHA",
+    "GACHA_PITY",
+    "EQIP_GACHA",
+    "EQUIP_GET",
+    "EQUIP_GET_MTRL",
+    "EQUIP_REINF",
+    "EQUIP_WEAR",
+    "EQUIP_SWITCH",
+    "EQUIP_UNLIMIT",
+    "EQUIP_SPECIALIZE",
+    "ITEM",
+    "TREASURE",
+    "FRIEND",
+    "SALLY_WEAPON",
+    "BATTLE_SPEED",
+    "AUTO_BATTLE",
+    "NRML_STG_AUTO_PLAY",
+    "SPCL_STG_AUTO_PLAY",
+    "SPCL_QUEST_NEWBIE",
+    "SEVENDAYS_QUEST",
+    "STAR_WISH",
+    "ROULETTE",
+    "BINGO",
+    "RANDOMDICE",
+    "RANGERS_PASS",
+    "RANGERS_PASS_BUY",
+    "TEAM_CHANGE",
+    "TEAM_CHANGE_SET",
+    "SKILL_PLUS_MATCH",
+    "EVOLVE",
+    "EARN_DR_LEONARD",
+    "EARN_SP_LEONARD",
+    "ENDLESS",
+    "ENDLESS_BOSS",
+    "ENDLESS_TIME",
+    "ENDLESS_V2",
+    "ENDLESS_V2_BOSS",
+    "ENDLESS_V2_SIEGE",
+    "ENDLESS_V2_TIME",
+    "EVENT_STAGE_MENU",
+    "EVENT_STAGE_TEAM",
+    "EVENT_STAGE_BATTLE",
+    "EVENT_GUILD_RAID",
+    "EXPEDITION_LAB",
+    "EXTR_GRADE_SEVEN",
+    "EXTR_LAB",
+    "HARD_MODE_STAGE",
+    "EXTREME_MODE_STAGE",
+    "GUILD_WAR_MENU",
+    "GUILD_WAR_TEAM",
+    "LABYRINTH_MAIN",
+    "LABYRINTH_BATTLE",
+    "LABYRINTH_ARTIFACT",
+    "PVP_ELEMENTAL",
+    "SPACE_TRAIN_MAIN",
+    "SPACE_TRAIN_BATTLE",
+)
+
+
+def export_cocos_prefs(
+    name: str,
+    out_path: str = "",
+    nation_code: str = "TH",
+    directory: str = store.DEFAULT_DIR,
+) -> str:
+    """Export minimal ``Cocos2dxPrefsFile.xml`` disabling local Season 3 home intro tutorial."""
+    import hashlib
+    import os
+    from xml.sax.saxutils import escape
+
+    account = store.load(name, directory)
+    if account is None:
+        raise FileNotFoundError(f"no stored account named {name!r}")
+    if not account.user_key:
+        raise ValueError(f"account {name!r} has no user_key")
+
+    uid_hash = hashlib.md5(account.user_key.encode("utf-8")).hexdigest().upper()
+    target = out_path or os.path.join(directory, f"{name}_Cocos2dxPrefsFile.xml")
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    xml_body = "\n".join([
+        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>",
+        "<map>",
+        f'    <boolean name="COMPLETE_SEASON3_HOME_TUTORIAL{uid_hash}" value="true" />',
+        f'    <boolean name="UDK_NEED_HOME_FIRST_CALL{uid_hash}" value="false" />',
+        f'    <boolean name="CHECK_GUILD_SWAPSHOP_CONTRIBUTION_TUTORIAL" value="true" />',
+        f'    <boolean name="IS_SPECIAL_STAGE_INTRO_SCENE_FINISHED{uid_hash}" value="true" />',
+        f'    <string name="USER_GAME_ID">{escape(account.rsn or "")}</string>',
+        f'    <string name="USER_NATION_CODE">{escape(nation_code)}</string>',
+        "</map>",
+        "",
+    ])
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(xml_body)
+    return target
+
+
+def run_tutorial(
+    name: str,
+    steps: Optional[Sequence[str]] = None,
+    wait_sec: int = 0,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Execute starter tutorial steps and nickname confirmation over the HTTP API."""
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        lr = api.login()
+        tut_state = dict(lr.raw.get("tutorialStep") or {})
+        actions: List[Dict[str, Any]] = []
+
+        if steps is None:
+            ue = api.player_units_equip(inven=False, team=False, deck=False)
+            player = ue.get("player") or {}
+            if player.get("availableName") is False and (lr.rsn or player.get("userName")):
+                nick = str(lr.rsn or player.get("userName"))
+                res_name = api.player_set_name(nick)
+                actions.append({
+                    "step": "SET_NAME",
+                    "name": nick,
+                    "availableName": res_name.get("availableName"),
+                })
+
+            if not tut_state.get("START"):
+                win_out = api.stage_win(
+                    "st01", tutorial_type="START", wait_sec=wait_sec,
+                    rsn=lr.rsn, uid=lr.uid,
+                )
+                actions.append({"step": "START", "result": _summarize_stage_win(win_out)})
+
+            ordered_keys = list(DEFAULT_TUTORIAL_CONFIRMS)
+            for k in sorted(tut_state):
+                if k not in ordered_keys and k != "START":
+                    ordered_keys.append(k)
+
+            for key in ordered_keys:
+                if tut_state.get(key) is True:
+                    continue
+                try:
+                    ok = api.tutorial_confirm(key)
+                    actions.append({"step": key, "confirmed": ok})
+                except ApiError as exc:
+                    actions.append({"step": key, "error": exc.code})
+            actions.append({"step": "UNITS_SAVE", "ok": bool(api.tutorial_units_save())})
+        else:
+            for step in steps:
+                key = step.strip().upper()
+                if not key:
+                    continue
+                if key == "START":
+                    win_out = api.stage_win(
+                        "st01", tutorial_type="START", wait_sec=wait_sec,
+                        rsn=lr.rsn, uid=lr.uid,
+                    )
+                    actions.append({"step": key, "result": _summarize_stage_win(win_out)})
+                elif key == "SET_NAME":
+                    nick = str(lr.rsn or lr.uid[:8])
+                    res_name = api.player_set_name(nick)
+                    actions.append({
+                        "step": "SET_NAME",
+                        "name": nick,
+                        "availableName": res_name.get("availableName"),
+                    })
+                elif key == "UNITS_SAVE":
+                    actions.append({"step": key, "ok": bool(api.tutorial_units_save())})
+                else:
+                    actions.append({"step": key, "confirmed": api.tutorial_confirm(key)})
+
+        after = api.login()
+        after_tut = after.raw.get("tutorialStep") or {}
+        return {
+            "uid": after.uid,
+            "level": after.level,
+            "coin": after.coin,
+            "ruby": after.ruby,
+            "last_stage": after.last_stage,
+            "completed_steps": sorted(k for k, v in after_tut.items() if v),
+            "remaining_steps": sorted(k for k, v in after_tut.items() if not v),
+            "actions": actions,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
+__all__ = [
+    "ApiError", "open_session", "login", "import_from_capture",
+    "refresh_from_capture", "create_guest_account", "export_xml",
+    "export_cocos_prefs", "load_proxy_pool", "sync_webshare_proxies",
+    "batch_create_guests", "status", "gacha_overview", "target_catalog",
+    "check_account", "gacha_pull_and_check", "giftbox",
+    "claim_giftbox", "stage_info", "battle_setup", "stage_clear",
+    "run_tutorial", "sevendays", "grind_to_level", "trigger_first_login",
+]

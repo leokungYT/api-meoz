@@ -1,0 +1,9 @@
+# Paste 1 proxy per line into bin/proxy.txt (or use the 🌐 Proxy tab in the GUI)
+# Supported formats:
+#   ip:port
+#   ip:port:user:pass
+#   http://user:pass@ip:port
+#   https://user:pass@ip:port
+#   socks5://ip:port
+#   socks5://user:pass@ip:port
+#   socks5://ip:port:user:pass
