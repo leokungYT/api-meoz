@@ -586,7 +586,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
     counter = {"i": 0, "done": 0}
     cond = threading.Lock()
 
-    per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"{int(per_guest)} รอบ/ไอดี"
+    per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"สูงสุด {int(per_guest)} รอบ/ไอดี"
     _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first}")
     _start_job_heartbeat(jid)
 
@@ -706,6 +706,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 ticket_strikes = [0]      # 104107 seen while paying by ticket
+                # "All in" means spend everything; a round cap contradicts it. The
+                # cap is skipped in that mode and said out loud, so a guest is
+                # never cut off with currency still on the table.
+                banner_per = per
+                if b_pay == "all" and per:
+                    _job_log(jid, f"     pay=all → ไม่จำกัดรอบ/ไอดี (ข้าม per_guest={per})")
+                    banner_per = 0
                 while True:
                     # Affordability first. A price of 0 means "not published",
                     # so fall back to the old error-driven behaviour.
@@ -830,7 +837,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         if not keep_rolling:
                             _job_log(jid, f"     ✓ ตู้{role} hit — สลับไปตู้ถัดไป")
                             break   # advance to next banner on same guest
-                    if per and round_n >= per:
+                    if banner_per and round_n >= banner_per:
+                        _job_log(jid, f"  หยุดที่เพดาน {banner_per} รอบ/ไอดี (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
                         stop_guest = True
                         break
             # snapshot remaining AFTER pulls
@@ -1766,6 +1774,11 @@ class Handler(BaseHTTPRequestHandler):
             # NOTE: 0 is a valid value ("all-in"), so don't use `or 1`
             _pg = body.get("per_guest")
             per_guest = int(_pg) if _pg is not None else 1
+            # Surface it in the job payload: this is the value that silently
+            # ends a guest early, so it should be inspectable from the panel.
+            with JOBS_LOCK:
+                if jid in JOBS:
+                    JOBS[jid]["payload"]["per_guest"] = per_guest
             keep_rolling = bool(body.get("keep_rolling", False))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
