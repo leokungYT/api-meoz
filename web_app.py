@@ -196,6 +196,14 @@ def _ensure_swap_bot_running():
 
 _ROTATE_COOLOFF = 45  # seconds between real reconnects
 
+# Responses that mean "this region is unusable right now" — switch, don't retry.
+_CONNECT_LIMIT_HINTS = (
+    "connection limit", "too many", "max connections", "limit reached",
+    "server full", "capacity", "overload", "rate limit",
+    "could not connect", "unable to connect", "failed to connect",
+    "connection refused", "timed out", "timeout",
+)
+
 def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
     """Reconnect to a different rare region via expressvpnctl, in-process.
 
@@ -237,11 +245,28 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
 
         _say(f"rotate ({reason}) → {loc}")
         _vpn_run(["disconnect"], timeout=30)
-        rc, out = _vpn_run(["connect", loc], timeout=180)
-        ok = (rc == 0 and _vpn_is_connected())
+
+        # Ported from swap_bot.connect_vpn: a region that answers "server full"
+        # or "connection limit" is dead for this cycle, so switch instead of
+        # burning the retry on the same box.
+        ok = False
+        for attempt in range(1, 5):
+            rc, out = _vpn_run(["connect", loc], timeout=180)
+            if rc == 0 and _vpn_is_connected():
+                ok = True
+                break
+            low = (out or "").lower()
+            if any(h in low for h in _CONNECT_LIMIT_HINTS) and attempt < 4:
+                nxt = _pick_next_location() or loc
+                _say(f"{loc} เต็ม/ปฏิเสธ ({attempt}/4) — สลับเป็น {nxt}")
+                loc = nxt
+                _vpn_run(["disconnect"], timeout=30)
+                continue
+            _say(f"connect {loc} FAILED ({attempt}/4): {(out or '').strip()[:120]}")
+            _t.sleep(2)
+
         _last_rotate[0] = _t.time()
         if not ok:
-            _say(f"connect {loc} FAILED: {out.strip()[:150]}")
             return False
 
         _recent_locs.append(loc)
