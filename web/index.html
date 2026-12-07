@@ -703,6 +703,8 @@ async function viewJob(jid){
   // table view for reroll (live rows from progress, or final hits+misses)
   const tbw = document.getElementById('jtab');
   const tbb = document.getElementById('jtab-body');
+  if (d.kind === 'create'){ renderCreateResult(d); }
+  else{
   let rows = (d.progress && d.progress.rows) || null;
   if (!rows && d.result){
     rows = [...(d.result.hits||[]).map(r=>({...r,hit:true})),
@@ -753,13 +755,47 @@ async function viewJob(jid){
   } else {
     tbw.style.display = 'none';
   }
+  }
   const lines = (d.log||[]).slice(-80).join('\n');
   const err = d.error ? '\n[ERROR] ' + d.error : '';
   let tail = '';
   if (d.result && d.kind === 'reroll'){
     tail = `\n— เสร็จ: HIT ${d.result.hit_count||0} · miss ${d.result.miss_count||0} —`;
   }
+  if (d.result && d.kind === 'create'){
+    const n = (d.result.accounts||[]).length;
+    tail = `\n— เสร็จ: ${d.result.ok_count||0}/${n} ตัวมี xml —`;
+  }
   document.getElementById('jlog').textContent = lines + err + tail;
+}
+
+// Create jobs report one row per minted account. The reroll table's columns
+// (rounds, ruby, targets) mean nothing here, so it gets its own renderer.
+function renderCreateResult(d){
+  const tw = document.getElementById('jtab');
+  const tbb = document.getElementById('jtab-body');
+  const head = document.querySelector('#jtab thead tr');
+  const rows = (d.result && d.result.accounts) || [];
+  if (head && head.dataset.kind !== 'create'){
+    head.dataset.kind = 'create';
+    head.innerHTML = '<th>name</th><th>สถานะ</th><th>level</th><th>xml</th><th>โหลด</th>';
+  }
+  if (!rows.length){
+    tw.style.display = 'none';
+    return;
+  }
+  tw.style.display = '';
+  tbb.innerHTML = rows.map(r=>{
+    const st = r.ok ? '<span class="pill g">✔ ok</span>'
+             : `<span class="pill r">${(r.error||'fail').slice(0,24)}</span>`;
+    const dl = r.xml
+      ? `<a class="pill g" href="/api/xml?path=${encodeURIComponent(r.xml)}">⬇</a>`
+      : '<span class="pill r">none</span>';
+    return `<tr><td><b>${r.name||'-'}</b></td><td>${st}</td>`
+         + `<td>${r.level==null?'-':r.level}</td>`
+         + `<td>${r.xml? '<span class="muted">'+r.xml.slice(-34)+'</span>':'-'}</td>`
+         + `<td>${dl}</td></tr>`;
+  }).join('');
 }
 
 async function statusOne(name){

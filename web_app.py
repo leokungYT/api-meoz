@@ -474,6 +474,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
             return None
     counter = {"i": 0}
     lock = threading.Lock()
+    created = []   # per-account results, surfaced on the create tab
 
     def _one():
         while True:
@@ -483,14 +484,19 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
                 counter["i"] += 1
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
+            rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
             _job_log(jid, f"[{i}/{count}] mint {name}")
             if step("mint", lambda: runner.create_guest_account(name=name, auto_claim=False)) is None:
+                rec["error"] = "mint failed"
+                with lock: created.append(rec)
                 continue
             step("tutorial", lambda: runner.run_tutorial(name))
             if target_level > 1:
-                step(f"grind→lv{target_level}",
-                     lambda: runner.grind_to_level(name, target_level=target_level,
-                                                   wait_sec=1, max_runs=20))
+                g = step(f"grind→lv{target_level}",
+                         lambda: runner.grind_to_level(name, target_level=target_level,
+                                                       wait_sec=1, max_runs=20))
+                if isinstance(g, dict):
+                    rec["level"] = g.get("final_level")
             if do_claim:
                 step("first-login", lambda: runner.trigger_first_login(name))
                 step("giftbox all", lambda: runner.claim_giftbox(name, box_type="all"))
@@ -502,16 +508,23 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
             # Say where the file landed. "export xml ok" without a path is how a
             # successful job still ends with nobody able to find its output.
             if os.path.exists(xp):
+                rec["xml"] = os.path.basename(xp)
+                rec["ok"] = True
                 _job_log(jid, f"     → {xp} ({os.path.getsize(xp)} bytes)")
             else:
+                rec["error"] = "no xml on disk"
                 _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
+            with lock: created.append(rec)
     try:
         ts = []
         for _ in range(max(1, int(workers))):
             t = threading.Thread(target=_one, daemon=True)
             t.start(); ts.append(t)
         for t in ts: t.join()
-        _job_done(jid, result={"count": count})
+        with lock:
+            done = list(created)
+        _job_done(jid, result={"count": count, "accounts": done,
+                               "ok_count": sum(1 for r in done if r["ok"])})
     except Exception as exc:
         _job_done(jid, error=f"{exc}\n{traceback.format_exc()[:400]}")
 
