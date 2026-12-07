@@ -287,18 +287,34 @@ def _is_ipban(exc) -> bool:
 
 _is_403 = _is_ipban  # backward-compat alias
 
+# Errors that mean "the route just changed under us", not "you are banned".
+# A VPN swap tears down open sockets, so the first request after a rotation can
+# legitimately fail — retry it without rotating again.
+_TRANSIENT_HINTS = ("connection", "timed out", "timeout", "temporarily",
+                    "reset by peer", "ssl", "eof", "proxy", "max retries",
+                    "failed to establish", "name resolution")
+
+def _is_transient(exc) -> bool:
+    s = str(exc).lower()
+    return any(h in s for h in _TRANSIENT_HINTS)
+
 def _retry_on_ipban(jid, label, fn, max_tries=4):
-    """Call fn(); on 403/429/451 rotate VPN then retry. Returns (ok, result_or_exc)."""
+    """Call fn(); rotate VPN on 403/429/451, plain-retry on network errors."""
     for attempt in range(max_tries):
+        last = attempt >= max_tries - 1
         try:
             return True, fn()
         except Exception as exc:
-            if _is_ipban(exc) and attempt < max_tries - 1:
+            if _is_ipban(exc) and not last:
                 _job_log(jid, f"  {label}: IP ban ({str(exc)[:60]}) — rotate VPN #{attempt+1}")
                 rotated = _rotate_ip(f"web_app:{label}",
                                      log=lambda m: _job_log(jid, f"     [vpn] {m}"))
                 if not rotated:
                     time.sleep(10)   # don't hammer the same banned IP
+                continue
+            if _is_transient(exc) and not last:
+                _job_log(jid, f"  {label}: network error ({str(exc)[:60]}) — retry #{attempt+1}")
+                time.sleep(3)
                 continue
             return False, exc
     return False, None
@@ -411,6 +427,32 @@ def _job_done(jid: str, result=None, error=None) -> None:
             j["result"] = result
             j["error"] = error
             j["finished_at"] = int(time.time())
+    _JOB_STEP.pop(jid, None)
+
+
+# --- step tracking + heartbeat ---------------------------------------------
+# A mint that hits 429, rotates, reconnects and retries can sit quiet for a
+# couple of minutes. Without these two the panel shows "running" and nothing
+# else, which reads as a hang even when the worker is fine.
+_JOB_STEP: dict = {}
+
+def _job_step(jid: str, label: str) -> None:
+    _JOB_STEP[jid] = label
+
+def _start_job_heartbeat(jid: str, every: float = 25.0) -> None:
+    """One thread per job: logs elapsed time + current step while it runs.
+    Exits on its own once the job is no longer running."""
+    def _beat():
+        while True:
+            time.sleep(every)
+            with JOBS_LOCK:
+                j = JOBS.get(jid)
+                if not j or j.get("state") != "running":
+                    return
+                started = j.get("started_at") or time.time()
+            _job_log(jid, f"  … ยังทำงานอยู่ {int(time.time() - started)}s"
+                          f" · ขั้น: {_JOB_STEP.get(jid, '-')}")
+    threading.Thread(target=_beat, daemon=True).start()
 
 
 # ---------- workers ----------
@@ -540,6 +582,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
     per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"{int(per_guest)} รอบ/ไอดี"
     _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first}")
+    _start_job_heartbeat(jid)
 
     def _bump_progress(hit=False, miss=False):
         with JOBS_LOCK:
@@ -566,21 +609,34 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
+            _job_step(jid, f"mint {i}/{max_attempts}")
+            # fast_fail_429 surfaces a 429 on the first signup attempt instead of
+            # burning four internal retries on the same banned IP. The outer
+            # _retry_on_ipban owns the rotate-and-retry cycle; stacking both
+            # multiplied the attempts and made the job look frozen.
             ok, _ = _retry_on_ipban(jid, "mint",
-                lambda: runner.create_guest_account(name=name, auto_claim=False))
+                lambda: runner.create_guest_account(name=name, auto_claim=False,
+                                                    fast_fail_429=True))
             if not ok:
                 _job_log(jid, f"  mint failed after retries")
                 with cond: counter["done"] += 1
                 _bump_progress(miss=True)
                 continue
+            _job_log(jid, "  mint ok")
+
+            _job_step(jid, "tutorial")
             ok, _ = _retry_on_ipban(jid, "tutorial", lambda: runner.run_tutorial(name))
-            if not ok: _job_log(jid, "  tutorial failed after retries")
+            _job_log(jid, "  tutorial ok" if ok else "  tutorial failed after retries")
+
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
             if claim_first:
+                _job_step(jid, "grind → lv3")
                 ok, g = _retry_on_ipban(jid, "grind→lv3",
                     lambda: runner.grind_to_level(name, target_level=3,
                                                   wait_sec=1, max_runs=20))
                 if ok: _job_log(jid, f"  grind lv={g.get('final_level')}")
+
+                _job_step(jid, "claim giftbox/first-login/7day")
                 _retry_on_ipban(jid, "first-login",
                     lambda: runner.trigger_first_login(name))
                 _retry_on_ipban(jid, "giftbox all",
@@ -617,6 +673,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 if b_pay not in ("ticket","ruby","all"): b_pay = pay_mode
                 role = "หลัก" if b_idx==0 else ("รอง" if b_idx==1 else f"#{b_idx+1}")
                 _job_log(jid, f"  ── ตู้{role}: {b_group}/{b_gacha} idx={b_index} · เป้า={','.join(b_tgts) or '(ใช้ default)'}")
+                _job_step(jid, f"สุ่ม ตู้{role} · รอบ {round_n + 1}")
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 while True:
