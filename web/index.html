@@ -343,9 +343,9 @@
         <div><label>prefix</label><input id="rr-prefix" value="rr"></div>
         <div><label>วิธีจ่าย</label>
           <select id="rr-pay">
-            <option value="ticket" selected>ใช้ตั๋ว (ถ้ามี)</option>
+            <option value="ticket">ใช้ตั๋ว (ถ้ามี)</option>
             <option value="ruby">ใช้ ruby</option>
-            <option value="all">All in (ตั๋วก่อน แล้ว ruby)</option>
+            <option value="all" selected>All in (ตั๋วก่อน แล้ว ruby)</option>
           </select>
         </div>
       </div>
@@ -780,7 +780,8 @@ async function startReroll(){
       gacha:   item.g.gachaId,
       index:   item.g.index || 1,
       targets: (item.targets && item.targets.length) ? item.targets.join(',') : payload.targets,
-      pay:     item.g.needTicket ? 'ticket' : (item.g.needRuby ? 'ruby' : payload.pay),
+      pay:     payload.pay === 'all' ? 'all'
+               : (item.g.needTicket ? 'ticket' : (item.g.needRuby ? 'ruby' : payload.pay)),
     }));
     // fill primary (first slot) so legacy single-banner check passes
     const p0 = payload.banners[0];

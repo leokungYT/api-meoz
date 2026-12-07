@@ -407,7 +407,7 @@ def _run_single_claim(jid, name, do_missions=True):
 
 def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       min_grade, max_attempts, prefix, use_ticket, workers,
-                      pay_mode="ticket", claim_first=True, per_guest=1,
+                      pay_mode="all", claim_first=True, per_guest=1,
                       keep_rolling=False, banners_list=None):
     # banners_list: optional [{group, gacha, index, targets, pay}] chain.
     # When set, each guest cycles through the banners in order — hit on one
@@ -525,6 +525,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             final_error = None
             round_n = 0
             ticket_exhausted = False
+            spent_tk = 0; spent_rb = 0
             pre_ruby = None; pre_tk = None
             try:
                 st_pre = runner.status(name)
@@ -547,14 +548,22 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 while True:
                     round_n += 1
-                    tried_fallback = False
-                    use_ticket_now = (b_pay != "ruby") and not ticket_exhausted
+                    if round_n > 300:
+                        _job_log(jid, f"  [r{round_n}] ถึงเพดานรอบสุ่ม — หยุดกันลูปค้าง")
+                        stop_guest = True
+                        break
+                    # Payment source for this round. In "all" mode tickets go first
+                    # and the loop falls through to ruby once tickets are gone.
+                    want_ticket = (b_pay != "ruby") and not ticket_exhausted
                     out = None
+                    final_error = None
+                    funds_out = False
+
                     while True:
                         try:
                             out = runner.gacha_pull_and_check(
                                 name, group_id=b_group, gacha_id=b_gacha,
-                                gacha_index=b_index, use_ticket=use_ticket_now,
+                                gacha_index=b_index, use_ticket=want_ticket,
                                 targets=b_tgts or None, presets=presets or None,
                                 min_grade=min_grade)
                             break
@@ -564,19 +573,32 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 _job_log(jid, f"  [r{round_n}] pull 403 — rotate VPN")
                                 _rotate_ip("web_app:pull-403")
                                 continue
-                            if "104203" in msg and use_ticket_now:
+                            # 104203 = no ticket of this type left.
+                            # 104107 = currency short; server sends playErrorPrice/gachaPrice.
+                            # Neither is fatal — they only mean "switch source" or "done".
+                            if want_ticket and ("104203" in msg or "104107" in msg):
                                 ticket_exhausted = True
-                            if b_pay == "all" and not tried_fallback and use_ticket_now:
-                                _job_log(jid, f"  [r{round_n}] ticket pull failed ({msg[:80]}) — fall back to ruby")
-                                tried_fallback = True; use_ticket_now = False
+                                want_ticket = False
+                                _job_log(jid, f"  [r{round_n}] ตั๋วหมด/ใช้ไม่ได้ — ต่อด้วย ruby")
                                 continue
+                            if "104107" in msg:
+                                funds_out = True
+                                final_error = msg
+                                break
                             final_error = msg
-                            out = None
                             break
+
                     if out is None:
-                        _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")
+                        if funds_out:
+                            _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ตั๋วกับ ruby ไม่พอ จบไอดีนี้")
+                            final_error = None
+                        else:
+                            _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")
                         stop_guest = True
                         break
+
+                    spent_tk += int(out.get("used_tickets") or 0)
+                    spent_rb += int(out.get("used_rubies") or 0)
                     picked = out.get("pulled") or []
                     matched = out.get("matched") or []
                     keep = bool(out.get("keep"))
@@ -588,7 +610,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         return str(p)
                     pulled_txt = ", ".join(_lab(p) for p in picked) or "(?)"
                     tag = "★ HIT" if keep else "·"
-                    _job_log(jid, f"  [r{round_n}] [{role}] {tag} สุ่มได้: {pulled_txt}")
+                    _job_log(jid, f"  [r{round_n}] [{role}] {tag} สุ่มได้: {pulled_txt}"
+                                  f" · ใช้ไป ตั๋ว {spent_tk} ruby {spent_rb}")
                     if matched:
                         _job_log(jid, f"     ตรงเป้า: {matched}")
                     all_picked.extend(picked)
@@ -1496,8 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
             attempts = int(body.get("attempts") or body.get("max") or 10)
             workers = int(body.get("workers") or 1)
             min_grade = int(body.get("min_grade") or 0)
-            pay_mode = str(body.get("pay") or "ticket").lower()
-            if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "ticket"
+            pay_mode = str(body.get("pay") or "all").lower()
+            if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "all"
             use_ticket = pay_mode != "ruby"
             targets = [t.strip() for t in str(body.get("targets") or "").split(",") if t.strip()]
             presets = [t.strip() for t in str(body.get("presets") or "").split(",") if t.strip()]
