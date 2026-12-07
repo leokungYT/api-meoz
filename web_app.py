@@ -496,8 +496,15 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
                 step("giftbox all", lambda: runner.claim_giftbox(name, box_type="all"))
                 step("sevendays", lambda: runner.sevendays(name, claim=True))
                 step("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift"))
+            xp = _xml_path(name)
             step("export xml",
-                 lambda: runner.export_xml(name, nation_code="TH", out_path=_xml_path(name)))
+                 lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
+            # Say where the file landed. "export xml ok" without a path is how a
+            # successful job still ends with nobody able to find its output.
+            if os.path.exists(xp):
+                _job_log(jid, f"     → {xp} ({os.path.getsize(xp)} bytes)")
+            else:
+                _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
     try:
         ts = []
         for _ in range(max(1, int(workers))):
