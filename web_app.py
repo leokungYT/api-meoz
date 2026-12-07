@@ -666,8 +666,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             try:
                 st_pre = runner.status(name)
                 pre_ruby = st_pre.get("ruby")
-                pre_tk = (st_pre.get("tickets") or {}).get("total")
-                _job_log(jid, f"  ก่อนสุ่ม: ruby={pre_ruby} · ตั๋ว={pre_tk}")
+                _tk0 = st_pre.get("tickets") or {}
+                pre_tk = _tk0.get("total")
+                # Per-type breakdown: "11 tickets" that the banner keeps refusing
+                # is almost always a type split, and the total hides it.
+                _job_log(jid, f"  ก่อนสุ่ม: ruby={pre_ruby} · ตั๋ว={pre_tk}"
+                              f" (premium {_tk0.get('premium', '?')} · classic {_tk0.get('classic', '?')}"
+                              f" · event {_tk0.get('event', '?')})")
             except Exception: pass
 
             # Running balances, decremented by the banner price after each pull.
@@ -746,6 +751,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     # the previous round went undiagnosed.
                     _job_log(jid, f"  [r{round_n}] จ่ายด้วย{'ตั๋ว' if want_ticket else 'ruby'}"
                                   f" (ตั๋ว {bal_tk}/{price_tk or '?'} · ruby {bal_rb}/{price_rb or '?'})")
+                    prev_tk = bal_tk
+                    prev_rb = bal_rb
                     out = None
                     final_error = None
                     funds_out = False
@@ -799,7 +806,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
                     if out is None:
                         if funds_out:
-                            _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ตั๋วกับ ruby ไม่พอ จบไอดีนี้")
+                            _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
+                                          f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'}) จบไอดีนี้")
                             final_error = None
                         else:
                             _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")
@@ -818,6 +826,28 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         bal_tk -= ut if ut else (price_tk if want_ticket else 0)
                     if bal_rb is not None:
                         bal_rb -= ur if ur else (0 if want_ticket else price_rb)
+
+                    # When the catalogue publishes no price and the server reports
+                    # no spend, the running balance cannot move — it stayed at 11
+                    # while five tickets were actually gone, so every later round
+                    # believed a dead payment source was still affordable. Re-read
+                    # the wallet in that case and learn the real price from the drop.
+                    if ut == 0 and ur == 0 and (price_tk == 0 or price_rb == 0):
+                        try:
+                            st_now = runner.status(name)
+                            _r = st_now.get("ruby")
+                            _t = (st_now.get("tickets") or {}).get("total")
+                            if isinstance(_r, int):
+                                bal_rb = _r
+                            if isinstance(_t, int):
+                                bal_tk = _t
+                                if price_tk == 0 and want_ticket and prev_tk is not None and _t < prev_tk:
+                                    price_tk = prev_tk - _t
+                                    _job_log(jid, f"     (อนุมานราคาตั๋ว = {price_tk} จากยอดที่ลดลง)")
+                                elif price_tk == 0 and not want_ticket and prev_rb is not None and _r is not None and _r < prev_rb:
+                                    price_rb = prev_rb - _r
+                        except Exception:
+                            pass
                     spent_note = (f" · ใช้ไป ตั๋ว {spent_tk} ruby {spent_rb}"
                                   if (spent_tk or spent_rb) else "")
                     picked = out.get("pulled") or []
