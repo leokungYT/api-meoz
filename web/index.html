@@ -547,12 +547,34 @@ const API = {
 let selJob = null;
 
 let ACCS = [];
+let _accSig = '';
 async function loadAccounts(){
-  const d = await API.get('/api/accounts');
-  document.getElementById('dir').textContent = d.dir || '';
-  ACCS = d.accounts || [];
-  renderAccounts();
+  // One failed fetch used to leave the counter at 0 forever: loadAll() fires
+  // this without awaiting, so a rejection skipped renderAccounts entirely and
+  // the header kept claiming there were no accounts while the folder held
+  // hundreds. Retry instead of dying on a single hiccup.
+  let d = null;
+  for (let attempt = 0; attempt < 3; attempt++){
+    try { d = await API.get('/api/accounts'); break; }
+    catch (e){
+      if (attempt === 2){ console.warn('accounts: giving up', e); return; }
+      await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+    }
+  }
+  if (!d) return;
+  const dirEl = document.getElementById('dir');
+  if (dirEl) dirEl.textContent = d.dir || '';
+  const next = d.accounts || [];
+  // loadAll() polls every 3s. Rebuilding the table for identical data was pure
+  // work, so only redraw when the list actually changed.
+  const sig = next.length + '|' + (next[0]?.name || '') + '|' +
+              (next[next.length - 1]?.name || '') + '|' +
+              next.reduce((a, r) => a + (r.xml_exists || r.has_xml ? 1 : 0), 0);
+  ACCS = next;
+  if (sig !== _accSig){ _accSig = sig; renderAccounts(); }
 }
+const ACC_RENDER_LIMIT = 200;   // rows drawn at once; the rest is search-only
+
 function renderAccounts(){
   const rows = ACCS;
   const tn = document.getElementById('tab-acc-n');
@@ -570,7 +592,12 @@ function renderAccounts(){
   const sel = document.getElementById('g-name');
   const cur = sel.value;
   sel.innerHTML = '';
-  filt.forEach(r=>{
+  // Drawing every row every 3 seconds locked the tab once the folder passed a
+  // few hundred accounts: thousands of nodes rebuilt on each poll, so the page
+  // stalled and the counter never repainted. Draw a slice; search reaches the
+  // rest.
+  const shown = filt.slice(0, ACC_RENDER_LIMIT);
+  shown.forEach(r=>{
     const tr = document.createElement('tr');
     const checked = window.ACC_SEL && window.ACC_SEL.has(r.name) ? 'checked' : '';
     tr.innerHTML = `
@@ -591,6 +618,11 @@ function renderAccounts(){
     opt.value = r.name; opt.textContent = `${r.name} (lv${r.level||0})`;
     sel.appendChild(opt);
   });
+  if (filt.length > shown.length){
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td colspan="8" class="muted">แสดง ${shown.length} จาก ${filt.length} — พิมพ์ในช่องค้นหาเพื่อกรองที่เหลือ</td>`;
+    tb.appendChild(tr);
+  }
   if (cur) sel.value = cur;
   updateSelCount();
 }
@@ -1227,8 +1259,9 @@ function useTargets(codes){
 const _origLoadAccounts = loadAccounts;
 loadAccounts = async function(){
   await _origLoadAccounts();
-  const d = await API.get('/api/accounts');
-  syncBnAccounts(d.accounts||[]);
+  // Reuse the list the original call already loaded. Fetching /api/accounts a
+  // second time doubled a ~0.4 MB payload on every refresh for no new data.
+  syncBnAccounts(ACCS || []);
 };
 
 function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); }
