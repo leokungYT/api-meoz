@@ -669,6 +669,23 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 pre_tk = (st_pre.get("tickets") or {}).get("total")
                 _job_log(jid, f"  ก่อนสุ่ม: ruby={pre_ruby} · ตั๋ว={pre_tk}")
             except Exception: pass
+
+            # Running balances, decremented by the banner price after each pull.
+            bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
+            bal_tk = pre_tk if isinstance(pre_tk, int) else None
+
+            # Banner price list. Without this the loop could only learn the cost
+            # from a rejection, which is why 11 tickets at 5 each stopped after
+            # one pull instead of two.
+            prices = {}
+            try:
+                for row in runner.gacha_overview(name):
+                    prices[(row.get("group"), int(row.get("index") or 0))] = {
+                        "ruby": int(row.get("ruby") or 0),
+                        "ticket": int(row.get("ticket") or 0),
+                    }
+            except Exception as exc:
+                _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {str(exc)[:70]} — จะเดาจาก error แทน)")
             banner_hits = 0
             stop_guest = False
             for b_idx, banner in enumerate(_chain):
@@ -681,18 +698,38 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 role = "หลัก" if b_idx==0 else ("รอง" if b_idx==1 else f"#{b_idx+1}")
                 _job_log(jid, f"  ── ตู้{role}: {b_group}/{b_gacha} idx={b_index} · เป้า={','.join(b_tgts) or '(ใช้ default)'}")
                 _job_step(jid, f"สุ่ม ตู้{role} · รอบ {round_n + 1}")
+                price = prices.get((b_group, b_index)) or {}
+                price_rb = int(price.get("ruby") or 0)
+                price_tk = int(price.get("ticket") or 0)
+                if price_rb or price_tk:
+                    _job_log(jid, f"     ราคาต่อครั้ง: ตั๋ว {price_tk or '-'} · ruby {price_rb or '-'}")
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 ticket_strikes = [0]      # 104107 seen while paying by ticket
                 while True:
+                    # Affordability first. A price of 0 means "not published",
+                    # so fall back to the old error-driven behaviour.
+                    can_ticket = (not ticket_exhausted) and (price_tk == 0 or bal_tk is None
+                                                            or bal_tk >= price_tk)
+                    can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
+                    if b_pay == "ruby":
+                        want_ticket, affordable = False, can_ruby
+                    elif b_pay == "ticket":
+                        want_ticket, affordable = True, can_ticket
+                    else:
+                        want_ticket = can_ticket
+                        affordable = can_ticket or can_ruby
+                    if not affordable:
+                        _job_log(jid, f"  ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
+                                      f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'})")
+                        stop_guest = True
+                        break
+
                     round_n += 1
                     if round_n > 300:
                         _job_log(jid, f"  [r{round_n}] ถึงเพดานรอบสุ่ม — หยุดกันลูปค้าง")
                         stop_guest = True
                         break
-                    # Payment source for this round. In "all" mode tickets go first
-                    # and the loop falls through to ruby once tickets are gone.
-                    want_ticket = (b_pay != "ruby") and not ticket_exhausted
                     out = None
                     final_error = None
                     funds_out = False
@@ -736,7 +773,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                     if ticket_strikes[0] >= 2:
                                         ticket_exhausted = True
                                 want_ticket = False
-                                _job_log(jid, f"  [r{round_n}] ตั๋วใช้ไม่ได้ ({msg.strip()[:100]}) — ต่อด้วย ruby")
+                                _job_log(jid, f"  [r{round_n}] ตั๋วใช้ไม่ได้ ({msg.strip()[:100]})"
+                                              f" — เหลือตั๋ว {bal_tk} · ต่อด้วย ruby")
                                 continue
                             if "104107" in msg:
                                 funds_out = True
@@ -756,10 +794,16 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
                     pulls_done += 1
                     # The server does not always fill usedTickets/usedRubies, so a
-                    # zero here means "not reported", not "free pull" — hide it
-                    # rather than print a figure that contradicts the status delta.
-                    spent_tk += int(out.get("used_tickets") or 0)
-                    spent_rb += int(out.get("used_rubies") or 0)
+                    # zero there means "not reported", not "free pull" — fall back
+                    # to the banner price so the balance keeps tracking.
+                    ut = int(out.get("used_tickets") or 0)
+                    ur = int(out.get("used_rubies") or 0)
+                    spent_tk += ut if ut else (price_tk if want_ticket else 0)
+                    spent_rb += ur if ur else (0 if want_ticket else price_rb)
+                    if bal_tk is not None:
+                        bal_tk -= ut if ut else (price_tk if want_ticket else 0)
+                    if bal_rb is not None:
+                        bal_rb -= ur if ur else (0 if want_ticket else price_rb)
                     spent_note = (f" · ใช้ไป ตั๋ว {spent_tk} ruby {spent_rb}"
                                   if (spent_tk or spent_rb) else "")
                     picked = out.get("pulled") or []
