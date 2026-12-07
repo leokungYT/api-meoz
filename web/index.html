@@ -704,7 +704,11 @@ async function viewJob(jid){
       const dl = (r.xml)
         ? `<a class="pill g" href="/api/xml?path=${encodeURIComponent(r.xml)}">⬇</a>`
         : '<span class="pill r">none</span>';
-      const rnd = r.rounds!=null ? r.rounds : '-';
+      // rounds = successful pulls; rounds_attempted includes the round that ran
+      // out of currency. Show "2/3" so the count matches the units listed.
+      const rnd = (r.rounds_attempted != null && r.rounds_attempted !== r.rounds)
+        ? `${r.rounds ?? 0}/${r.rounds_attempted}`
+        : (r.rounds != null ? r.rounds : '-');
       const fmt = (a,b)=>{
         if (a==null && b==null) return '-';
         const A = a==null?'?':a, B = b==null?'?':b;

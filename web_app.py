@@ -659,6 +659,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             final_keep = False
             final_error = None
             round_n = 0
+            pulls_done = 0
             ticket_exhausted = False
             spent_tk = 0; spent_rb = 0
             pre_ruby = None; pre_tk = None
@@ -682,6 +683,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _job_step(jid, f"สุ่ม ตู้{role} · รอบ {round_n + 1}")
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
+                ticket_strikes = [0]      # 104107 seen while paying by ticket
                 while True:
                     round_n += 1
                     if round_n > 300:
@@ -722,9 +724,19 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             # 104107 = currency short; server sends playErrorPrice/gachaPrice.
                             # Neither is fatal — they only mean "switch source" or "done".
                             if want_ticket and ("104203" in msg or "104107" in msg):
-                                ticket_exhausted = True
+                                # 104203 = no ticket of this type left: definitive.
+                                # 104107 = the server priced it in ruby, so the
+                                # ticket was not taken — that alone is not proof
+                                # the pool is dry. Two strikes, then write it off,
+                                # otherwise a usable ticket sits unspent forever.
+                                if "104203" in msg:
+                                    ticket_exhausted = True
+                                else:
+                                    ticket_strikes[0] += 1
+                                    if ticket_strikes[0] >= 2:
+                                        ticket_exhausted = True
                                 want_ticket = False
-                                _job_log(jid, f"  [r{round_n}] ตั๋วหมด/ใช้ไม่ได้ — ต่อด้วย ruby")
+                                _job_log(jid, f"  [r{round_n}] ตั๋วใช้ไม่ได้ ({msg.strip()[:100]}) — ต่อด้วย ruby")
                                 continue
                             if "104107" in msg:
                                 funds_out = True
@@ -742,8 +754,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         stop_guest = True
                         break
 
+                    pulls_done += 1
+                    # The server does not always fill usedTickets/usedRubies, so a
+                    # zero here means "not reported", not "free pull" — hide it
+                    # rather than print a figure that contradicts the status delta.
                     spent_tk += int(out.get("used_tickets") or 0)
                     spent_rb += int(out.get("used_rubies") or 0)
+                    spent_note = (f" · ใช้ไป ตั๋ว {spent_tk} ruby {spent_rb}"
+                                  if (spent_tk or spent_rb) else "")
                     picked = out.get("pulled") or []
                     matched = out.get("matched") or []
                     keep = bool(out.get("keep"))
@@ -755,8 +773,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         return str(p)
                     pulled_txt = ", ".join(_lab(p) for p in picked) or "(?)"
                     tag = "★ HIT" if keep else "·"
-                    _job_log(jid, f"  [r{round_n}] [{role}] {tag} สุ่มได้: {pulled_txt}"
-                                  f" · ใช้ไป ตั๋ว {spent_tk} ruby {spent_rb}")
+                    _job_log(jid, f"  [r{round_n}] [{role}] {tag} สุ่มได้: {pulled_txt}{spent_note}")
                     if matched:
                         _job_log(jid, f"     ตรงเป้า: {matched}")
                     all_picked.extend(picked)
@@ -788,7 +805,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
                                "pulled": all_picked,
-                               "rounds": round_n,
+                               "rounds": pulls_done,
+                               "rounds_attempted": round_n,
                                "pre_ruby": pre_ruby, "pre_tickets": pre_tk,
                                "ruby": left_ruby, "tickets": left_tk,
                                **({"error": final_error[:120]} if final_error and not all_picked else {})})
