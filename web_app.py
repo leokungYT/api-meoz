@@ -262,7 +262,13 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
                 loc = nxt
                 _vpn_run(["disconnect"], timeout=30)
                 continue
-            _say(f"connect {loc} FAILED ({attempt}/4): {(out or '').strip()[:120]}")
+            # A fresh connect reports "Disconnected" for a second or two while the
+            # tunnel comes up, so an early attempt is a retry, not a failure —
+            # only the last one is worth calling FAILED.
+            if attempt < 4:
+                _say(f"connect {loc} ยังไม่ติด ({attempt}/4) — ลองใหม่")
+            else:
+                _say(f"connect {loc} FAILED: {(out or '').strip()[:120]}")
             _t.sleep(2)
 
         _last_rotate[0] = _t.time()
