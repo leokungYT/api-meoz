@@ -714,10 +714,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     _job_log(jid, f"     pay=all → ไม่จำกัดรอบ/ไอดี (ข้าม per_guest={per})")
                     banner_per = 0
                 while True:
-                    # Affordability first. A price of 0 means "not published",
-                    # so fall back to the old error-driven behaviour.
-                    can_ticket = (not ticket_exhausted) and (price_tk == 0 or bal_tk is None
-                                                            or bal_tk >= price_tk)
+                    # Balance beats the stale flag: if the wallet still covers the
+                    # ticket price, try the ticket again. 104203 was retiring
+                    # tickets for the whole banner even when the count said the
+                    # player could still pay, which is how 11 tickets produced
+                    # zero ticket pulls.
+                    if price_tk and bal_tk is not None:
+                        can_ticket = (ticket_strikes[0] < 2) and bal_tk >= price_tk
+                    else:
+                        can_ticket = not ticket_exhausted
                     can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
                     if b_pay == "ruby":
                         want_ticket, affordable = False, can_ruby
@@ -737,6 +742,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         _job_log(jid, f"  [r{round_n}] ถึงเพดานรอบสุ่ม — หยุดกันลูปค้าง")
                         stop_guest = True
                         break
+                    # Say the decision out loud; guessing from the result is how
+                    # the previous round went undiagnosed.
+                    _job_log(jid, f"  [r{round_n}] จ่ายด้วย{'ตั๋ว' if want_ticket else 'ruby'}"
+                                  f" (ตั๋ว {bal_tk}/{price_tk or '?'} · ruby {bal_rb}/{price_rb or '?'})")
                     out = None
                     final_error = None
                     funds_out = False
@@ -768,20 +777,18 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             # 104107 = currency short; server sends playErrorPrice/gachaPrice.
                             # Neither is fatal — they only mean "switch source" or "done".
                             if want_ticket and ("104203" in msg or "104107" in msg):
-                                # 104203 = no ticket of this type left: definitive.
-                                # 104107 = the server priced it in ruby, so the
-                                # ticket was not taken — that alone is not proof
-                                # the pool is dry. Two strikes, then write it off,
-                                # otherwise a usable ticket sits unspent forever.
-                                if "104203" in msg:
+                                # Neither code is proof the pool is dry — 104203 can
+                                # mean "not this ticket type" while the total still
+                                # looks healthy. Take two strikes before retiring
+                                # tickets for the banner, so a usable ticket is not
+                                # written off after a single refusal.
+                                ticket_strikes[0] += 1
+                                if ticket_strikes[0] >= 2:
                                     ticket_exhausted = True
-                                else:
-                                    ticket_strikes[0] += 1
-                                    if ticket_strikes[0] >= 2:
-                                        ticket_exhausted = True
                                 want_ticket = False
                                 _job_log(jid, f"  [r{round_n}] ตั๋วใช้ไม่ได้ ({msg.strip()[:100]})"
-                                              f" — เหลือตั๋ว {bal_tk} · ต่อด้วย ruby")
+                                              f" — เหลือตั๋ว {bal_tk} · ต่อด้วย ruby"
+                                              f" [strike {ticket_strikes[0]}/2]")
                                 continue
                             if "104107" in msg:
                                 funds_out = True
