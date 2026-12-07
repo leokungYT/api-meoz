@@ -56,6 +56,12 @@ Thumbs.db
 # ---- Frida capture tool ----
 bin/frida/
 
+# ---- swap_bot: keep the source, drop the PyInstaller output and its logs ----
+swap_bot/build/
+swap_bot/dist/
+swap_bot/__pycache__/
+swap_bot/*.log
+
 # ---- lgrgs_api: sessions, captures and reverse-engineering artifacts ----
 # accounts/ holds live LF_AC session cookies - never commit it.
 lgrgs_api/accounts/
