@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 import threading
+import time
 
 from ..client.api import ApiError, LgrgsApi, LoginResult
 from . import session as store
@@ -1219,14 +1220,41 @@ def run_tutorial(
                 if k not in ordered_keys and k != "START":
                     ordered_keys.append(k)
 
-            for key in ordered_keys:
+            # The confirm list is ~65 keys and each is its own GET. Done in a row
+            # that was 15-18s of the tutorial, all of it latency, none of it work
+            # that depends on the previous key. Run them concurrently (bounded by
+            # api.parallel_hint, set by the caller from the worker count).
+            tries = max(1, int(getattr(api, "parallel_hint", 0) or 1))
+            refused = 0
+
+            def _confirm(key):
+                t0 = time.monotonic()
+                try:
+                    api.tutorial_confirm(key)
+                    return (key, None, time.monotonic() - t0)
+                except ApiError as exc:
+                    return (key, exc.code, time.monotonic() - t0)
+                except Exception as exc:  # network errors are per-key, not fatal
+                    return (key, str(exc)[:40], time.monotonic() - t0)
+
+            if tries > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=tries) as pool:
+                    results = list(pool.map(_confirm, ordered_keys))
+            else:
+                results = [_confirm(k) for k in ordered_keys]
+
+            for key, err, dt in results:
                 if tut_state.get(key) is True:
                     continue
-                try:
-                    ok = api.tutorial_confirm(key)
-                    actions.append({"step": key, "confirmed": ok})
-                except ApiError as exc:
-                    actions.append({"step": key, "error": exc.code})
+                if err is None:
+                    actions.append({"step": key, "confirmed": True, "sec": round(dt, 2)})
+                    refused = 0
+                else:
+                    actions.append({"step": key, "error": err, "sec": round(dt, 2)})
+                    refused += 1
+            if refused:
+                actions.append({"step": "CONFIRMS_REFUSED", "count": refused})
             actions.append({"step": "UNITS_SAVE", "ok": bool(api.tutorial_units_save())})
         else:
             for step in steps:

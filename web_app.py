@@ -494,14 +494,29 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
             if target_level > 1:
                 g = step(f"grind→lv{target_level}",
                          lambda: runner.grind_to_level(name, target_level=target_level,
-                                                       wait_sec=1, max_runs=20))
+                                                       wait_sec=0, max_runs=20))
                 if isinstance(g, dict):
                     rec["level"] = g.get("final_level")
             if do_claim:
-                step("first-login", lambda: runner.trigger_first_login(name))
-                step("giftbox all", lambda: runner.claim_giftbox(name, box_type="all"))
-                step("sevendays", lambda: runner.sevendays(name, claim=True))
-                step("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift"))
+                # The four claims touch different endpoints and do not depend on
+                # each other; run them together instead of paying four in a row.
+                _claim_steps = [
+                    ("first-login", lambda: runner.trigger_first_login(name)),
+                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
+                    ("sevendays", lambda: runner.sevendays(name, claim=True)),
+                    ("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift")),
+                ]
+                def _claim(label, fn):
+                    def _go():
+                        try:
+                            fn()
+                        except Exception as exc:
+                            _job_log(jid, f"  {label}: {str(exc)[:70]}")
+                    return _go
+                _cts = [threading.Thread(target=_claim(l, f), daemon=True)
+                        for l, f in _claim_steps]
+                for _t in _cts: _t.start()
+                for _t in _cts: _t.join()
             xp = _xml_path(name)
             step("export xml",
                  lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
@@ -650,17 +665,33 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 continue
             _job_log(jid, "  mint ok")
 
+            # Tutorial confirms are ~65 independent GETs. Each guest gets a slice
+            # of the worker budget so the total in-flight request count stays
+            # close to `workers` and the API host does not start answering 429.
+            try:
+                _api = runner.open_session(store.load(name))
+                _api.parallel_hint = max(2, min(12, 96 // max(1, int(workers))))
+            except Exception:
+                pass
+            _t_phase = time.time()
             _job_step(jid, "tutorial")
             ok, _ = _retry_on_ipban(jid, "tutorial", lambda: runner.run_tutorial(name))
-            _job_log(jid, "  tutorial ok" if ok else "  tutorial failed after retries")
+            _job_log(jid, (f"  tutorial ok ({time.time()-_t_phase:.1f}s)" if ok
+                           else "  tutorial failed after retries"))
 
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
             if claim_first:
                 _job_step(jid, "grind → lv3")
+                _t0 = time.time()
+                # wait_sec is dead time on top of a ~3s save round-trip. Measured
+                # at 2s/run it added 12s across six runs for no gain in level.
                 ok, g = _retry_on_ipban(jid, "grind→lv3",
                     lambda: runner.grind_to_level(name, target_level=3,
-                                                  wait_sec=1, max_runs=20))
-                if ok: _job_log(jid, f"  grind lv={g.get('final_level')}")
+                                                  wait_sec=0, max_runs=20))
+                if ok:
+                    _job_log(jid, f"  grind lv={g.get('final_level')} · {g.get('runs')} รอบ"
+                                  f" ({time.time()-_t0:.1f}s)")
+                _t0 = time.time()
 
                 _job_step(jid, "claim giftbox/first-login/7day")
                 # All four claims are independent: run them together instead of
@@ -680,7 +711,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                        for lbl, fn in claims]
                 for t in cts: t.start()
                 for t in cts: t.join()
-                _job_log(jid, "  claim pass done")
+                _job_log(jid, f"  claim pass done ({time.time()-_t0:.1f}s)")
             # pull loop per guest — chain through each banner in _chain.
             # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
             per = int(per_guest) if per_guest else 0  # 0 = all-in (until err)
