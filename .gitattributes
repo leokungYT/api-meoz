@@ -1,0 +1,21 @@
+# Windows batch files MUST be CRLF or cmd.exe fails to parse them and the
+# window closes instantly. GitHub's zip export strips line endings unless this
+# file tells it otherwise, which is why the update script also repairs them
+# after download - belt and braces, because a broken UPDATE.bat is the one file
+# you cannot recover from by updating again.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Everything else is UTF-8 and indifferent to line endings.
+*.py   text
+*.md   text
+*.html text
+*.json text
+*.txt  text
+
+# Binary payloads: never let git rewrite these.
+*.ndb  binary
+*.png  binary
+*.dll  binary
+*.exe  binary
+*.traineddata binary

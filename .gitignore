@@ -59,6 +59,9 @@ C*Usersleoku*
 *.tmp
 .DS_Store
 Thumbs.db
+# UPDATE.bat makes one of these per run; never let it reach the repo
+/backup_*/
+/.update_stamp
 
 # ---- Frida capture tool ----
 bin/frida/
