@@ -933,7 +933,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         elif banner_dead[0] >= 2:
                             # Banner refused this account twice — that says nothing
                             # about the wallet, so keep the guest and let the for-loop
-                            # move on to the next banner in the chain.
+                            # move on to the next banner in the chain.  Clear the
+                            # error so a single-banner chain does not end up marked
+                            # "error" with 0 pulls and untouched rubies.
+                            final_error = None
                             _job_log(jid, f"     ข้ามตู้{role} — ไปตู้ถัดไป (ไอดีนี้ยังใช้ได้)")
                         else:
                             _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")

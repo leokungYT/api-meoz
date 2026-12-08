@@ -2305,6 +2305,9 @@ class GachaReserveTests(unittest.TestCase):
         gate = out_none[:out_none.index('pulls_done += 1')]
         skip = gate[gate.index('elif banner_dead[0] >= 2:'):gate.index('else:')]
         self.assertNotIn('stop_guest = True', skip)
+        # The skip path must also clear final_error, otherwise a single-banner
+        # chain ends with 0 pulls and untouched rubies but is still marked error.
+        self.assertIn('final_error = None', skip)
 
 
 if __name__ == '__main__':
