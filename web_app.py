@@ -663,14 +663,23 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 if ok: _job_log(jid, f"  grind lv={g.get('final_level')}")
 
                 _job_step(jid, "claim giftbox/first-login/7day")
-                _retry_on_ipban(jid, "first-login",
-                    lambda: runner.trigger_first_login(name))
-                _retry_on_ipban(jid, "giftbox all",
-                    lambda: runner.claim_giftbox(name, box_type="all"))
-                _retry_on_ipban(jid, "sevendays",
-                    lambda: runner.sevendays(name, claim=True))
-                _retry_on_ipban(jid, "giftbox gift",
-                    lambda: runner.claim_giftbox(name, box_type="gift"))
+                # All four claims are independent: run them together instead of
+                # paying four sequential round-trips (each ~1s on a cold login).
+                def _claim_job(fn, label):
+                    def _go():
+                        ok, _ = _retry_on_ipban(jid, label, fn)
+                        return ok
+                    return _go
+                claims = [
+                    ("first-login", lambda: runner.trigger_first_login(name)),
+                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
+                    ("sevendays", lambda: runner.sevendays(name, claim=True)),
+                    ("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift")),
+                ]
+                cts = [threading.Thread(target=_claim_job(fn, lbl), daemon=True)
+                       for lbl, fn in claims]
+                for t in cts: t.start()
+                for t in cts: t.join()
                 _job_log(jid, "  claim pass done")
             # pull loop per guest — chain through each banner in _chain.
             # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
@@ -683,6 +692,27 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             ticket_exhausted = False
             spent_tk = 0; spent_rb = 0
             pre_ruby = None; pre_tk = None
+            banner_hits = 0
+            stop_guest = False
+            capped = False
+            # The price table is per-account data but identical across accounts;
+            # one call per guest was pure latency. It is also optional — a pull
+            # still works without it, so it is fetched in a background thread
+            # while the pre-snapshot runs and waited on only when needed.
+            prices = {}
+            prices_box = {}
+            def _load_prices():
+                try:
+                    prices_box["v"] = {
+                        (row.get("group"), int(row.get("index") or 0)): {
+                            "ruby": int(row.get("ruby") or 0),
+                            "ticket": int(row.get("ticket") or 0),
+                        } for row in runner.gacha_overview(name)
+                    }
+                except Exception as exc:
+                    prices_box["err"] = str(exc)[:70]
+            t_prices = threading.Thread(target=_load_prices, daemon=True)
+            t_prices.start()
             try:
                 st_pre = runner.status(name)
                 pre_ruby = st_pre.get("ruby")
@@ -702,17 +732,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             # Banner price list. Without this the loop could only learn the cost
             # from a rejection, which is why 11 tickets at 5 each stopped after
             # one pull instead of two.
-            prices = {}
-            try:
-                for row in runner.gacha_overview(name):
-                    prices[(row.get("group"), int(row.get("index") or 0))] = {
-                        "ruby": int(row.get("ruby") or 0),
-                        "ticket": int(row.get("ticket") or 0),
-                    }
-            except Exception as exc:
-                _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {str(exc)[:70]} — จะเดาจาก error แทน)")
-            banner_hits = 0
-            stop_guest = False
+            t_prices.join(timeout=20)
+            if prices_box.get("v"):
+                prices = prices_box["v"]
+            elif prices_box.get("err"):
+                _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {prices_box['err']} — จะเดาจาก error แทน)")
             for b_idx, banner in enumerate(_chain):
                 if stop_guest: break
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
@@ -766,6 +790,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     if round_n > 300:
                         _job_log(jid, f"  [r{round_n}] ถึงเพดานรอบสุ่ม — หยุดกันลูปค้าง")
                         stop_guest = True
+                        capped = True
                         break
                     # Say the decision out loud; guessing from the result is how
                     # the previous round went undiagnosed.
@@ -898,6 +923,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         _job_log(jid, f"  หยุดที่เพดาน {banner_per} รอบ/ไอดี (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
                         stop_guest = True
                         break
+            if capped:
+                _job_log(jid, f"  ⚠ ไอดีนี้หยุดที่เพดาน 300 รอบ — ยังเหลือทรัพย์ "
+                              f"ruby {bal_rb} · ตั๋ว {bal_tk}")
             # snapshot remaining AFTER pulls
             left_ruby = None; left_tk = None
             try:
@@ -1794,7 +1822,7 @@ class Handler(BaseHTTPRequestHandler):
             index = int(body.get("index") or 1)
             prefix = str(body.get("prefix") or "rr").strip() or "rr"
             attempts = int(body.get("attempts") or body.get("max") or 10)
-            workers = int(body.get("workers") or 1)
+            workers = max(1, min(64, int(body.get("workers") or 1)))
             min_grade = int(body.get("min_grade") or 0)
             pay_mode = str(body.get("pay") or "all").lower()
             if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "all"

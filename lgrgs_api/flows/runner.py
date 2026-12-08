@@ -9,9 +9,17 @@ bodies are not recovered yet - see README "Open items".
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+import threading
 
 from ..client.api import ApiError, LgrgsApi, LoginResult
 from . import session as store
+
+# Live clients keyed by (account name, proxy). A single guest is hammered by
+# status → overview → pull → status → export; rebuilding the client each time
+# throws away the cookies the server just rotated and re-runs /login, which
+# dominated reroll wall-clock time.
+_SESSIONS: Dict[Any, LgrgsApi] = {}
+_SESSIONS_LOCK = threading.Lock()
 
 
 def open_session(account: store.Account, proxy: Optional[str] = None) -> LgrgsApi:
@@ -19,9 +27,26 @@ def open_session(account: store.Account, proxy: Optional[str] = None) -> LgrgsAp
     if not account.has_session:
         raise ValueError(f"account {account.name!r} has no LF_AC or cc cookie")
     use_proxy = proxy or getattr(account, "proxy", None) or None
+    # Reuse a live client instead of rebuilding one: a reroll pays for a fresh
+    # cookie load and a /login round-trip on every status/pull/export call.
+    cached = _SESSIONS.get((account.name, use_proxy))
+    if cached is not None and cached.login_result is not None:
+        return cached
     api = LgrgsApi(proxy=use_proxy)
     api.load_cookies(account.cookies)
+    _SESSIONS[(account.name, use_proxy)] = api
     return api
+
+
+def drop_session(name: str) -> None:
+    """Forget the cached client for ``name`` (call when the account is deleted)."""
+    for key in [k for k in _SESSIONS if k[0] == name]:
+        _SESSIONS.pop(key, None)
+
+
+def _cache_session(name: str, api: LgrgsApi) -> None:
+    for key in [k for k in _SESSIONS if k[0] == name]:
+        _SESSIONS[key] = api
 
 
 def renew_session(account: store.Account, proxy: Optional[str] = None) -> store.Account:
@@ -77,15 +102,37 @@ def _run(name: str, fn, directory: str = store.DEFAULT_DIR,
             api = open_session(renewed, proxy=proxy)
             result = fn(api)
             account = renewed
+            _cache_session(name, api)
             return result
         raise
     finally:
+        _cache_session(name, api)
+        _persist(name, api, account, directory)
+
+
+# A cached client only needs a disk write when it actually learned something.
+# Re-saving on every call rewrote the JSON on each status/pull/export, which is
+# pure I/O when the cookie has not rotated.
+_PERSISTED: Dict[str, str] = {}
+
+
+def _persist(name: str, api: LgrgsApi, account: store.Account,
+             directory: str) -> None:
+    try:
         if api.login_result is not None:
-            store.save(store.from_login(name, api, api.login_result), directory)
+            fresh = store.from_login(name, api, api.login_result)
         else:
             account.cookies = {k: v for k, v in api.dump_cookies().items()
                                if k in store.KEEP_COOKIES}
-            store.save(account, directory)
+            fresh = account
+        key = repr(sorted(fresh.cookies.items()))
+        if _PERSISTED.get(name) == key:
+            return
+        store.save(fresh, directory)
+        _PERSISTED[name] = key
+    except Exception:
+        # Persisting is a durability nicety; never let it mask the real result.
+        pass
 
 
 def login(name: str, directory: str = store.DEFAULT_DIR,
