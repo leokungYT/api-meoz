@@ -2252,5 +2252,60 @@ class ProxyBridgeTests(unittest.TestCase):
             self.assertIn('_rotate_proxy_step', fn_calls[fn_name])
 
 
+class GachaReserveTests(unittest.TestCase):
+    """104404 must not kill the guest.
+
+    The reroll loop treated every unhandled errorCode as fatal, so a banner that
+    answered ``104404`` on ``/gacha/group/reserve`` ended the account after one
+    attempt with the wallet untouched (20 -> 20 ruby, 0 pulls). The code is
+    either a stale ``gachaId`` or a banner this account cannot use — neither is
+    a reason to throw the guest away.
+    """
+
+    @staticmethod
+    def _resolver():
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('def _resolve_gacha_id')
+        end = src.index('\n\n\n', start)
+        ns = {}
+        exec(src[start:end], ns)          # noqa: S102 - test-local, no I/O
+        return ns['_resolve_gacha_id']
+
+    def test_matches_group_and_exact_index(self):
+        resolve = self._resolver()
+        rows = [
+            {"group": "gA", "index": 1, "gacha_id": "idA1"},
+            {"group": "gA", "index": 10, "gacha_id": "idA10"},
+            {"group": "gB", "index": 1, "gacha_id": "idB1"},
+        ]
+        self.assertEqual(resolve(rows, "gA", 1), "idA1")
+        # index 10 must not be shadowed by index 1
+        self.assertEqual(resolve(rows, "gA", 10), "idA10")
+        self.assertEqual(resolve(rows, "gB", 1), "idB1")
+
+    def test_unknown_banner_returns_empty(self):
+        resolve = self._resolver()
+        rows = [{"group": "gA", "index": 1, "gacha_id": "idA1"}]
+        self.assertEqual(resolve(rows, "gZ", 1), "")
+        self.assertEqual(resolve(rows, "gA", 99), "")
+        self.assertEqual(resolve(None, "gA", 1), "")
+
+    def test_pull_loop_handles_104404_without_stopping_guest(self):
+        """The reserve branch must refresh once, then skip the banner."""
+        text = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        self.assertIn('104404', text, 'the 104404 branch went missing')
+        # the two-strike refresh/skip must not set stop_guest
+        start = text.index('if "104404" in msg:')
+        branch = text[start:start + 1400]
+        self.assertIn('banner_dead[0] += 1', branch)
+        self.assertIn('continue', branch)
+        self.assertNotIn('stop_guest = True', branch)
+        # and the "banner dead" path must explicitly keep the guest
+        out_none = text[text.index('if out is None:'):]
+        gate = out_none[:out_none.index('pulls_done += 1')]
+        skip = gate[gate.index('elif banner_dead[0] >= 2:'):gate.index('else:')]
+        self.assertNotIn('stop_guest = True', skip)
+
+
 if __name__ == '__main__':
     unittest.main()

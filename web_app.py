@@ -436,6 +436,20 @@ def _job_done(jid: str, result=None, error=None) -> None:
     _JOB_STEP.pop(jid, None)
 
 
+def _resolve_gacha_id(rows, group_id: str, gacha_index: int) -> str:
+    """Pick the live ``gachaId`` for one banner out of a ``gacha_overview`` list.
+
+    The id is what ``/gacha/group/reserve`` actually keys on, and the server
+    rotates it when a banner is reissued. A stale id is answered with 104404,
+    which looks like "banner closed" but is usually just an old id.
+    """
+    for row in rows or []:
+        if str(row.get("group") or "") == str(group_id) and \
+           int(row.get("index") or 0) == int(gacha_index):
+            return str(row.get("gacha_id") or "")
+    return ""
+
+
 # --- step tracking + heartbeat ---------------------------------------------
 # A mint that hits 429, rotates, reconnects and retries can sit quiet for a
 # couple of minutes. Without these two the panel shows "running" and nothing
@@ -786,6 +800,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 ticket_strikes = [0]      # 104107 seen while paying by ticket
+                banner_dead = [0]         # 104404 consecutive — banner unusable for this account
                 # "All in" means spend everything; a round cap contradicts it. The
                 # cap is skipped in that mode and said out loud, so a guest is
                 # never cut off with currency still on the table.
@@ -877,6 +892,35 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 funds_out = True
                                 final_error = msg
                                 break
+                            # 104404 = the server refuses this banner for this
+                            # account. It is not a wallet problem — rubies stayed
+                            # at 20 and every guest died after one attempt. Two
+                            # causes, both recoverable:
+                            #   1. gachaId went stale (banner rotated since the
+                            #      price list was read) -> re-read /gacha/info
+                            #   2. the banner genuinely is not open for this
+                            #      account/region -> skip it, try the next one
+                            if "104404" in msg:
+                                banner_dead[0] += 1
+                                if banner_dead[0] == 1:
+                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ตอบ 104404"
+                                                  f" — อ่าน gacha_info ใหม่แล้วลองอีกรอบ")
+                                    try:
+                                        rows = runner.gacha_overview(name)
+                                        new_g = _resolve_gacha_id(rows, b_group, b_index)
+                                        if new_g and new_g != b_gacha:
+                                            _job_log(jid, f"     gachaId เปลี่ยน: {b_gacha} → {new_g}")
+                                            b_gacha = new_g
+                                        else:
+                                            _job_log(jid, f"     gachaId เท่าเดิม ({b_gacha})")
+                                    except Exception as exc:
+                                        _job_log(jid, f"     อ่าน gacha_info ไม่ได้: {str(exc)[:70]}")
+                                    continue
+                                _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
+                                              f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
+                                final_error = (f"104404: banner {b_group}/{b_index} "
+                                               f"refused twice (gachaId {b_gacha})")
+                                break
                             final_error = msg
                             break
 
@@ -885,9 +929,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
                                           f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'}) จบไอดีนี้")
                             final_error = None
+                            stop_guest = True
+                        elif banner_dead[0] >= 2:
+                            # Banner refused this account twice — that says nothing
+                            # about the wallet, so keep the guest and let the for-loop
+                            # move on to the next banner in the chain.
+                            _job_log(jid, f"     ข้ามตู้{role} — ไปตู้ถัดไป (ไอดีนี้ยังใช้ได้)")
                         else:
                             _job_log(jid, f"  [r{round_n}] pull failed: {(final_error or '')[:120]}")
-                        stop_guest = True
+                            stop_guest = True
                         break
 
                     pulls_done += 1
