@@ -24,22 +24,17 @@ python -c "import msgpack; print('ok')"
 
 ## 3. ไฟล์ที่ git ไม่ได้เก็บ (ต้องก็อปเอง)
 
-ก็อปจากเครื่องเก่ามาวางในตำแหน่งเดิม:
+**ชื่อ hero อยู่ครบแล้ว** — `_tmp/lang_unit.ndb` กับ `_tmp/lang_equip.ndb` ถูก commit ไว้ใน repo แล้ว (12.2 MB) ไม่ต้องก็อปเอง
+
+ก็อปจากเครื่องเก่ามาวางในตำแหน่งเดิม เฉพาะที่ต้องการ:
 
 | ไฟล์ | ขนาด | ถ้าไม่มีจะเป็นยังไง |
 |---|---|---|
-| `_tmp/lang_unit.ndb` | 12 MB | **ชื่อ hero ขึ้นเป็น code ดิบ** เช่น `u421e-daniel` แทน `Frozen Daniel` |
-| `_tmp/lang_equip.ndb` | 712 KB | ชื่ออุปกรณ์ขึ้นเป็น code |
-| `lgrgs_api/_artifacts/strings_libgame.txt` | ~1 MB | ไม่มีผลตอนรัน (ใช้แค่อ้างอิงตอน reverse) |
-| `lgrgs_api/accounts/` | 19 MB | บัญชีที่สร้างไว้ (ข้ามได้ ถ้าเริ่มจากศูนย์) |
+| `lgrgs_api/accounts/` | ~19 MB | บัญชีที่สร้างไว้ (ข้ามได้ ถ้าเริ่มจากศูนย์ — ระบบจะสร้างใหม่) |
 | `bin/proxy.txt` | 4 KB | proxy pool — ของเก่าตายหมดแล้ว ต้องหาใหม่ |
 | `bin/settings.json` | — | ถ้าตั้งค่าไว้เอง |
 
-สร้างโฟลเดอร์ `_tmp` ก่อนถ้ายังไม่มี:
-
-```bash
-mkdir _tmp
-```
+**ห้ามก็อป `accounts/` ขึ้น public repo** — ข้างในมี `LF_AC` session cookie จริง
 
 ## 4. รัน
 
