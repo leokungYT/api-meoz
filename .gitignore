@@ -36,6 +36,13 @@ bin/stats_history.json
 
 # ---- Scratch dumps (APK extraction, disassembly, ad-hoc probes) ----
 /_tmp/
+# ...except the language tables. They are not credentials, and without them
+# every hero renders as its raw code (u421e-daniel instead of Frozen Daniel),
+# so a fresh clone must carry them.
+!/_tmp/
+/_tmp/*
+!/_tmp/lang_unit.ndb
+!/_tmp/lang_equip.ndb
 /3
 /guest_check
 /guest_lv3
