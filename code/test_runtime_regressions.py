@@ -2309,6 +2309,17 @@ class GachaReserveTests(unittest.TestCase):
         # chain ends with 0 pulls and untouched rubies but is still marked error.
         self.assertIn('final_error = None', skip)
 
+    def test_ruby_only_banner_skips_ticket(self):
+        """A live banner with needTicket=0 must not be probed with tickets."""
+        text = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = text.index('price_known = (b_group, b_index) in prices')
+        end = text.index('can_ruby = (price_rb == 0', start)
+        block = text[start:end]
+        self.assertIn('price_known and price_tk == 0', block)
+        self.assertIn('can_ticket = False', block)
+        # Make sure the legacy ticket-first probe is still there for unknown prices.
+        self.assertIn('can_ticket = not ticket_exhausted', block)
+
 
 if __name__ == '__main__':
     unittest.main()

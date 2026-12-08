@@ -814,9 +814,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     # tickets for the whole banner even when the count said the
                     # player could still pay, which is how 11 tickets produced
                     # zero ticket pulls.
-                    if price_tk and bal_tk is not None:
+                    price_known = (b_group, b_index) in prices
+                    if price_known and price_tk == 0:
+                        # Live banner that does not accept tickets (ruby-only / free).
+                        can_ticket = False
+                    elif price_tk and bal_tk is not None:
                         can_ticket = (ticket_strikes[0] < 2) and bal_tk >= price_tk
                     else:
+                        # Unknown price list: legacy ticket-first probe.
                         can_ticket = not ticket_exhausted
                     can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
                     if b_pay == "ruby":
@@ -911,8 +916,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                         if new_g and new_g != b_gacha:
                                             _job_log(jid, f"     gachaId เปลี่ยน: {b_gacha} → {new_g}")
                                             b_gacha = new_g
-                                        else:
+                                        elif new_g == b_gacha:
                                             _job_log(jid, f"     gachaId เท่าเดิม ({b_gacha})")
+                                        else:
+                                            _job_log(jid, f"     ตู้{role} หายไปจาก gacha_info ปัจจุบัน — ข้ามเลย")
+                                            banner_dead[0] = 2
+                                            break
                                     except Exception as exc:
                                         _job_log(jid, f"     อ่าน gacha_info ไม่ได้: {str(exc)[:70]}")
                                     continue
