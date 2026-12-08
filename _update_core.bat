@@ -25,9 +25,19 @@ if !ERRORLEVEL! NEQ 0 goto :bad_dir
 
 :: ---- step 5 - fetch and decide ----
 echo [5/7] ดึงเวอร์ชันล่าสุดจาก GitHub...
+:: whole-commit --depth=1 comes down as a single pack, so a dropped
+:: connection means nothing landed - three tries is enough
+set "TRY=1"
+:fetch_again
 git fetch origin %REPO_BRANCH% --depth=1 --quiet
-if !ERRORLEVEL! NEQ 0 goto :fetch_failed
+if !ERRORLEVEL! EQU 0 goto :fetched
+if !TRY! GEQ 3 goto :fetch_failed
+set /a TRY+=1
+echo        ลองใหม่ ครั้งที่ !TRY!/3 ...
+timeout /t 2 /nobreak >nul
+goto :fetch_again
 
+:fetched
 set "NEW_HEAD="
 set "OLD_HEAD="
 for /f "delims=" %%h in ('git rev-parse --short FETCH_HEAD') do set "NEW_HEAD=%%h"
