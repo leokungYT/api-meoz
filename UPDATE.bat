@@ -59,10 +59,29 @@ echo [INFO] โปรเจกต์: %CD%
 echo.
 
 :: ---- 1 - git present? ----
+:: `where git` is not enough: a console opened before Git was installed (or
+:: with a stale user PATH) cannot see it, which reads as "git is not installed"
+:: even though it is. Probe the standard install locations first, then PATH.
 echo [1/7] ตรวจ git...
-where git >nul 2>&1
+set "GIT="
+if exist "%ProgramFiles%\Git\cmd\git.exe" set "GIT=%ProgramFiles%\Git\cmd\git.exe"
+if not defined GIT if exist "%ProgramFiles(x86)%\Git\cmd\git.exe" set "GIT=%ProgramFiles(x86)%\Git\cmd\git.exe"
+if not defined GIT if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "GIT=%LocalAppData%\Programs\Git\cmd\git.exe"
+if not defined GIT goto :git_from_path
+goto :git_ready
+
+:git_from_path
+:: fall back to whatever PATH resolves; this is what worked in the old version
+for /f "delims=" %%p in ('where git 2^>nul') do if not defined GIT set "GIT=%%p"
+if defined GIT goto :git_ready
+goto :no_git
+
+:git_ready
+:: quote-safe: %GIT% may contain spaces
+"%GIT%" --version >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :no_git
-for /f "delims=" %%v in ('git --version') do echo        %%v
+for /f "delims=" %%v in ('"%GIT%" --version') do echo        %%v
+echo        ^> %GIT%
 echo.
 goto :repo_check
 
@@ -80,23 +99,23 @@ exit /b 1
 echo [2/7] เตรียม repo...
 if exist ".git" goto :repo_exists
 echo        ยังไม่ใช่ git repo - เริ่มต้นใหม่
-git init -q
+"%GIT%" init -q
 if !ERRORLEVEL! NEQ 0 goto :init_failed
-git checkout -q -B %REPO_BRANCH% 2>nul
+"%GIT%" checkout -q -B %REPO_BRANCH% 2>nul
 
 :repo_exists
-git remote get-url origin >nul 2>&1
+"%GIT%" remote get-url origin >nul 2>&1
 if !ERRORLEVEL! NEQ 0 goto :add_remote
 set "CUR_REMOTE="
-for /f "delims=" %%r in ('git remote get-url origin') do set "CUR_REMOTE=%%r"
+for /f "delims=" %%r in ('"%GIT%" remote get-url origin') do set "CUR_REMOTE=%%r"
 if /I "!CUR_REMOTE!"=="%REPO_URL%" goto :remote_ok
 echo        แก้ remote เดิม: !CUR_REMOTE!
-git remote set-url origin "%REPO_URL%"
+"%GIT%" remote set-url origin "%REPO_URL%"
 goto :remote_ok
 
 :add_remote
 echo        เพิ่ม remote origin
-git remote add origin "%REPO_URL%"
+"%GIT%" remote add origin "%REPO_URL%"
 
 :remote_ok
 echo        remote: %REPO_URL%
@@ -131,7 +150,7 @@ set "CORE=%~dp0_update_core.bat"
 if not exist "%CORE%" goto :core_missing
 
 :: runs in the same window so the user still sees every step
-call "%CORE%" "%CD%" "%CD%\%BACKUP%" "%REPO_URL%" "%REPO_BRANCH%" ""
+call "%CORE%" "%CD%" "%CD%\%BACKUP%" "%REPO_URL%" "%REPO_BRANCH%" "%GIT%"
 set "RC=!ERRORLEVEL!"
 
 if "!RC!"=="10" goto :up_to_date
@@ -165,18 +184,37 @@ exit /b 1
 
 :done
 :: prune old backups, keep the newest 3
+:: NB: no multi-line for-block here - cmd.exe eats the lines after one and
+:: :report is directly below, which is how the commit hash came out empty.
 set "BC=0"
-for /d %%d in (backup_*) do (
-    set /a BC+=1
-    set "_b!BC!=%%d"
-)
-if !BC! LEQ 3 goto :report
+set "BLIST=%TEMP%\noel_bk_%RANDOM%.txt"
+dir /b /ad /o-n "backup_*" > "%BLIST%" 2>nul
+for /f "delims=" %%d in ('type "%BLIST%"') do set /a BC+=1
+if !BC! LEQ 3 goto :report_prune_done
 set /a KEEP=!BC!-3
-for /L %%n in (1,1,!KEEP!) do call :drop "!_b%%n!"
+set /a SKIPN=0
+for /f "delims=" %%d in ('type "%BLIST%"') do call :maybe_drop "%%d"
+DEL "%BLIST%" >nul 2>&1
+goto :report
+:maybe_drop
+set /a SKIPN+=1
+if !SKIPN! LEQ 3 exit /b 0
+rd /s /q "%~1" >nul 2>&1
+exit /b 0
+
+:report_prune_done
+DEL "%BLIST%" >nul 2>&1
 
 :report
+:: re-probe: the child ran under its own setlocal and this block must not
+:: depend on state that crossed a call boundary
+set "GIT2="
+if exist "%ProgramFiles%\Git\cmd\git.exe" set "GIT2=%ProgramFiles%\Git\cmd\git.exe"
+if not defined GIT2 set "GIT2=%GIT%"
+if not defined GIT2 set "GIT2=git"
 set "NEW_HEAD="
-for /f "delims=" %%h in ('git rev-parse --short HEAD 2^>nul') do set "NEW_HEAD=%%h"
+for /f "delims=" %%h in ('"%GIT2%" rev-parse --short HEAD 2^>nul') do set "NEW_HEAD=%%h"
+if not defined NEW_HEAD set "NEW_HEAD=(ไม่ทราบ)"
 echo.
 echo ============================================
 echo    อัปเดตสำเร็จ   commit: !NEW_HEAD!
@@ -194,8 +232,3 @@ exit /b 0
 echo        [ERROR] git init ไม่สำเร็จ
 pause
 exit /b 1
-
-:drop
-if "%~1"=="" exit /b 0
-rd /s /q "%~1" >nul 2>&1
-exit /b 0

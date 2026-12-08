@@ -19,6 +19,8 @@ set "PROJ=%~1"
 set "BACKUP=%~2"
 set "REPO_URL=%~3"
 set "REPO_BRANCH=%~4"
+set "GIT=%~5"
+if not defined GIT set "GIT=git"
 
 cd /d "%PROJ%"
 if !ERRORLEVEL! NEQ 0 goto :bad_dir
@@ -29,7 +31,7 @@ echo [5/7] ดึงเวอร์ชันล่าสุดจาก GitHub..
 :: connection means nothing landed - three tries is enough
 set "TRY=1"
 :fetch_again
-git fetch origin %REPO_BRANCH% --depth=1 --quiet
+"%GIT%" fetch origin %REPO_BRANCH% --depth=1 --quiet
 if !ERRORLEVEL! EQU 0 goto :fetched
 if !TRY! GEQ 3 goto :fetch_failed
 set /a TRY+=1
@@ -40,14 +42,14 @@ goto :fetch_again
 :fetched
 set "NEW_HEAD="
 set "OLD_HEAD="
-for /f "delims=" %%h in ('git rev-parse --short FETCH_HEAD') do set "NEW_HEAD=%%h"
-for /f "delims=" %%h in ('git rev-parse --short HEAD 2^>nul') do set "OLD_HEAD=%%h"
+for /f "delims=" %%h in ('"%GIT%" rev-parse --short FETCH_HEAD') do set "NEW_HEAD=%%h"
+for /f "delims=" %%h in ('"%GIT%" rev-parse --short HEAD 2^>nul') do set "OLD_HEAD=%%h"
 echo        local: !OLD_HEAD!   remote: !NEW_HEAD!
 echo.
 
 if /I not "!OLD_HEAD!"=="!NEW_HEAD!" goto :do_update
 if not exist ".git\index" goto :do_update
-git diff --quiet FETCH_HEAD -- . 2>nul
+"%GIT%" diff --quiet FETCH_HEAD -- . 2>nul
 if !ERRORLEVEL! NEQ 0 goto :do_update
 
 echo ============================================
@@ -62,7 +64,7 @@ exit /b 10
 :do_update
 set "CHANGED=0"
 set "CHG=%TEMP%\noel_chg_%RANDOM%.txt"
-git diff --name-only HEAD FETCH_HEAD > "%CHG%" 2>nul
+"%GIT%" diff --name-only HEAD FETCH_HEAD > "%CHG%" 2>nul
 echo        ไฟล์ที่จะเปลี่ยน:
 for /f "delims=" %%f in ('type "%CHG%"') do (
     echo          %%f
@@ -86,8 +88,18 @@ if /I not "!GO!"=="y" goto :cancelled
 :confirmed
 set "STEP=6"
 echo [6/7] อัปเดตไฟล์...
-git reset --hard FETCH_HEAD
+:: NOT `reset --hard`: that rewrites UPDATE.bat and _update_core.bat too, and
+:: cmd.exe is still reading them by byte offset. It then resumes mid-word in the
+:: new file - the symptom is `'r' is not recognized` and an empty commit hash.
+:: `checkout FETCH_HEAD -- .` updates the tree without moving HEAD, and the
+:: pathspec exclusion keeps both updater files untouched.
+"%GIT%" checkout FETCH_HEAD -- . ":(exclude)UPDATE.bat" ":(exclude)_update_core.bat"
 if !ERRORLEVEL! NEQ 0 goto :reset_failed
+:: move HEAD to match, without touching the working tree
+"%GIT%" reset --soft FETCH_HEAD
+:: the exclusion above left both updater files staged as deleted; put them back
+:: in the index so the next run does not think the tree is dirty
+"%GIT%" add -- UPDATE.bat _update_core.bat >nul 2>&1
 echo.
 
 :: ---- step 7 - repair line endings of any newly pulled .bat ----
