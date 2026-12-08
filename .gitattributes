@@ -1,10 +1,11 @@
 # Windows batch files MUST be CRLF or cmd.exe fails to parse them and the
-# window closes instantly. GitHub's zip export strips line endings unless this
-# file tells it otherwise, which is why the update script also repairs them
-# after download - belt and braces, because a broken UPDATE.bat is the one file
-# you cannot recover from by updating again.
-*.bat text eol=crlf
-*.cmd text eol=crlf
+# window closes instantly. `text eol=crlf` alone is not enough: it tells git to
+# write CRLF on checkout, but the object is still stored LF, and the raw file
+# URL (raw.githubusercontent.com) serves the object as stored - so a
+# one-file download of UPDATE.bat arrives broken. `-text` disables all
+# conversion, so the bytes in the repo are the bytes people download.
+*.bat -text
+*.cmd -text
 
 # Everything else is UTF-8 and indifferent to line endings.
 *.py   text
