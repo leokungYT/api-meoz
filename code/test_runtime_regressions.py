@@ -2309,16 +2309,29 @@ class GachaReserveTests(unittest.TestCase):
         # chain ends with 0 pulls and untouched rubies but is still marked error.
         self.assertIn('final_error = None', skip)
 
-    def test_ruby_only_banner_skips_ticket(self):
-        """A live banner with needTicket=0 must not be probed with tickets."""
+    def test_ticket_probe_falls_back_to_ruby_on_104404(self):
+        """If tickets are available, probe the banner; a 104404 switches to ruby.
+
+        Hard-disabling tickets for every banner whose catalogue says needTicket=0
+        made the 7-day P_GACHA ticket unusable.  The real signal is the server's
+        answer: 104404 while paying by ticket means "this banner doesn't take
+        tickets", so we should try rubies once instead of skipping the banner.
+        """
         text = (ROOT / 'web_app.py').read_text(encoding='utf-8')
-        start = text.index('price_known = (b_group, b_index) in prices')
+        start = text.index('if ticket_exhausted or bal_tk is None or bal_tk <= 0:')
         end = text.index('can_ruby = (price_rb == 0', start)
         block = text[start:end]
-        self.assertIn('price_known and price_tk == 0', block)
-        self.assertIn('can_ticket = False', block)
-        # Make sure the legacy ticket-first probe is still there for unknown prices.
-        self.assertIn('can_ticket = not ticket_exhausted', block)
+        # No longer hard-block ticket probes for ruby-only catalogue rows.
+        self.assertNotIn('price_known and price_tk == 0', block)
+        # 104404 branch must switch from ticket to ruby and keep looping.
+        branch_start = text.index('if "104404" in msg:')
+        branch_end = text.index('if out is None:', branch_start)
+        branch = text[branch_start:branch_end]
+        self.assertIn('want_ticket = False', branch)
+        self.assertIn('ticket_exhausted = True', branch)
+        self.assertIn('continue', branch)
+        # Explicit ticket-only mode should still refuse the fallback.
+        self.assertIn('b_pay != "ticket"', branch)
 
 
 class SevendaysClaimTests(unittest.TestCase):
@@ -2445,6 +2458,22 @@ class StatusTicketTests(unittest.TestCase):
         block = text[start:text.index('def player_units_equip(', start)]
         self.assertIn('"pGacha": "true"', block,
                       'pGacha=false hides premiumGachaTicketItems from status()')
+
+    def test_status_sums_tickets_by_item_type(self):
+        """The ticket total must survive weird key names from the server."""
+        from lgrgs_api.flows import runner
+        item = {
+            "premiumGachaTicketItems": [
+                {"itemType": "P_GACHA", "amount": 3, "freeAmount": 2},
+            ],
+            "someOtherBucket": [
+                {"itemType": "CLS_GACHA", "amount": 10},
+                {"itemType": "ET_GACHA", "amount": 7},
+            ],
+            "notAList": "ignore",
+        }
+        totals = runner._ticket_totals(item)
+        self.assertEqual(totals, {"premium": 5, "classic": 10, "event": 7})
 
 
 if __name__ == '__main__':

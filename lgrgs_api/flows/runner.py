@@ -521,6 +521,32 @@ def _sum_amount(items: Any) -> int:
     return total
 
 
+def _ticket_totals(item: Any) -> Dict[str, int]:
+    """Sum gacha tickets by itemType so the key name the server uses does not matter.
+
+    Live /player/item hides premiumGachaTicketItems unless ``pGacha=true`` and
+    uses itemType ``P_GACHA``/``CLS_GACHA``/``ET_GACHA`` inside each list.
+    """
+    totals: Dict[str, int] = {"premium": 0, "classic": 0, "event": 0}
+    if not isinstance(item, dict):
+        return totals
+    for bucket in item.values():
+        if not isinstance(bucket, list):
+            continue
+        for it in bucket:
+            if not isinstance(it, dict):
+                continue
+            item_type = str(it.get("itemType") or "")
+            amount = int(it.get("amount") or 0) + int(it.get("freeAmount") or 0)
+            if item_type == "P_GACHA":
+                totals["premium"] += amount
+            elif item_type == "CLS_GACHA":
+                totals["classic"] += amount
+            elif item_type == "ET_GACHA":
+                totals["event"] += amount
+    return totals
+
+
 def status(name: str, directory: str = store.DEFAULT_DIR,
            proxy: Optional[str] = None) -> Dict[str, Any]:
     """One-line-ish account snapshot, with gacha ticket totals from /player/item."""
@@ -529,11 +555,9 @@ def status(name: str, directory: str = store.DEFAULT_DIR,
         tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
         try:
             item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
-            prem = _sum_amount(item.get("premiumGachaTicketItems"))
-            cls = _sum_amount(item.get("classicGachaTicketItems"))
-            evt = _sum_amount(item.get("eventGachaTicketItems"))
-            tickets = {"premium": prem, "classic": cls, "event": evt,
-                       "total": prem + cls + evt}
+            totals = _ticket_totals(item)
+            totals["total"] = totals["premium"] + totals["classic"] + totals["event"]
+            tickets = totals
         except Exception:
             pass
         return {

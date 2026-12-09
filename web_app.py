@@ -708,22 +708,39 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _t0 = time.time()
 
                 _job_step(jid, "claim giftbox/first-login/7day")
-                # All four claims are independent: run them together instead of
-                # paying four sequential round-trips (each ~1s on a cold login).
-                # The 7-day pass reports what it actually received — "claim ok"
-                # with no reward list is what made an empty quest look fine.
+                # Phase 1: spawn rewards.  first-login popups and the 7-day quest
+                # both drop their items into the giftbox; if we claim the box
+                # before they finish, the ticket reward never reaches the wallet
+                # and the next status() reports 0 tickets even though the quest
+                # just "paid" something.
                 _sev_box = {}
-                def _claim_job(fn, label):
+                def _spawner_job(fn, label):
                     def _go():
                         ok, res = _retry_on_ipban(jid, label, fn)
                         if label == "sevendays" and ok and isinstance(res, dict):
                             _sev_box["v"] = res
                         return ok
                     return _go
-                claims = [
+                spawn = [
                     ("first-login", lambda: runner.trigger_first_login(name)),
-                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
                     ("sevendays", lambda: runner.sevendays(name, claim=True)),
+                ]
+                cts = [threading.Thread(target=_spawner_job(fn, lbl), daemon=True)
+                       for lbl, fn in spawn]
+                for t in cts: t.start()
+                for t in cts: t.join()
+
+                # Phase 2: claim whatever the spawners dropped into the giftbox.
+                _gift_box = {}
+                def _claim_job(fn, label):
+                    def _go():
+                        ok, res = _retry_on_ipban(jid, label, fn)
+                        if ok and isinstance(res, dict):
+                            _gift_box[label] = res
+                        return ok
+                    return _go
+                claims = [
+                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
                     ("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift")),
                 ]
                 cts = [threading.Thread(target=_claim_job(fn, lbl), daemon=True)
@@ -731,6 +748,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 for t in cts: t.start()
                 for t in cts: t.join()
                 _job_log(jid, f"  claim pass done ({time.time()-_t0:.1f}s)")
+
                 _sev = _sev_box.get("v")
                 if isinstance(_sev, dict):
                     _ev = (_sev.get("events") or [{}])[0]
@@ -739,6 +757,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                      for r in _rw) or "ไม่มีของให้รับตอนนี้"
                     _job_log(jid, f"  7day: day {_ev.get('current_day', '?')}/7"
                                   f" · รับได้ {len(_rw)} อย่าง — {_sum}")
+
+                for _glabel, _gres in _gift_box.items():
+                    _claimed = _gres.get("claimed") or {}
+                    for _box, _detail in _claimed.items():
+                        if isinstance(_detail, dict):
+                            _rec = _detail.get("received") or {}
+                            _job_log(jid,
+                                f"  {_glabel}/{_box}: รับ {len(_rec)} ชิ้น"
+                                f" · เหลือ {_detail.get('remaining', '?')}")
             # pull loop per guest — chain through each banner in _chain.
             # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
             per = int(per_guest) if per_guest else 0  # 0 = all-in (until err)
@@ -827,15 +854,18 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     # tickets for the whole banner even when the count said the
                     # player could still pay, which is how 11 tickets produced
                     # zero ticket pulls.
-                    price_known = (b_group, b_index) in prices
-                    if price_known and price_tk == 0:
-                        # Live banner that does not accept tickets (ruby-only / free).
+                    if ticket_exhausted or bal_tk is None or bal_tk <= 0:
+                        # No tickets on hand, or this banner already refused them.
                         can_ticket = False
-                    elif price_tk and bal_tk is not None:
-                        can_ticket = (ticket_strikes[0] < 2) and bal_tk >= price_tk
+                    elif price_tk:
+                        can_ticket = bal_tk >= price_tk
                     else:
-                        # Unknown price list: legacy ticket-first probe.
-                        can_ticket = not ticket_exhausted
+                        # The catalogue says nothing about tickets for this banner,
+                        # but the account has some.  Probe once: a 104404 answer is
+                        # treated as "this banner doesn't take tickets" and the loop
+                        # automatically falls back to rubies instead of killing the
+                        # guest with an error row.
+                        can_ticket = True
                     can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
                     if b_pay == "ruby":
                         want_ticket, affordable = False, can_ruby
@@ -926,18 +956,34 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                     try:
                                         rows = runner.gacha_overview(name)
                                         new_g = _resolve_gacha_id(rows, b_group, b_index)
-                                        if new_g and new_g != b_gacha:
-                                            _job_log(jid, f"     gachaId เปลี่ยน: {b_gacha} → {new_g}")
-                                            b_gacha = new_g
-                                        elif new_g == b_gacha:
-                                            _job_log(jid, f"     gachaId เท่าเดิม ({b_gacha})")
-                                        else:
+                                        if not new_g:
                                             _job_log(jid, f"     ตู้{role} หายไปจาก gacha_info ปัจจุบัน — ข้ามเลย")
                                             banner_dead[0] = 2
                                             break
+                                        if new_g != b_gacha:
+                                            _job_log(jid, f"     gachaId เปลี่ยน: {b_gacha} → {new_g}")
+                                            b_gacha = new_g
+                                            banner_dead[0] = 0
+                                            continue
+                                        # gachaId is fresh.  If we were paying by ticket,
+                                        # 104404 most likely means "this banner doesn't take
+                                        # tickets" rather than "banner closed" — switch to
+                                        # rubies once before deciding the banner is dead.
+                                        if want_ticket and b_pay != "ticket":
+                                            _job_log(jid, f"     ตู้{role} ไม่รับตั๋ว ลอง ruby แทน")
+                                            want_ticket = False
+                                            ticket_exhausted = True
+                                            banner_dead[0] = 0
+                                            continue
                                     except Exception as exc:
                                         _job_log(jid, f"     อ่าน gacha_info ไม่ได้: {str(exc)[:70]}")
-                                    continue
+                                    # Not a ticket attempt, or we couldn't refresh the
+                                    # catalogue: the banner genuinely refuses this account.
+                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
+                                              f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
+                                    final_error = (f"104404: banner {b_group}/{b_index} "
+                                                   f"refused twice (gachaId {b_gacha})")
+                                    break
                                 _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
                                               f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
                                 final_error = (f"104404: banner {b_group}/{b_index} "
