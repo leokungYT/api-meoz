@@ -922,44 +922,56 @@ def sevendays(
             if not claim:
                 continue
 
-            for idx, att in enumerate(attendance):
+            # Attendance: the `{index}` in the URL is the DAY NUMBER
+            # (missionCondition 1..7), not the list position. Sending the list
+            # position (0-based) answers 120901 "condition 0" for every slot, so
+            # nothing was ever claimed and the quest stayed empty forever.
+            for att in attendance:
                 if not isinstance(att, Mapping):
                     continue
-                if att.get("receiveReward"):
+                if att.get("receiveReward") or not att.get("missionComplete"):
                     continue
-                index = idx
+                day_no = int(att.get("missionCondition") or 0)
+                if day_no <= 0:
+                    continue
                 try:
-                    res = api.sevendays_claim_attendance(seq, index)
-                    attempts.append({"kind": "attendance", "seq": seq, "index": index,
+                    res = api.sevendays_claim_attendance(seq, day_no)
+                    attempts.append({"kind": "attendance", "seq": seq, "day": day_no,
                                      "ok": True, "resp": res})
                 except Exception as exc:  # pragma: no cover
-                    attempts.append({"kind": "attendance", "seq": seq, "index": index,
+                    attempts.append({"kind": "attendance", "seq": seq, "day": day_no,
                                      "ok": False, "error": str(exc)})
 
+            # Daily missions: missionSn is `missionObject` (or "0" when the
+            # mission has none) — the list position answers 120901 as well.
+            # Only completed, unclaimed rows are worth a request; a fresh guest
+            # completes none of them, so this loop normally sends nothing.
             for daily in dailies:
                 if not isinstance(daily, Mapping):
                     continue
                 mday = int(daily.get("day") or 0)
-                for d_idx, det in enumerate(daily.get("detail") or []):
+                for det in daily.get("detail") or []:
                     if not isinstance(det, Mapping):
                         continue
-                    if det.get("receiveReward"):
+                    if det.get("receiveReward") or not det.get("missionComplete"):
                         continue
                     mtype = str(det.get("missionType") or "")
-                    index = d_idx
+                    sn = str(det.get("missionObject") or "0")
                     if not mtype:
                         continue
                     try:
-                        res = api.sevendays_claim_daily(seq, mday, mtype, index)
+                        res = api.sevendays_claim_daily(seq, mday, mtype, sn)
                         attempts.append({"kind": "daily", "seq": seq, "day": mday,
-                                         "mission_type": mtype, "index": index,
+                                         "mission_type": mtype, "mission_sn": sn,
                                          "ok": True, "resp": res})
                     except Exception as exc:  # pragma: no cover
                         attempts.append({"kind": "daily", "seq": seq, "day": mday,
-                                         "mission_type": mtype, "index": index,
+                                         "mission_type": mtype, "mission_sn": sn,
                                          "ok": False, "error": str(exc)})
 
-            if not final_done:
+            # Final reward only exists once the 7 days are complete; posting
+            # early answers 120902, which is noise, not a failure.
+            if final_ready and not final_done:
                 try:
                     res = api.sevendays_claim_final(seq)
                     attempts.append({"kind": "final", "seq": seq, "ok": True, "resp": res})
@@ -969,8 +981,34 @@ def sevendays(
         return {
             "events": summary,
             "claimed": attempts if claim else None,
+            "claimed_ok": sum(1 for a in attempts if a.get("ok")),
+            "rewards": _sevendays_reward_list(attempts),
         }
     return _run(name, _inner, directory, proxy=proxy)
+
+
+def _sevendays_reward_list(attempts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Flatten the rewards actually received, for the job log.
+
+    A claim that answers 200 carries the reward it paid out; summing those is
+    the only way to tell "the quest gave nothing" apart from "we never asked
+    the server correctly".
+    """
+    out: List[Dict[str, Any]] = []
+    for att in attempts:
+        if not att.get("ok"):
+            continue
+        resp = att.get("resp")
+        rewards = resp.get("missionRewards") if isinstance(resp, Mapping) else None
+        for r in rewards or []:
+            if not isinstance(r, Mapping):
+                continue
+            out.append({
+                "type": r.get("rewardType"),
+                "code": r.get("code"),
+                "amount": int(r.get("amount") or 0),
+            })
+    return out
 
 
 def stage_info(name: str, directory: str = store.DEFAULT_DIR,

@@ -2321,5 +2321,131 @@ class GachaReserveTests(unittest.TestCase):
         self.assertIn('can_ticket = not ticket_exhausted', block)
 
 
+class SevendaysClaimTests(unittest.TestCase):
+    """The 7-day quest claim must address rewards by day, not by list index.
+
+    Live traffic proved `/attendance/0` answers 120901 "condition 0" while
+    `/attendance/1` pays day 1, so a 0-based index silently claimed nothing
+    and every guest finished the quest with an empty reward list.
+    """
+
+    def _fake_api(self, event):
+        calls = []
+
+        class Fake:
+            def login(self):
+                return None
+
+            def sevendays_list(self):
+                return [event]
+
+            def sevendays_claim_attendance(self, seq, day):
+                calls.append(("attendance", seq, day))
+                return {"missionType": "attendant", "missionCondition": day,
+                        "missionRewards": [{"rewardType": "P_GACHA",
+                                            "code": "ni-06", "amount": 5}]}
+
+            def sevendays_claim_daily(self, seq, mday, mtype, sn):
+                calls.append(("daily", seq, mday, mtype, sn))
+                return {"missionType": mtype,
+                        "missionRewards": [{"rewardType": "COIN",
+                                            "code": "ni-01", "amount": 100}]}
+
+            def sevendays_claim_final(self, seq):
+                calls.append(("final", seq))
+                return {"missionRewards": [{"rewardType": "UNIT",
+                                            "code": "u2034u-sally", "amount": 20}]}
+
+        return Fake(), calls
+
+    def _event(self, **over):
+        ev = {
+            "seq": 18,
+            "currentContinuousDay": 1,
+            "finalMissionComplete": False,
+            "receiveFinalReward": False,
+            "allMissionRewardReceived": False,
+            "playerAttendanceMissions": [
+                {"missionType": "attendant", "missionCondition": 1,
+                 "missionComplete": True, "receiveReward": False},
+                {"missionType": "attendant", "missionCondition": 2,
+                 "missionComplete": False, "receiveReward": False},
+            ],
+            "playerDailyMissions": [
+                {"day": 1, "detail": [
+                    {"missionType": "daily_complete", "missionObject": "1",
+                     "missionComplete": False, "receiveReward": False},
+                    {"missionType": "user_level", "missionObject": None,
+                     "missionComplete": True, "receiveReward": False},
+                ]},
+            ],
+        }
+        ev.update(over)
+        return ev
+
+    def _run(self, event):
+        from lgrgs_api.flows import runner
+        fake, calls = self._fake_api(event)
+        out = runner.sevendays.__wrapped__(fake) if hasattr(
+            runner.sevendays, "__wrapped__") else None
+        return out, calls
+
+    def test_attendance_uses_day_number_not_index(self):
+        from lgrgs_api.flows import runner
+        event = self._event()
+        fake, calls = self._fake_api(event)
+        orig_run = runner._run
+        runner._run = lambda name, fn, directory=None, proxy=None: fn(fake)
+        try:
+            out = runner.sevendays("x", claim=True)
+        finally:
+            runner._run = orig_run
+        att = [c for c in calls if c[0] == "attendance"]
+        # day 1 is complete -> claimed as day 1; day 2 is not complete -> skipped
+        self.assertEqual(att, [("attendance", 18, 1)])
+        self.assertEqual(out["claimed_ok"], 2)  # attendance + one daily
+        codes = {(r["type"], r["code"]) for r in out["rewards"]}
+        self.assertIn(("P_GACHA", "ni-06"), codes)
+        self.assertIn(("COIN", "ni-01"), codes)
+
+    def test_daily_uses_mission_object_as_sn(self):
+        from lgrgs_api.flows import runner
+        event = self._event()
+        fake, calls = self._fake_api(event)
+        orig_run = runner._run
+        runner._run = lambda name, fn, directory=None, proxy=None: fn(fake)
+        try:
+            runner.sevendays("x", claim=True)
+        finally:
+            runner._run = orig_run
+        daily = [c for c in calls if c[0] == "daily"]
+        # only the completed row is sent, and missionObject=None becomes "0"
+        self.assertEqual(daily, [("daily", 18, 1, "user_level", "0")])
+
+    def test_final_only_claimed_when_complete(self):
+        from lgrgs_api.flows import runner
+        orig_run = runner._run
+        for ready, expect in ((False, 0), (True, 1)):
+            event = self._event(finalMissionComplete=ready)
+            fake, calls = self._fake_api(event)
+            runner._run = lambda name, fn, directory=None, proxy=None: fn(fake)
+            try:
+                runner.sevendays("x", claim=True)
+            finally:
+                runner._run = orig_run
+            self.assertEqual(len([c for c in calls if c[0] == "final"]), expect)
+
+
+class StatusTicketTests(unittest.TestCase):
+    """`/player/item` must be asked for premium tickets, or the total is short."""
+
+    def test_playerditem_requests_premium_tickets(self):
+        text = (ROOT / 'lgrgs_api' / 'client' / 'api.py').read_text(encoding='utf-8')
+        start = text.index('def player_item(')
+        block = text[start:text.index('def player_units_equip(', start)]
+        self.assertIn('"pGacha": "true"', block,
+                      'pGacha=false hides premiumGachaTicketItems from status()')
+
+
 if __name__ == '__main__':
     unittest.main()

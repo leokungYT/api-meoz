@@ -710,9 +710,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _job_step(jid, "claim giftbox/first-login/7day")
                 # All four claims are independent: run them together instead of
                 # paying four sequential round-trips (each ~1s on a cold login).
+                # The 7-day pass reports what it actually received — "claim ok"
+                # with no reward list is what made an empty quest look fine.
+                _sev_box = {}
                 def _claim_job(fn, label):
                     def _go():
-                        ok, _ = _retry_on_ipban(jid, label, fn)
+                        ok, res = _retry_on_ipban(jid, label, fn)
+                        if label == "sevendays" and ok and isinstance(res, dict):
+                            _sev_box["v"] = res
                         return ok
                     return _go
                 claims = [
@@ -726,6 +731,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 for t in cts: t.start()
                 for t in cts: t.join()
                 _job_log(jid, f"  claim pass done ({time.time()-_t0:.1f}s)")
+                _sev = _sev_box.get("v")
+                if isinstance(_sev, dict):
+                    _ev = (_sev.get("events") or [{}])[0]
+                    _rw = _sev.get("rewards") or []
+                    _sum = ", ".join(f"{r.get('type')}:{r.get('code')}x{r.get('amount')}"
+                                     for r in _rw) or "ไม่มีของให้รับตอนนี้"
+                    _job_log(jid, f"  7day: day {_ev.get('current_day', '?')}/7"
+                                  f" · รับได้ {len(_rw)} อย่าง — {_sum}")
             # pull loop per guest — chain through each banner in _chain.
             # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
             per = int(per_guest) if per_guest else 0  # 0 = all-in (until err)

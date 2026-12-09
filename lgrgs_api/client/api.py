@@ -483,7 +483,7 @@ class LgrgsApi:
         which item categories to include in the (large) response.
         """
         query = {
-            "pGacha": "false", "clsGacha": "true", "etGacha": "true",
+            "pGacha": "true", "clsGacha": "true", "etGacha": "true",
             "battleAuto": "false", "battleManual": "false",
             "exp": "false", "evolve": "true", "equip": "true",
         }
