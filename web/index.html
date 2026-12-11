@@ -897,7 +897,8 @@ async function startReroll(){
       index:   item.g.index || 1,
       targets: (item.targets && item.targets.length) ? item.targets.join(',') : payload.targets,
       pay:     payload.pay === 'all' ? 'all'
-               : (item.g.needTicket ? 'ticket' : (item.g.needRuby ? 'ruby' : payload.pay)),
+               : ((item.g.needTicket || item.g.needEventTicket || item.g.needClassicTicket) ? 'ticket'
+                  : (item.g.needRuby ? 'ruby' : payload.pay)),
     }));
     // fill primary (first slot) so legacy single-banner check passes
     const p0 = payload.banners[0];
@@ -1181,11 +1182,11 @@ function renderBanners(){
     const g = head;
     const diamond = '💎';
     const costParts = [];
-    if (g.needRuby) costParts.push(`${g.needRuby * (g.count||1)} ${diamond}`);
-    else if (g.needFriendship) costParts.push(`${g.needFriendship * (g.count||1)} FP`);
-    else if (g.needEventTicket) costParts.push(`ตั๋วอีเวนต์`);
+    if (g.needRuby) costParts.push(`${g.needRuby} ${diamond}`);
+    else if (g.needFriendship) costParts.push(`${g.needFriendship} FP`);
+    else if (g.needEventTicket) costParts.push(`${g.needEventTicket} ตั๋วอีเวนต์`);
     else costParts.push('ฟรี');
-    const tkPart = g.needTicket ? ` / 📼${g.needTicket}` : '';
+    const tkPart = g.needTicket ? ` / 🎫${g.needTicket}` : (g.needClassicTicket ? ` / 🎫${g.needClassicTicket} classic` : '');
     const countLbl = `${g.count||1}ใบ${g.bonus?`(+${g.bonus})`:''}`;
     div.innerHTML = `
       ${bg}
@@ -1223,11 +1224,15 @@ function pickOption(g){
   setVal('rr-group', g.groupId||'');
   setVal('rr-gacha', g.gachaId||'');
   setVal('rr-index', g.index||1);
-  setVal('rr-pay',   g.needTicket ? 'ticket' : 'ruby');
+  // Keep "all" (All in) if the user already chose it; only auto-switch when not in All-in.
+  const curPay = (document.getElementById('rr-pay')||{}).value;
+  if (curPay !== 'all'){
+    setVal('rr-pay', (g.needTicket || g.needEventTicket || g.needClassicTicket) ? 'ticket' : 'ruby');
+  }
   setVal('g-group',  g.groupId||'');
   setVal('g-gacha',  g.gachaId||'');
   setVal('g-index',  g.index||1);
-  setVal('g-ticket', g.needTicket ? '1' : '0');
+  setVal('g-ticket', (g.needTicket || g.needEventTicket || g.needClassicTicket) ? '1' : '0');
   syncSave();
   renderPick();
   renderBanners();
@@ -1259,9 +1264,13 @@ function renderPick(){
   el.style.gap = '6px';
   PICKED_LIST.forEach((item, i)=>{
     const g = item.g;
-    const cost = g.needTicket ? (g.needTicket+' ตั๋ว')
-               : g.needRuby ? (g.needRuby+' ruby')
-               : g.needFriendship ? (g.needFriendship+' FP') : 'free';
+    const parts = [];
+    if (g.needEventTicket) parts.push(g.needEventTicket+' ตั๋วอีเวนต์');
+    if (g.needTicket) parts.push(g.needTicket+' ตั๋ว');
+    if (g.needClassicTicket) parts.push(g.needClassicTicket+' ตั๋ว classic');
+    if (g.needRuby) parts.push(g.needRuby+' ruby');
+    if (g.needFriendship) parts.push(g.needFriendship+' FP');
+    const cost = parts.length ? parts.join(' / ') : 'free';
     const img = g.bg ? `<img src="${g.bg}" style="width:38px;height:38px;object-fit:cover;border-radius:6px" onerror="this.style.display='none'">` : '';
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:10px;background:#f8fafc';

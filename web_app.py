@@ -475,6 +475,46 @@ def _start_job_heartbeat(jid: str, every: float = 25.0) -> None:
     threading.Thread(target=_beat, daemon=True).start()
 
 
+def _auto_event_banners(overview_rows, chain, bal_tk_map, pay_mode: str, targets):
+    """In ``all`` (All-in) mode, auto-append live EVENT_TICKET single-pull banners
+    when the guest holds unused ``event`` tickets and the user's chain does not
+    already include an EVENT_TICKET banner.
+    """
+    if str(pay_mode or "").lower() != "all":
+        return []
+    if int((bal_tk_map or {}).get("event") or 0) <= 0:
+        return []
+    existing_groups = {str(b.get("group") or "") for b in (chain or [])}
+    # If the user already included any EVENT_TICKET banner, respect their chain.
+    for row in overview_rows or []:
+        if str(row.get("group") or "") in existing_groups and \
+           str(row.get("gacha_type") or row.get("type") or "").upper() == "EVENT_TICKET":
+            return []
+    by_group = {}
+    for row in overview_rows or []:
+        grp = str(row.get("group") or "")
+        gid = str(row.get("gacha_id") or "")
+        gtype = str(row.get("gacha_type") or row.get("type") or "").upper()
+        tk_cost = int(row.get("ticket") or 0)
+        if not grp or not gid or gtype != "EVENT_TICKET" or tk_cost <= 0:
+            continue
+        if "tuto" in grp.lower() or "tuto" in gid.lower():
+            continue
+        prev = by_group.get(grp)
+        if prev is None or tk_cost < prev["ticket"]:
+            by_group[grp] = {
+                "group": grp,
+                "gacha": gid,
+                "index": int(row.get("index") or 1),
+                "targets": targets,
+                "pay": "all",
+                "ticket": tk_cost,
+                "auto": True,
+                "role_label": "ตั๋วอีเวนต์ (all-in)",
+            }
+    return list(by_group.values())
+
+
 # ---------- workers ----------
 def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
     def step(label, fn):
@@ -798,25 +838,33 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             # Fetch banner price list sequentially AFTER status() so /gacha/info
             # never races with status()'s /login LF_AC rotation (which caused 401).
             prices = {}
+            overview_rows = []
             try:
+                overview_rows = runner.gacha_overview(name)
                 prices = {
                     (row.get("group"), int(row.get("index") or 0)): {
                         "ruby": int(row.get("ruby") or 0),
                         "ticket": int(row.get("ticket") or 0),
                         "ticket_kind": str(row.get("ticket_kind") or ""),
                         "gacha_type": str(row.get("gacha_type") or row.get("type") or "").upper(),
-                    } for row in runner.gacha_overview(name)
+                    } for row in overview_rows
                 }
             except Exception as exc:
                 _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {str(exc)[:80]} — จะเดาจาก error แทน)")
-            for b_idx, banner in enumerate(_chain):
+            guest_chain = list(_chain)
+            auto_ev = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, targets)
+            if auto_ev:
+                guest_chain.extend(auto_ev)
+            for b_idx, banner in enumerate(guest_chain):
                 if stop_guest: break
+                if banner.get("auto") and final_keep and not keep_rolling:
+                    break
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
                 b_index  = int(banner.get("index") or 1)
                 b_tgts   = banner.get("targets") or targets
                 b_pay    = str(banner.get("pay") or pay_mode).lower()
                 if b_pay not in ("ticket","ruby","all"): b_pay = pay_mode
-                role = "หลัก" if b_idx==0 else ("รอง" if b_idx==1 else f"#{b_idx+1}")
+                role = banner.get("role_label") or ("หลัก" if b_idx==0 else ("รอง" if b_idx==1 else f"#{b_idx+1}"))
                 _job_log(jid, f"  ── ตู้{role}: {b_group}/{b_gacha} idx={b_index} · เป้า={','.join(b_tgts) or '(ใช้ default)'}")
                 _job_step(jid, f"สุ่ม ตู้{role} · รอบ {round_n + 1}")
                 price = prices.get((b_group, b_index)) or {}
@@ -878,7 +926,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                       f" · ตั๋ว {tk_disp} (ต้อง {price_tk or '?'})")
                         # Keep going to the next banner in the chain if this guest
                         # still has other ticket types or rubies left.
-                        if b_idx + 1 >= len(_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                        if b_idx + 1 >= len(guest_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
                             stop_guest = True
                         break
 
@@ -1012,7 +1060,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
                                           f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'}) จบตู้{role}")
                             final_error = None
-                            if b_idx + 1 >= len(_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                            if b_idx + 1 >= len(guest_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
                                 stop_guest = True
                         elif banner_dead[0] >= 2:
                             # Banner refused this account twice — that says nothing

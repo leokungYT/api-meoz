@@ -2571,6 +2571,32 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertLess(i_7day, i_first)
         self.assertLess(i_first, i_gift)
 
+    def test_auto_event_banners_spends_event_tickets_in_all_in_mode(self):
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('def _auto_event_banners')
+        end = src.index('\n\n# ---------- workers', start)
+        ns = {}
+        exec(src[start:end], ns)
+        fn = ns['_auto_event_banners']
+
+        rows = [
+            {"group": "grp_gacha_10", "gacha_id": "g1521", "index": 1, "gacha_type": "RUBY", "ticket": 5},
+            {"group": "grp_gacha_16", "gacha_id": "g1515", "index": 1, "gacha_type": "EVENT_TICKET", "ticket": 1},
+            {"group": "grp_gacha_16", "gacha_id": "g1516", "index": 2, "gacha_type": "EVENT_TICKET", "ticket": 10},
+        ]
+        chain = [{"group": "grp_gacha_10", "gacha": "g1521", "index": 1}]
+        # All-in with 6 event tickets -> appends grp_gacha_16 idx=1 (lowest cost)
+        got = fn(rows, chain, {"premium": 5, "event": 6}, "all", ["u1651e-al"])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["group"], "grp_gacha_16")
+        self.assertEqual(got[0]["gacha"], "g1515")
+        self.assertEqual(got[0]["index"], 1)
+        # Ruby-only mode -> does not auto-append
+        self.assertEqual(fn(rows, chain, {"premium": 5, "event": 6}, "ruby", ["u1651e-al"]), [])
+        # Already has grp_gacha_16 -> does not duplicate
+        chain2 = chain + [{"group": "grp_gacha_16", "gacha": "g1515", "index": 1}]
+        self.assertEqual(fn(rows, chain2, {"premium": 5, "event": 6}, "all", ["u1651e-al"]), [])
+
 
 if __name__ == '__main__':
     unittest.main()
