@@ -270,6 +270,7 @@ def create_guest_account(
     timeout: float = 20.0,
     fast_fail_429: bool = False,
     auto_claim: bool = False,
+    verify: bool = True,
 ) -> store.Account:
     """Create (or re-open) a guest account over the API and store it.
 
@@ -295,7 +296,7 @@ def create_guest_account(
     """
     from ..client import guest as G
 
-    account = G.create_guest(country=country, device_id=device_id, verify=True,
+    account = G.create_guest(country=country, device_id=device_id, verify=verify,
                              timeout=timeout, proxy=proxy,
                              fast_fail_429=fast_fail_429)
 
@@ -312,6 +313,16 @@ def create_guest_account(
         device_id=account.device_id,
     )
     store.save(stored, directory)
+    # Pre-warm _SESSIONS with the LoginResult already returned by guest_login_cc
+    # so the next step does not pay for a second /login round-trip.
+    try:
+        raw_body = getattr(account, "raw_login", None) or {}
+        raw_res = raw_body.get("result", raw_body) if isinstance(raw_body, Mapping) else {}
+        if isinstance(raw_res, Mapping) and raw_res.get("id"):
+            api = open_session(stored, proxy=proxy, fresh=True)
+            api.login_result = LoginResult.from_payload(raw_res)
+    except Exception:
+        pass
     if auto_claim:
         try:
             trigger_first_login(name, directory=directory, proxy=proxy)
@@ -575,10 +586,11 @@ def _ticket_totals(item: Any) -> Dict[str, int]:
 
 
 def status(name: str, directory: str = store.DEFAULT_DIR,
-           proxy: Optional[str] = None) -> Dict[str, Any]:
+           proxy: Optional[str] = None,
+           use_cached_login: bool = False) -> Dict[str, Any]:
     """One-line-ish account snapshot, with gacha ticket totals from /player/item."""
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        result = api.login()
+        result = (api.login_result or api.login()) if use_cached_login else api.login()
         tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
         try:
             item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
@@ -768,7 +780,7 @@ def gacha_pull_and_check(
     from ..client import catalog
 
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        lr = api.login()
+        lr = api.login_result or api.login()
         gid = gacha_id
         if not gid:
             info = api.gacha_info()
@@ -840,7 +852,8 @@ def claim_giftbox(
 ) -> Dict[str, Any]:
     """Claim one or all items from the gift and/or friendship boxes."""
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        api.login()
+        if getattr(api, "login_result", None) is None:
+            api.login()
         if gift_sn is not None:
             box = "gift" if box_type == "all" else box_type
             res = api.giftbox_receive(box, gift_sn)
@@ -860,8 +873,21 @@ def claim_giftbox(
                 "received": res.get("received") or {},
                 "remaining": len(remaining),
             }
+            # Keep cached login_result level/ruby fresh without another /login call.
+            lr = getattr(api, "login_result", None)
+            player = res.get("player")
+            if lr is not None and isinstance(player, Mapping):
+                if isinstance(player.get("level"), int):
+                    lr.level = player["level"]
+                rb = res.get("rubyBalance") or player.get("ruby")
+                if isinstance(rb, Mapping) and rb.get("total") is not None:
+                    lr.ruby = int(rb["total"])
         return {"mode": "all", "claimed": claimed}
     return _run(name, _inner, directory, proxy=proxy)
+
+
+#: Active ticket-granting popup codes used by fast reroll mode.
+FAST_POPUP_CODES = (8240, 8241, 8297)
 
 
 def trigger_first_login(
@@ -869,39 +895,45 @@ def trigger_first_login(
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
     claim_box: bool = True,
+    fast: bool = False,
 ) -> Dict[str, Any]:
     """Replay the game client's first-launch call chain so the server spawns
     FTLE / maintenance / bug-compensation gifts into the giftbox, then optionally
     claim all.
+
+    When ``fast=True`` (used by reroll workers), skips the 7 slow home/notice
+    priming calls and dead popup codes and only fires the active ticket popups.
     """
     import time as _time
 
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        api.login()
+        if getattr(api, "login_result", None) is None:
+            api.login()
         steps: List[Dict[str, Any]] = []
 
-        def _do(method: str, path: str, **kw: Any) -> None:
-            try:
-                api.call(method, path, **kw)
-                steps.append({"path": path, "ok": True})
-            except Exception as exc:  # pragma: no cover - best effort
-                steps.append({"path": path, "ok": False, "error": str(exc)[:120]})
+        if not fast:
+            def _do(method: str, path: str, **kw: Any) -> None:
+                try:
+                    api.call(method, path, **kw)
+                    steps.append({"path": path, "ok": True})
+                except Exception as exc:  # pragma: no cover - best effort
+                    steps.append({"path": path, "ok": False, "error": str(exc)[:120]})
 
-        _do("POST", "/push/register", json_body={
-            "deviceType": "ANDROID", "language": "en", "deviceToken": ""})
-        _do("GET", "/new/resources/all")
-        ts = int(_time.time() * 1000)
-        _do("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
-        _do("GET", "/notice/news")
-        _do("GET", "/attendance/cbu")
-        _do("GET", "/package/reward/history")
-        _do("GET", "/home")
+            _do("POST", "/push/register", json_body={
+                "deviceType": "ANDROID", "language": "en", "deviceToken": ""})
+            _do("GET", "/new/resources/all")
+            ts = int(_time.time() * 1000)
+            _do("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
+            _do("GET", "/notice/news")
+            _do("GET", "/attendance/cbu")
+            _do("GET", "/package/reward/history")
+            _do("GET", "/home")
 
         # Brute-force popup sourceCodes we have actually observed firing on
         # live guests (FTLE / daily / maintenance / bug-comp / surprise). Each
         # successful POST drops its gift into the giftbox; server returns
         # error for codes that do not apply to this account.
-        popup_codes = [8240, 8241, 8242, 8255, 8256, 8264, 8297]
+        popup_codes = list(FAST_POPUP_CODES) if fast else [8240, 8241, 8242, 8255, 8256, 8264, 8297]
         popups_ok = 0
         for code in popup_codes:
             try:
@@ -912,8 +944,10 @@ def trigger_first_login(
         steps.append({"popup_rewards_fired": popups_ok,
                       "popup_rewards_attempted": len(popup_codes)})
 
-        before = api.giftbox_list()
-        before_n = len(((before.get("giftBox") or {}).get("gift") or {}).get("playerGifts") or [])
+        before_n = 0
+        if not fast or claim_box:
+            before = api.giftbox_list()
+            before_n = len(((before.get("giftBox") or {}).get("gift") or {}).get("playerGifts") or [])
 
         claimed: Dict[str, Any] = {}
         if claim_box:
@@ -946,9 +980,10 @@ def grind_to_level(
 ) -> Dict[str, Any]:
     """Loop ``stage_win`` until ``level >= target_level`` or ``max_runs`` hit."""
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        login_res = api.login()
+        login_res = getattr(api, "login_result", None) or api.login()
         code = stage_code or login_res.last_stage or "st01"
         current_level = int(login_res.level or 0)
+        start_level = current_level
         runs: List[Dict[str, Any]] = []
         for _ in range(max(1, int(max_runs))):
             if current_level >= int(target_level):
@@ -962,6 +997,10 @@ def grind_to_level(
             lvl = summary.get("level")
             if isinstance(lvl, int):
                 current_level = lvl
+        if current_level > start_level:
+            login_res.level = current_level
+            # Each level-up grants +3 rubies on fresh accounts; keep cached ruby in sync.
+            login_res.ruby = int(login_res.ruby or 0) + 3 * (current_level - start_level)
         return {
             "stage_code": code,
             "target_level": int(target_level),
@@ -973,15 +1012,40 @@ def grind_to_level(
     return _run(name, _inner, directory, proxy=proxy)
 
 
+_SEVENDAYS_SEQ_CACHE = [0, 0.0]  # [seq, timestamp]
+
+
 def sevendays(
     name: str,
     claim: bool = False,
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
+    fast_day1: bool = False,
 ) -> Dict[str, Any]:
     """List 7-day quest state; optionally claim every available reward."""
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        api.login()
+        if getattr(api, "login_result", None) is None:
+            api.login()
+
+        # Fast path for freshly minted day-1 reroll guests: skip GET /list when
+        # the active event seq is cached, and POST attendance/1 directly.
+        if fast_day1 and claim:
+            cached_seq, cached_at = _SEVENDAYS_SEQ_CACHE
+            if cached_seq > 0 and (time.time() - cached_at) < 600:
+                try:
+                    res = api.sevendays_claim_attendance(cached_seq, 1)
+                    att = [{"kind": "attendance", "seq": cached_seq, "day": 1,
+                            "ok": True, "resp": res}]
+                    return {
+                        "events": [{"seq": cached_seq, "current_day": 1}],
+                        "claimed": att,
+                        "claimed_ok": 1,
+                        "rewards": _sevendays_reward_list(att),
+                    }
+                except Exception:
+                    # Event seq may have rotated; fall through to full list fetch.
+                    _SEVENDAYS_SEQ_CACHE[0] = 0
+
         raw = api.sevendays_list()
         events = raw if isinstance(raw, list) else [raw] if isinstance(raw, Mapping) else []
 
@@ -992,6 +1056,9 @@ def sevendays(
             if not isinstance(event, Mapping):
                 continue
             seq = int(event.get("seq") or 0)
+            if seq > 0:
+                _SEVENDAYS_SEQ_CACHE[0] = seq
+                _SEVENDAYS_SEQ_CACHE[1] = time.time()
             cur_day = int(event.get("currentContinuousDay") or 0)
             final_done = bool(event.get("receiveFinalReward"))
             final_ready = bool(event.get("finalMissionComplete"))
@@ -1316,12 +1383,36 @@ def run_tutorial(
     wait_sec: int = 0,
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
+    fast: bool = False,
 ) -> Dict[str, Any]:
-    """Execute starter tutorial steps and nickname confirmation over the HTTP API."""
+    """Execute starter tutorial steps and nickname confirmation over the HTTP API.
+
+    When ``fast=True`` (used by reroll workers), only executes the required
+    ``START`` tutorial stage win (~0.5s) and skips the 65 optional UI confirm
+    GETs and trailing ``/login`` (~45-70s saved per guest).
+    """
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        lr = api.login()
+        lr = (getattr(api, "login_result", None) or api.login()) if fast else api.login()
         tut_state = dict(lr.raw.get("tutorialStep") or {})
         actions: List[Dict[str, Any]] = []
+
+        if fast and steps is None:
+            if not tut_state.get("START"):
+                win_out = api.stage_win(
+                    "st01", tutorial_type="START", wait_sec=wait_sec,
+                    rsn=lr.rsn, uid=lr.uid,
+                )
+                actions.append({"step": "START", "result": _summarize_stage_win(win_out)})
+            return {
+                "uid": lr.uid,
+                "level": lr.level,
+                "coin": lr.coin,
+                "ruby": lr.ruby,
+                "last_stage": lr.last_stage or "st01",
+                "completed_steps": ["START"],
+                "remaining_steps": [],
+                "actions": actions,
+            }
 
         if steps is None:
             ue = api.player_units_equip(inven=False, team=False, deck=False)

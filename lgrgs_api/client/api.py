@@ -229,6 +229,9 @@ class LgrgsApi:
                  proxy: Optional[str] = None):
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
+        _adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32)
+        self.session.mount("https://", _adapter)
+        self.session.mount("http://", _adapter)
         if proxy:
             self.session.trust_env = False
             self.session.proxies = {"http": proxy, "https": proxy}

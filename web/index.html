@@ -326,10 +326,10 @@
       </div>
       <div class="row">
         <div><label title="ตำแหน่งปุ่มในตู้ (x1=1, x6=2 ฯลฯ)">index (ปุ่มในตู้)</label><input id="rr-index" type="number" value="1"></div>
-        <div><label>จำนวน guest สูงสุด</label><input id="rr-attempts" type="number" value="20" min="1" max="500"></div>
+        <div><label>จำนวน guest สูงสุด</label><input id="rr-attempts" type="number" value="20" min="1" max="100000"></div>
       </div>
       <div class="row">
-        <div><label>พร้อมกัน (workers)</label><input id="rr-workers" type="number" min="1" max="64" value="10"></div>
+        <div><label>พร้อมกัน (workers)</label><input id="rr-workers" type="number" min="1" max="256" value="10"></div>
         <div><label title="0 = all in (สุ่มจนทรัพย์หมด หรือ เจอเป้า) · >0 = สุ่มไม่เกินจำนวนรอบนี้">รอบ/ไอดี (0=all in)</label><input id="rr-per" type="number" min="0" max="500" value="0"></div>
       </div>
       <div class="row">
@@ -356,12 +356,21 @@
           </select>
         </div>
       </div>
-      <div style="margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2)">
-        <label class="sw" style="width:100%;justify-content:space-between">
-          <span>เก็บไอดีที่ไม่เจอด้วย (NORANDOM)</span>
-          <input type="checkbox" id="rr-keep-miss"><i></i>
-        </label>
-        <div class="muted" style="font-size:11px;margin-top:3px">ปิด = เก็บเฉพาะตัวที่เจอ (HIT) ลบไอดีไม่เจอทิ้ง · เปิด = เก็บทั้ง HIT และไม่เจอ</div>
+      <div style="margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);display:flex;flex-direction:column;gap:8px">
+        <div>
+          <label class="sw" style="width:100%;justify-content:space-between">
+            <span>เก็บไอดีที่ไม่เจอด้วย (NORANDOM)</span>
+            <input type="checkbox" id="rr-keep-miss"><i></i>
+          </label>
+          <div class="muted" style="font-size:11px;margin-top:2px">ปิด = เก็บเฉพาะตัวที่เจอ (HIT) ลบไอดีไม่เจอทิ้ง · เปิด = เก็บทั้ง HIT และไม่เจอ</div>
+        </div>
+        <div style="border-top:1px solid var(--line2);padding-top:8px">
+          <label class="sw" style="width:100%;justify-content:space-between">
+            <span>ใช้ Proxy Pool (<code>bin/proxy.txt</code>) — ยิงเร็วไม่รอ VPN</span>
+            <input type="checkbox" id="rr-proxy-pool"><i></i>
+          </label>
+          <div class="muted" style="font-size:11px;margin-top:2px">ใส่ proxy ใน bin/proxy.txt แล้วเปิดสวิตช์นี้ + ดัน workers 50–150+ เพื่อสลับ IP ทันทีไม่ต้องรอ 45 วิ</div>
+        </div>
       </div>
       <input type="hidden" id="rr-group"><input type="hidden" id="rr-gacha">
       <div class="row">
@@ -925,6 +934,7 @@ async function startReroll(){
     claim_first: document.getElementById('rr-claim').value === '1',
     keep_rolling: document.getElementById('rr-keep').value === '1',
     keep_miss: !!(document.getElementById('rr-keep-miss') && document.getElementById('rr-keep-miss').checked),
+    use_proxy_pool: !!(document.getElementById('rr-proxy-pool') && document.getElementById('rr-proxy-pool').checked),
   };
   // multi-banner chain: if >=1 pick in PICKED_LIST, send as banners[]
   if (PICKED_LIST && PICKED_LIST.length){
@@ -1121,7 +1131,7 @@ function syncHydrate(){
 // ---- form settings memory (all rr-* + chk-targets/chk-workers) ----
 const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
                  'rr-workers','rr-per','rr-claim','rr-keep','rr-prefix','rr-pay',
-                 'rr-keep-miss','rr-hit-only'];
+                 'rr-keep-miss','rr-hit-only','rr-proxy-pool'];
 const CHK_IDS = ['chk-targets','chk-workers'];
 function settingsSave(){
   try{

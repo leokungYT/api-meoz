@@ -2563,9 +2563,9 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         block = text[start:end]
         i_grind = block.index('runner.grind_to_level')
         i_st01 = block.index('stage_code="st01"')
-        i_7day = block.index('runner.sevendays(name, claim=True)')
-        i_first = block.index('runner.trigger_first_login(name, claim_box=False)')
-        i_gift = block.index('runner.claim_giftbox(name, box_type="all")')
+        i_7day = block.index('runner.sevendays(name, claim=True')
+        i_first = block.index('runner.trigger_first_login(name, claim_box=False')
+        i_gift = block.index('runner.claim_giftbox(name, box_type="gift"')
         self.assertLess(i_grind, i_st01)
         self.assertLess(i_st01, i_7day)
         self.assertLess(i_7day, i_first)
@@ -2574,7 +2574,7 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
     def test_auto_event_banners_spends_event_tickets_in_all_in_mode(self):
         src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
         start = src.index('def _auto_event_banners')
-        end = src.index('\n\n# ---------- workers', start)
+        end = src.index('\n\n_GACHA_OVERVIEW_LOCK', start)
         ns = {}
         exec(src[start:end], ns)
         fn = ns['_auto_event_banners']

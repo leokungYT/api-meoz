@@ -522,6 +522,24 @@ def _auto_event_banners(overview_rows, chain, bal_tk_map, pay_mode: str, targets
     return out
 
 
+_GACHA_OVERVIEW_LOCK = threading.Lock()
+_GACHA_OVERVIEW_CACHE = {"rows": None, "at": 0.0}
+
+
+def _get_gacha_overview_cached(name: str, proxy=None, force: bool = False, ttl: float = 300.0):
+    """Cache /gacha/info across reroll guests for ``ttl`` seconds (invalidated on 104404)."""
+    now = time.time()
+    if not force:
+        with _GACHA_OVERVIEW_LOCK:
+            if _GACHA_OVERVIEW_CACHE["rows"] is not None and (now - _GACHA_OVERVIEW_CACHE["at"]) < ttl:
+                return _GACHA_OVERVIEW_CACHE["rows"]
+    rows = runner.gacha_overview(name, proxy=proxy)
+    with _GACHA_OVERVIEW_LOCK:
+        _GACHA_OVERVIEW_CACHE["rows"] = rows
+        _GACHA_OVERVIEW_CACHE["at"] = time.time()
+    return rows
+
+
 # ---------- workers ----------
 def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
     def step(label, fn):
@@ -627,7 +645,8 @@ def _run_single_claim(jid, name, do_missions=True):
 def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       min_grade, max_attempts, prefix, use_ticket, workers,
                       pay_mode="all", claim_first=True, per_guest=1,
-                      keep_rolling=False, banners_list=None, keep_miss=False):
+                      keep_rolling=False, banners_list=None, keep_miss=False,
+                      use_proxy_pool=False):
     # banners_list: optional [{group, gacha, index, targets, pay}] chain.
     # When set, each guest cycles through the banners in order — hit on one
     # advances to the next on the SAME guest (ตู้หลัก→ตู้รอง).
@@ -635,6 +654,21 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
     if not _chain:
         _chain = [{"group": group, "gacha": gacha_id, "index": gacha_index,
                    "targets": targets, "pay": pay_mode}]
+    proxy_pool = []
+    if use_proxy_pool:
+        proxy_path = os.path.join(HERE, "bin", "proxy.txt")
+        proxy_pool = runner.load_proxy_pool(proxy_path)
+    proxy_cursor = [0]
+    proxy_lock = threading.Lock()
+
+    def _next_proxy():
+        if not proxy_pool:
+            return None
+        with proxy_lock:
+            p = proxy_pool[proxy_cursor[0] % len(proxy_pool)]
+            proxy_cursor[0] += 1
+            return p
+
     os.makedirs(HIT_DIR, exist_ok=True)
     if keep_miss:
         os.makedirs(NORAND_DIR, exist_ok=True)
@@ -738,7 +772,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
     per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"สูงสุด {int(per_guest)} รอบ/ไอดี"
     miss_desc = "เก็บ NORANDOM" if keep_miss else "ลบทิ้ง (เก็บเฉพาะ HIT)"
-    _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first} · ไม่เจอ={miss_desc}")
+    proxy_desc = f"proxy-pool({len(proxy_pool)})" if proxy_pool else ("proxy-pool(ว่าง→VPN)" if use_proxy_pool else "VPN/direct")
+    _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first} · ไม่เจอ={miss_desc} · net={proxy_desc}")
     _start_job_heartbeat(jid)
 
     def _bump_progress(hit=False, miss=False):
@@ -766,33 +801,46 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 counter["i"] += 1
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
+            g_proxy = [_next_proxy()]
+
+            def _retry_step(label, fn_with_proxy, max_tries=4):
+                """When proxy_pool is active, swap to the next proxy instantly on
+                429/403/network error instead of waiting 45s on ExpressVPN."""
+                if not proxy_pool:
+                    return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=max_tries)
+                for attempt in range(max_tries):
+                    last = attempt >= max_tries - 1
+                    try:
+                        return True, fn_with_proxy(g_proxy[0])
+                    except Exception as exc:
+                        if (_is_ipban(exc) or _is_transient(exc)) and not last:
+                            runner.drop_session(name)
+                            g_proxy[0] = _next_proxy()
+                            continue
+                        return False, exc
+                return False, None
+
             _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
             _job_step(jid, f"mint {i}/{max_attempts}")
-            # fast_fail_429 surfaces a 429 on the first signup attempt instead of
-            # burning four internal retries on the same banned IP. The outer
-            # _retry_on_ipban owns the rotate-and-retry cycle; stacking both
-            # multiplied the attempts and made the job look frozen.
-            ok, _ = _retry_on_ipban(jid, "mint",
-                lambda: runner.create_guest_account(name=name, auto_claim=False,
-                                                    fast_fail_429=True))
+            # verify=False skips the extra post-signup /stage/last round-trip;
+            # create_guest_account pre-warms _SESSIONS with the signup LoginResult.
+            ok, _ = _retry_step("mint",
+                lambda px: runner.create_guest_account(name=name, auto_claim=False,
+                                                       fast_fail_429=True, verify=False,
+                                                       proxy=px))
             if not ok:
                 _job_log(jid, f"  mint failed after retries")
+                runner.drop_session(name)
                 with cond: counter["done"] += 1
                 _bump_progress(miss=True)
                 continue
             _job_log(jid, "  mint ok")
 
-            # Tutorial confirms are ~65 independent GETs. Each guest gets a slice
-            # of the worker budget so the total in-flight request count stays
-            # close to `workers` and the API host does not start answering 429.
-            try:
-                _api = runner.open_session(store.load(name))
-                _api.parallel_hint = max(2, min(12, 96 // max(1, int(workers))))
-            except Exception:
-                pass
             _t_phase = time.time()
             _job_step(jid, "tutorial")
-            ok, _ = _retry_on_ipban(jid, "tutorial", lambda: runner.run_tutorial(name))
+            # fast=True runs only the required START stage win (~0.5s vs 45-74s).
+            ok, _ = _retry_step("tutorial",
+                lambda px: runner.run_tutorial(name, fast=True, proxy=px))
             _job_log(jid, (f"  tutorial ok ({time.time()-_t_phase:.1f}s)" if ok
                            else "  tutorial failed after retries"))
 
@@ -802,10 +850,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _t0 = time.time()
                 # Play st01 until level 3 (2 runs on a fresh guest) BEFORE claiming
                 # 7day/first-login/giftbox or pulling.
-                ok, g = _retry_on_ipban(jid, "grind→lv3",
-                    lambda: runner.grind_to_level(name, target_level=3,
-                                                  stage_code="st01",
-                                                  wait_sec=0, max_runs=20))
+                ok, g = _retry_step("grind→lv3",
+                    lambda px: runner.grind_to_level(name, target_level=3,
+                                                     stage_code="st01",
+                                                     wait_sec=0, max_runs=20,
+                                                     proxy=px))
                 if ok and isinstance(g, dict):
                     _job_log(jid, f"  grind st01 → lv={g.get('final_level')} · {g.get('runs')} รอบ"
                                   f" ({time.time()-_t0:.1f}s)")
@@ -816,33 +865,33 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _t0 = time.time()
 
                 # Strict sequential order on the single account session:
-                #   1. 7day (drops 7-day rewards into giftbox)
-                #   2. first-login + popups with claim_box=False (spawns popup/attendance gifts)
-                #   3. retry 7day once if step 1 had 0 claims (in case /home was needed)
-                #   4. giftbox all (claims every giftbox + friendship item into wallet)
+                #   1. 7day fast_day1 (1 POST using cached seq, drops into giftbox)
+                #   2. active ticket popups only (fast=True, claim_box=False)
+                #   3. retry full 7day once if step 1 got 0 claims
+                #   4. giftbox("gift") claim all items into wallet in 1 POST
                 _job_step(jid, "claim 7day")
-                ok_sd, _sev = _retry_on_ipban(jid, "sevendays",
-                    lambda: runner.sevendays(name, claim=True))
+                ok_sd, _sev = _retry_step("sevendays",
+                    lambda px: runner.sevendays(name, claim=True, fast_day1=True, proxy=px))
                 if not ok_sd:
                     _job_log(jid, f"  7day failed: {str(_sev)[:120]}")
 
                 _job_step(jid, "claim first-login/popup")
-                ok_fl, res_fl = _retry_on_ipban(jid, "first-login",
-                    lambda: runner.trigger_first_login(name, claim_box=False))
+                ok_fl, res_fl = _retry_step("first-login",
+                    lambda px: runner.trigger_first_login(name, claim_box=False, fast=True, proxy=px))
                 if not ok_fl:
                     _job_log(jid, f"  first-login failed: {str(res_fl)[:120]}")
 
                 if not (ok_sd and isinstance(_sev, dict) and _sev.get("claimed_ok")):
-                    ok_sd2, _sev2 = _retry_on_ipban(jid, "sevendays",
-                        lambda: runner.sevendays(name, claim=True))
+                    ok_sd2, _sev2 = _retry_step("sevendays",
+                        lambda px: runner.sevendays(name, claim=True, proxy=px))
                     if ok_sd2 and isinstance(_sev2, dict):
                         ok_sd, _sev = ok_sd2, _sev2
 
                 _job_step(jid, "claim giftbox")
-                ok_gb, res_gb = _retry_on_ipban(jid, "giftbox all",
-                    lambda: runner.claim_giftbox(name, box_type="all"))
+                ok_gb, res_gb = _retry_step("giftbox",
+                    lambda px: runner.claim_giftbox(name, box_type="gift", proxy=px))
                 if not ok_gb:
-                    _job_log(jid, f"  giftbox all failed: {str(res_gb)[:120]}")
+                    _job_log(jid, f"  giftbox failed: {str(res_gb)[:120]}")
                 _job_log(jid, f"  claim pass done ({time.time()-_t0:.1f}s)")
 
                 if ok_sd and isinstance(_sev, dict):
@@ -877,7 +926,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             stop_guest = False
             capped = False
             try:
-                st_pre = runner.status(name)
+                st_pre = runner.status(name, use_cached_login=True, proxy=g_proxy[0])
                 pre_ruby = st_pre.get("ruby")
                 _tk0 = st_pre.get("tickets") or {}
                 pre_tk = _tk0.get("total")
@@ -896,12 +945,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
             bal_tk = pre_tk if isinstance(pre_tk, int) else None
 
-            # Fetch banner price list sequentially AFTER status() so /gacha/info
-            # never races with status()'s /login LF_AC rotation (which caused 401).
+            # Use globally cached /gacha/info (5-min TTL, invalidated on 104404).
             prices = {}
             overview_rows = []
             try:
-                overview_rows = runner.gacha_overview(name)
+                overview_rows = _get_gacha_overview_cached(name, proxy=g_proxy[0])
                 prices = {
                     (row.get("group"), int(row.get("index") or 0)): {
                         "ruby": int(row.get("ruby") or 0),
@@ -1016,16 +1064,20 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 name, group_id=b_group, gacha_id=b_gacha,
                                 gacha_index=b_index, use_ticket=api_use_ticket,
                                 targets=b_tgts or None, presets=presets or None,
-                                min_grade=min_grade)
+                                min_grade=min_grade, proxy=g_proxy[0])
                             break
                         except Exception as exc:
                             msg = str(exc)
-                            if _is_403(exc):
+                            if _is_403(exc) or (proxy_pool and _is_transient(exc)):
                                 pull_403 += 1
                                 if pull_403 > 8:
                                     _job_log(jid, f"  [r{round_n}] 403 ติดกัน {pull_403-1} ครั้ง — ยอมแพ้รอบนี้")
                                     final_error = msg
                                     break
+                                if proxy_pool:
+                                    runner.drop_session(name)
+                                    g_proxy[0] = _next_proxy()
+                                    continue
                                 _job_log(jid, f"  [r{round_n}] pull 403 ({pull_403}/8) — rotate VPN")
                                 rotated = _rotate_ip("web_app:pull-403",
                                                      log=lambda m: _job_log(jid, f"     [vpn] {m}"))
@@ -1077,7 +1129,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                     _job_log(jid, f"  [r{round_n}] ตู้{role} ตอบ 104404"
                                                   f" — อ่าน gacha_info ใหม่แล้วลองอีกรอบ")
                                     try:
-                                        rows = runner.gacha_overview(name)
+                                        rows = _get_gacha_overview_cached(name, proxy=g_proxy[0], force=True)
                                         new_g = _resolve_gacha_id(rows, b_group, b_index)
                                         if not new_g:
                                             _job_log(jid, f"     ตู้{role} หายไปจาก gacha_info ปัจจุบัน — ข้ามเลย")
@@ -1153,14 +1205,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     if bal_rb is not None:
                         bal_rb = max(0, bal_rb - delta_rb)
 
-                    # When the catalogue publishes no price and the server reports
-                    # no spend, the running balance cannot move — it stayed at 11
-                    # while five tickets were actually gone, so every later round
-                    # believed a dead payment source was still affordable. Re-read
-                    # the wallet in that case and learn the real price from the drop.
-                    if ut == 0 and ur == 0 and (price_tk == 0 or price_rb == 0):
+                    # Only re-read the wallet if the active payment currency had
+                    # unknown price (0) and the server reported 0 spent. Checking
+                    # `price_rb == 0` on an EVENT_TICKET pull used to fire an extra
+                    # /login + /player/item on every single event pull!
+                    if ut == 0 and ur == 0 and ((want_ticket and price_tk == 0) or (not want_ticket and price_rb == 0)):
                         try:
-                            st_now = runner.status(name)
+                            st_now = runner.status(name, use_cached_login=True, proxy=g_proxy[0])
                             _r = st_now.get("ruby")
                             _tk_now = st_now.get("tickets") or {}
                             _t = _tk_now.get("total")
@@ -1211,19 +1262,24 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             if capped:
                 _job_log(jid, f"  ⚠ ไอดีนี้หยุดที่เพดาน 300 รอบ — ยังเหลือทรัพย์ "
                               f"ruby {bal_rb} · ตั๋ว {bal_tk}")
-            # snapshot remaining AFTER pulls
-            left_ruby = None; left_tk = None
-            try:
-                st = runner.status(name)
-                left_ruby = st.get("ruby")
-                left_tk = (st.get("tickets") or {}).get("total")
-                # tickets granted by the claim pass can land after the pre-snapshot,
-                # which used to print a negative "used" figure — clamp and say so
-                used_ruby = max(0, pre_ruby - left_ruby) if None not in (pre_ruby, left_ruby) else "?"
-                used_tk = max(0, pre_tk - left_tk) if None not in (pre_tk, left_tk) else "?"
+            # Use tracked post-pull balances when known to save an extra /login + /player/item RTT.
+            if bal_rb is not None and bal_tk is not None:
+                left_ruby, left_tk = bal_rb, bal_tk
+                used_ruby = max(0, pre_ruby - left_ruby) if pre_ruby is not None else spent_rb
+                used_tk = max(0, pre_tk - left_tk) if pre_tk is not None else spent_tk
                 _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk}"
                               f" · ใช้ไป ruby={used_ruby} ตั๋ว={used_tk}")
-            except Exception: pass
+            else:
+                left_ruby = None; left_tk = None
+                try:
+                    st = runner.status(name, use_cached_login=True, proxy=g_proxy[0])
+                    left_ruby = st.get("ruby")
+                    left_tk = (st.get("tickets") or {}).get("total")
+                    used_ruby = max(0, pre_ruby - left_ruby) if None not in (pre_ruby, left_ruby) else "?"
+                    used_tk = max(0, pre_tk - left_tk) if None not in (pre_tk, left_tk) else "?"
+                    _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk}"
+                                  f" · ใช้ไป ruby={used_ruby} ตั๋ว={used_tk}")
+                except Exception: pass
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
                                "pulled": all_picked,
@@ -2110,7 +2166,7 @@ class Handler(BaseHTTPRequestHandler):
             index = int(body.get("index") or 1)
             prefix = str(body.get("prefix") or "rr").strip() or "rr"
             attempts = int(body.get("attempts") or body.get("max") or 10)
-            workers = max(1, min(64, int(body.get("workers") or 1)))
+            workers = max(1, min(256, int(body.get("workers") or 1)))
             min_grade = int(body.get("min_grade") or 0)
             pay_mode = str(body.get("pay") or "all").lower()
             if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "all"
@@ -2154,11 +2210,12 @@ class Handler(BaseHTTPRequestHandler):
                     JOBS[jid]["payload"]["per_guest"] = per_guest
             keep_rolling = bool(body.get("keep_rolling", False))
             keep_miss = bool(body.get("keep_miss", False))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
                                    min_grade, attempts, prefix, use_ticket, workers,
                                    pay_mode, claim_first, per_guest, keep_rolling,
-                                   banners_list, keep_miss),
+                                   banners_list, keep_miss, use_proxy_pool),
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 
