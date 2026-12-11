@@ -637,27 +637,53 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         return re.sub(r"[^A-Za-z0-9ก-๙_\-]+", "", (s or "")).strip() or "_"
 
     def _file_the_account(name, keep, extra):
+        from lgrgs_api.client import catalog as _cat
         bucket = HIT_DIR if keep else NORAND_DIR
         tag = "HIT" if keep else "NORANDOM"
         jpath = os.path.join(ACCOUNTS_DIR, f"{name}.json")
-        # HIT file naming: <HeroName>+[uid8]+_LINE_COCOS_PREF_KEY.xml
+
+        # Grab in-game UID (rsn = USER_GAME_ID shown in game UI) for both HIT and miss rows.
+        game_uid = ""
+        game_mid = ""
+        try:
+            acc = store.load(name)
+            if acc is not None:
+                game_uid = (acc.rsn or "").strip() or (acc.mid or "").strip() or (acc.user_key or "")[-8:]
+                game_mid = (acc.mid or "").strip()
+        except Exception:
+            pass
+
+        hero_names = []
+        for m in (extra.get("matched") or []):
+            if isinstance(m, dict):
+                code = str(m.get("code") or "")
+                h = str(m.get("name") or "").strip()
+                if (not h or h == code) and code:
+                    try:
+                        rn = _cat.resolve_name(code) or {}
+                        h = str(rn.get("en") or rn.get("th") or code).strip()
+                    except Exception:
+                        h = code
+            else:
+                h = str(m).strip()
+            if h and h not in hero_names:
+                hero_names.append(h)
+
+        extra["account"] = name
+        extra["uid"] = game_uid
+        if game_mid:
+            extra["mid"] = game_mid
+        if keep:
+            hero_disp = " + ".join(hero_names) or "HIT"
+            extra["display_name"] = f"{hero_disp} [{game_uid}]" if game_uid else hero_disp
+        else:
+            extra["display_name"] = game_uid or name
+
+        # HIT file naming: <HeroName>+[gameUid]+_LINE_COCOS_PREF_KEY.xml
         xml_base = name  # default (NORANDOM keeps account name)
         if keep:
-            matched = extra.get("matched") or []
-            hero = ""
-            if matched:
-                m = matched[0]
-                if isinstance(m, dict):
-                    hero = m.get("name") or m.get("code") or ""
-                else:
-                    hero = str(m)
-            # grab uid from stored account (short last 8 of user_key)
-            uid = ""
-            try:
-                acc = store.load(name)
-                uid = (acc.user_key or "")[-8:] or (acc.mid or "")[-8:]
-            except Exception: pass
-            xml_base = f"{_safe(hero) or 'HIT'}+[{_safe(uid)}]+"
+            hero_slug = "+".join(_safe(h) for h in hero_names) or "HIT"
+            xml_base = f"{hero_slug}+[{_safe(game_uid)}]+" if game_uid else hero_slug
         try:
             xml = runner.export_xml(
                 name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))

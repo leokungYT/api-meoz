@@ -714,27 +714,37 @@ async function viewJob(jid){
   if (rows && rows.length){
     tbw.style.display = '';
     tbb.innerHTML = rows.map(r=>{
-      const nm = r.name||'-';
       const st = r.hit ? '<span class="pill g">★ HIT</span>'
                : r.error ? '<span class="pill r">error</span>'
                : '<span class="pill">miss</span>';
       const codeOf = x => (typeof x === 'object' && x) ? (x.code||x.id||x.name||'') : String(x);
+      const uidTxt = r.uid || r.rsn || '';
+      const hitNames = (r.matched||[]).map(m=>{
+        const c = codeOf(m);
+        return (typeof m === 'object' && m.name && m.name !== c) ? m.name : nameFor(c);
+      }).filter((v, i, a) => v && a.indexOf(v) === i);
+      const nm = r.display_name
+        || ((r.hit && hitNames.length) ? `${hitNames.join(' + ')}${uidTxt ? ` [${uidTxt}]` : ''}` : '')
+        || uidTxt
+        || r.name
+        || '-';
+      const rawTip = (r.account || r.name || '').replace(/"/g, '&quot;');
       const mt = (r.matched||[]).map(m=>{
         const c = codeOf(m);
         const im = imgFor(c);
-        const nm = (typeof m === 'object' && m.name) ? m.name : nameFor(c);
+        const mnm = (typeof m === 'object' && m.name) ? m.name : nameFor(c);
         return im
-          ? `<span class="pill g" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:20px;height:20px;border-radius:50%;vertical-align:middle;margin-right:3px">${nm}</span>`
-          : `<span class="pill g">${nm}</span>`;
+          ? `<span class="pill g" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:20px;height:20px;border-radius:50%;vertical-align:middle;margin-right:3px">${mnm}</span>`
+          : `<span class="pill g">${mnm}</span>`;
       }).join(' ') || '<span class="muted">-</span>';
       const pl = (r.pulled||[]).map(p=>{
         const c = typeof p === 'object' ? (p.code||p.id||p.name||'') : p;
-        const nm = typeof p === 'object' ? (p.name||c) : nameFor(p);
+        const pnm = typeof p === 'object' ? (p.name||c) : nameFor(p);
         const gr = (typeof p === 'object' && p.grade) ? ` <span class="muted">★${p.grade}</span>` : '';
         const im = imgFor(c);
         return im
-          ? `<span class="pill" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:18px;height:18px;border-radius:50%;vertical-align:middle;margin-right:3px">${nm}${gr}</span>`
-          : `${nm}${gr}`;
+          ? `<span class="pill" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:18px;height:18px;border-radius:50%;vertical-align:middle;margin-right:3px">${pnm}${gr}</span>`
+          : `${pnm}${gr}`;
       }).join(' ') || (r.error ? `<span class="muted">${(r.error||'').slice(0,40)}</span>` : '-');
       const dl = (r.xml)
         ? `<a class="pill g" href="/api/xml?path=${encodeURIComponent(r.xml)}">⬇</a>`
@@ -751,7 +761,7 @@ async function viewJob(jid){
       };
       const rb = fmt(r.pre_ruby, r.ruby);
       const tk = fmt(r.pre_tickets, r.tickets);
-      return `<tr><td><b>${nm}</b></td><td>${st}</td><td>${rnd}</td><td>${rb}</td><td>${tk}</td><td>${mt}</td><td>${pl}</td><td>${dl}</td></tr>`;
+      return `<tr><td title="${rawTip}"><b>${nm}</b></td><td>${st}</td><td>${rnd}</td><td>${rb}</td><td>${tk}</td><td>${mt}</td><td>${pl}</td><td>${dl}</td></tr>`;
     }).join('');
   } else {
     tbw.style.display = 'none';
