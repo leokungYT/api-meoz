@@ -506,31 +506,33 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
                 continue
             step("tutorial", lambda: runner.run_tutorial(name))
             if target_level > 1:
-                g = step(f"grind→lv{target_level}",
+                g = step(f"grind st01→lv{target_level}",
                          lambda: runner.grind_to_level(name, target_level=target_level,
+                                                       stage_code="st01",
                                                        wait_sec=0, max_runs=20))
                 if isinstance(g, dict):
                     rec["level"] = g.get("final_level")
             if do_claim:
-                # The four claims touch different endpoints and do not depend on
-                # each other; run them together instead of paying four in a row.
-                _claim_steps = [
-                    ("first-login", lambda: runner.trigger_first_login(name)),
-                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
-                    ("sevendays", lambda: runner.sevendays(name, claim=True)),
-                    ("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift")),
-                ]
-                def _claim(label, fn):
-                    def _go():
-                        try:
-                            fn()
-                        except Exception as exc:
-                            _job_log(jid, f"  {label}: {str(exc)[:70]}")
-                    return _go
-                _cts = [threading.Thread(target=_claim(l, f), daemon=True)
-                        for l, f in _claim_steps]
-                for _t in _cts: _t.start()
-                for _t in _cts: _t.join()
+                # Strict order on one session: 7day first -> first-login/popups
+                # (spawn into giftbox without claiming early) -> giftbox all.
+                sev_res = None
+                try:
+                    sev_res = runner.sevendays(name, claim=True)
+                except Exception as exc:
+                    _job_log(jid, f"  sevendays: {str(exc)[:100]}")
+                try:
+                    runner.trigger_first_login(name, claim_box=False)
+                except Exception as exc:
+                    _job_log(jid, f"  first-login: {str(exc)[:100]}")
+                if not (isinstance(sev_res, dict) and sev_res.get("claimed_ok")):
+                    try:
+                        runner.sevendays(name, claim=True)
+                    except Exception as exc:
+                        _job_log(jid, f"  sevendays(2): {str(exc)[:100]}")
+                try:
+                    runner.claim_giftbox(name, box_type="all")
+                except Exception as exc:
+                    _job_log(jid, f"  giftbox all: {str(exc)[:100]}")
             xp = _xml_path(name)
             step("export xml",
                  lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
@@ -560,16 +562,16 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
 
 def _run_single_claim(jid, name, do_missions=True):
     try:
+        sev = None
         if do_missions:
             _job_log(jid, "sevendays claim...")
-            runner.sevendays(name, claim=True)
+            sev = runner.sevendays(name, claim=True)
         _job_log(jid, "first-login trigger...")
-        runner.trigger_first_login(name)
+        runner.trigger_first_login(name, claim_box=False)
+        if do_missions and not (isinstance(sev, dict) and sev.get("claimed_ok")):
+            runner.sevendays(name, claim=True)
         _job_log(jid, "giftbox claim all...")
         runner.claim_giftbox(name, box_type="all")
-        if do_missions:
-            runner.sevendays(name, claim=True)
-        runner.claim_giftbox(name, box_type="gift")
         _job_done(jid, result={"account": name, "ok": True})
     except Exception as exc:
         _job_done(jid, error=str(exc))
@@ -695,62 +697,54 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
             if claim_first:
-                _job_step(jid, "grind → lv3")
+                _job_step(jid, "grind st01 → lv3")
                 _t0 = time.time()
-                # wait_sec is dead time on top of a ~3s save round-trip. Measured
-                # at 2s/run it added 12s across six runs for no gain in level.
+                # Play st01 until level 3 (2 runs on a fresh guest) BEFORE claiming
+                # 7day/first-login/giftbox or pulling.
                 ok, g = _retry_on_ipban(jid, "grind→lv3",
                     lambda: runner.grind_to_level(name, target_level=3,
+                                                  stage_code="st01",
                                                   wait_sec=0, max_runs=20))
-                if ok:
-                    _job_log(jid, f"  grind lv={g.get('final_level')} · {g.get('runs')} รอบ"
+                if ok and isinstance(g, dict):
+                    _job_log(jid, f"  grind st01 → lv={g.get('final_level')} · {g.get('runs')} รอบ"
                                   f" ({time.time()-_t0:.1f}s)")
+                    if int(g.get("final_level") or 0) < 3:
+                        _job_log(jid, f"  ⚠ เลเวลยังไม่ถึง 3 (lv={g.get('final_level')})")
+                else:
+                    _job_log(jid, f"  grind→lv3 failed ({time.time()-_t0:.1f}s): {str(g)[:120]}")
                 _t0 = time.time()
 
-                _job_step(jid, "claim giftbox/first-login/7day")
-                # Phase 1: spawn rewards.  first-login popups and the 7-day quest
-                # both drop their items into the giftbox; if we claim the box
-                # before they finish, the ticket reward never reaches the wallet
-                # and the next status() reports 0 tickets even though the quest
-                # just "paid" something.
-                _sev_box = {}
-                def _spawner_job(fn, label):
-                    def _go():
-                        ok, res = _retry_on_ipban(jid, label, fn)
-                        if label == "sevendays" and ok and isinstance(res, dict):
-                            _sev_box["v"] = res
-                        return ok
-                    return _go
-                spawn = [
-                    ("first-login", lambda: runner.trigger_first_login(name)),
-                    ("sevendays", lambda: runner.sevendays(name, claim=True)),
-                ]
-                cts = [threading.Thread(target=_spawner_job(fn, lbl), daemon=True)
-                       for lbl, fn in spawn]
-                for t in cts: t.start()
-                for t in cts: t.join()
+                # Strict sequential order on the single account session:
+                #   1. 7day (drops 7-day rewards into giftbox)
+                #   2. first-login + popups with claim_box=False (spawns popup/attendance gifts)
+                #   3. retry 7day once if step 1 had 0 claims (in case /home was needed)
+                #   4. giftbox all (claims every giftbox + friendship item into wallet)
+                _job_step(jid, "claim 7day")
+                ok_sd, _sev = _retry_on_ipban(jid, "sevendays",
+                    lambda: runner.sevendays(name, claim=True))
+                if not ok_sd:
+                    _job_log(jid, f"  7day failed: {str(_sev)[:120]}")
 
-                # Phase 2: claim whatever the spawners dropped into the giftbox.
-                _gift_box = {}
-                def _claim_job(fn, label):
-                    def _go():
-                        ok, res = _retry_on_ipban(jid, label, fn)
-                        if ok and isinstance(res, dict):
-                            _gift_box[label] = res
-                        return ok
-                    return _go
-                claims = [
-                    ("giftbox all", lambda: runner.claim_giftbox(name, box_type="all")),
-                    ("giftbox gift", lambda: runner.claim_giftbox(name, box_type="gift")),
-                ]
-                cts = [threading.Thread(target=_claim_job(fn, lbl), daemon=True)
-                       for lbl, fn in claims]
-                for t in cts: t.start()
-                for t in cts: t.join()
+                _job_step(jid, "claim first-login/popup")
+                ok_fl, res_fl = _retry_on_ipban(jid, "first-login",
+                    lambda: runner.trigger_first_login(name, claim_box=False))
+                if not ok_fl:
+                    _job_log(jid, f"  first-login failed: {str(res_fl)[:120]}")
+
+                if not (ok_sd and isinstance(_sev, dict) and _sev.get("claimed_ok")):
+                    ok_sd2, _sev2 = _retry_on_ipban(jid, "sevendays",
+                        lambda: runner.sevendays(name, claim=True))
+                    if ok_sd2 and isinstance(_sev2, dict):
+                        ok_sd, _sev = ok_sd2, _sev2
+
+                _job_step(jid, "claim giftbox")
+                ok_gb, res_gb = _retry_on_ipban(jid, "giftbox all",
+                    lambda: runner.claim_giftbox(name, box_type="all"))
+                if not ok_gb:
+                    _job_log(jid, f"  giftbox all failed: {str(res_gb)[:120]}")
                 _job_log(jid, f"  claim pass done ({time.time()-_t0:.1f}s)")
 
-                _sev = _sev_box.get("v")
-                if isinstance(_sev, dict):
+                if ok_sd and isinstance(_sev, dict):
                     _ev = (_sev.get("events") or [{}])[0]
                     _rw = _sev.get("rewards") or []
                     _sum = ", ".join(f"{r.get('type')}:{r.get('code')}x{r.get('amount')}"
@@ -758,13 +752,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     _job_log(jid, f"  7day: day {_ev.get('current_day', '?')}/7"
                                   f" · รับได้ {len(_rw)} อย่าง — {_sum}")
 
-                for _glabel, _gres in _gift_box.items():
-                    _claimed = _gres.get("claimed") or {}
+                if ok_gb and isinstance(res_gb, dict):
+                    _claimed = res_gb.get("claimed") or {}
                     for _box, _detail in _claimed.items():
                         if isinstance(_detail, dict):
                             _rec = _detail.get("received") or {}
                             _job_log(jid,
-                                f"  {_glabel}/{_box}: รับ {len(_rec)} ชิ้น"
+                                f"  giftbox/{_box}: รับ {len(_rec)} ชิ้น"
                                 f" · เหลือ {_detail.get('remaining', '?')}")
             # pull loop per guest — chain through each banner in _chain.
             # advance to next banner on HIT (ตู้หลัก→ตู้รอง), same guest.
@@ -777,51 +771,44 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             ticket_exhausted = False
             spent_tk = 0; spent_rb = 0
             pre_ruby = None; pre_tk = None
+            bal_tk_map = {}
             banner_hits = 0
             stop_guest = False
             capped = False
-            # The price table is per-account data but identical across accounts;
-            # one call per guest was pure latency. It is also optional — a pull
-            # still works without it, so it is fetched in a background thread
-            # while the pre-snapshot runs and waited on only when needed.
-            prices = {}
-            prices_box = {}
-            def _load_prices():
-                try:
-                    prices_box["v"] = {
-                        (row.get("group"), int(row.get("index") or 0)): {
-                            "ruby": int(row.get("ruby") or 0),
-                            "ticket": int(row.get("ticket") or 0),
-                        } for row in runner.gacha_overview(name)
-                    }
-                except Exception as exc:
-                    prices_box["err"] = str(exc)[:70]
-            t_prices = threading.Thread(target=_load_prices, daemon=True)
-            t_prices.start()
             try:
                 st_pre = runner.status(name)
                 pre_ruby = st_pre.get("ruby")
                 _tk0 = st_pre.get("tickets") or {}
                 pre_tk = _tk0.get("total")
+                for _k in ("premium", "classic", "event"):
+                    if isinstance(_tk0.get(_k), int):
+                        bal_tk_map[_k] = _tk0[_k]
                 # Per-type breakdown: "11 tickets" that the banner keeps refusing
                 # is almost always a type split, and the total hides it.
                 _job_log(jid, f"  ก่อนสุ่ม: ruby={pre_ruby} · ตั๋ว={pre_tk}"
                               f" (premium {_tk0.get('premium', '?')} · classic {_tk0.get('classic', '?')}"
                               f" · event {_tk0.get('event', '?')})")
-            except Exception: pass
+            except Exception as exc:
+                _job_log(jid, f"  (อ่านยอดก่อนสุ่มไม่ได้: {str(exc)[:80]})")
 
             # Running balances, decremented by the banner price after each pull.
             bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
             bal_tk = pre_tk if isinstance(pre_tk, int) else None
 
-            # Banner price list. Without this the loop could only learn the cost
-            # from a rejection, which is why 11 tickets at 5 each stopped after
-            # one pull instead of two.
-            t_prices.join(timeout=20)
-            if prices_box.get("v"):
-                prices = prices_box["v"]
-            elif prices_box.get("err"):
-                _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {prices_box['err']} — จะเดาจาก error แทน)")
+            # Fetch banner price list sequentially AFTER status() so /gacha/info
+            # never races with status()'s /login LF_AC rotation (which caused 401).
+            prices = {}
+            try:
+                prices = {
+                    (row.get("group"), int(row.get("index") or 0)): {
+                        "ruby": int(row.get("ruby") or 0),
+                        "ticket": int(row.get("ticket") or 0),
+                        "ticket_kind": str(row.get("ticket_kind") or ""),
+                        "gacha_type": str(row.get("gacha_type") or row.get("type") or "").upper(),
+                    } for row in runner.gacha_overview(name)
+                }
+            except Exception as exc:
+                _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {str(exc)[:80]} — จะเดาจาก error แทน)")
             for b_idx, banner in enumerate(_chain):
                 if stop_guest: break
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
@@ -835,12 +822,17 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 price = prices.get((b_group, b_index)) or {}
                 price_rb = int(price.get("ruby") or 0)
                 price_tk = int(price.get("ticket") or 0)
+                tk_kind = str(price.get("ticket_kind") or "")
+                gacha_type = str(price.get("gacha_type") or "").upper()
+                is_event_ticket = (gacha_type == "EVENT_TICKET")
                 if price_rb or price_tk:
-                    _job_log(jid, f"     ราคาต่อครั้ง: ตั๋ว {price_tk or '-'} · ruby {price_rb or '-'}")
+                    tk_tag = f"{price_tk} ({tk_kind})" if (price_tk and tk_kind) else (str(price_tk) if price_tk else "-")
+                    _job_log(jid, f"     ราคาต่อครั้ง: ตั๋ว {tk_tag} · ruby {price_rb or '-'}")
                 banner_hit_here = False
                 ticket_exhausted = False  # reset per banner (different ticket types)
                 ticket_strikes = [0]      # 104107 seen while paying by ticket
                 banner_dead = [0]         # 104404 consecutive — banner unusable for this account
+                force_no_ticket_flag = is_event_ticket  # EVENT_TICKET requires useTicket=False
                 # "All in" means spend everything; a round cap contradicts it. The
                 # cap is skipped in that mode and said out loud, so a guest is
                 # never cut off with currency still on the table.
@@ -849,6 +841,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     _job_log(jid, f"     pay=all → ไม่จำกัดรอบ/ไอดี (ข้าม per_guest={per})")
                     banner_per = 0
                 while True:
+                    avail_tk = bal_tk_map.get(tk_kind) if (tk_kind and tk_kind in bal_tk_map) else bal_tk
                     # Balance beats the stale flag: if the wallet still covers the
                     # ticket price, try the ticket again. 104203 was retiring
                     # tickets for the whole banner even when the count said the
@@ -857,8 +850,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     if ticket_exhausted or bal_tk is None or bal_tk <= 0:
                         # No tickets on hand, or this banner already refused them.
                         can_ticket = False
+                    elif avail_tk is not None and avail_tk <= 0:
+                        # No tickets of the specific type this banner accepts.
+                        can_ticket = False
                     elif price_tk:
-                        can_ticket = bal_tk >= price_tk
+                        can_ticket = (avail_tk if avail_tk is not None else bal_tk) >= price_tk
                     else:
                         # The catalogue says nothing about tickets for this banner,
                         # but the account has some.  Probe once: a 104404 answer is
@@ -867,6 +863,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         # guest with an error row.
                         can_ticket = True
                     can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
+                    if is_event_ticket:
+                        can_ruby = False
                     if b_pay == "ruby":
                         want_ticket, affordable = False, can_ruby
                     elif b_pay == "ticket":
@@ -875,9 +873,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         want_ticket = can_ticket
                         affordable = can_ticket or can_ruby
                     if not affordable:
-                        _job_log(jid, f"  ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
-                                      f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'})")
-                        stop_guest = True
+                        tk_disp = f"{avail_tk} ({tk_kind})" if (tk_kind and avail_tk is not None) else f"{bal_tk}"
+                        _job_log(jid, f"  ทรัพย์ไม่พอตู้{role} — ruby {bal_rb} (ต้อง {price_rb or '?'})"
+                                      f" · ตั๋ว {tk_disp} (ต้อง {price_tk or '?'})")
+                        # Keep going to the next banner in the chain if this guest
+                        # still has other ticket types or rubies left.
+                        if b_idx + 1 >= len(_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                            stop_guest = True
                         break
 
                     round_n += 1
@@ -888,8 +890,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         break
                     # Say the decision out loud; guessing from the result is how
                     # the previous round went undiagnosed.
+                    tk_disp = f"{avail_tk}" if avail_tk is not None else f"{bal_tk}"
                     _job_log(jid, f"  [r{round_n}] จ่ายด้วย{'ตั๋ว' if want_ticket else 'ruby'}"
-                                  f" (ตั๋ว {bal_tk}/{price_tk or '?'} · ruby {bal_rb}/{price_rb or '?'})")
+                                  f" (ตั๋ว {tk_disp}/{price_tk or '?'} · ruby {bal_rb}/{price_rb or '?'})")
                     prev_tk = bal_tk
                     prev_rb = bal_rb
                     out = None
@@ -898,10 +901,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     pull_403 = 0
 
                     while True:
+                        api_use_ticket = False if force_no_ticket_flag else want_ticket
                         try:
                             out = runner.gacha_pull_and_check(
                                 name, group_id=b_group, gacha_id=b_gacha,
-                                gacha_index=b_index, use_ticket=want_ticket,
+                                gacha_index=b_index, use_ticket=api_use_ticket,
                                 targets=b_tgts or None, presets=presets or None,
                                 min_grade=min_grade)
                             break
@@ -919,6 +923,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 if not rotated:
                                     time.sleep(15)   # no swap happened; back off instead of spinning
                                 continue
+                            # 104207 = native-ticket banner (e.g. EVENT_TICKET) rejects
+                            # useTicket=true because the ticket is already its default currency.
+                            if api_use_ticket and "104207" in msg:
+                                force_no_ticket_flag = True
+                                _job_log(jid, f"  [r{round_n}] ตู้{role} ตอบ 104207 — ส่ง useTicket=false ลองใหม่")
+                                continue
                             # 104203 = no ticket of this type left.
                             # 104107 = currency short; server sends playErrorPrice/gachaPrice.
                             # Neither is fatal — they only mean "switch source" or "done".
@@ -931,6 +941,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 ticket_strikes[0] += 1
                                 if ticket_strikes[0] >= 2:
                                     ticket_exhausted = True
+                                if is_event_ticket or b_pay == "ticket":
+                                    funds_out = True
+                                    final_error = msg
+                                    break
                                 want_ticket = False
                                 _job_log(jid, f"  [r{round_n}] ตั๋วใช้ไม่ได้ ({msg.strip()[:100]})"
                                               f" — เหลือตั๋ว {bal_tk} · ต่อด้วย ruby"
@@ -969,7 +983,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                         # 104404 most likely means "this banner doesn't take
                                         # tickets" rather than "banner closed" — switch to
                                         # rubies once before deciding the banner is dead.
-                                        if want_ticket and b_pay != "ticket":
+                                        if want_ticket and b_pay != "ticket" and not is_event_ticket:
                                             _job_log(jid, f"     ตู้{role} ไม่รับตั๋ว ลอง ruby แทน")
                                             want_ticket = False
                                             ticket_exhausted = True
@@ -979,6 +993,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                         _job_log(jid, f"     อ่าน gacha_info ไม่ได้: {str(exc)[:70]}")
                                     # Not a ticket attempt, or we couldn't refresh the
                                     # catalogue: the banner genuinely refuses this account.
+                                    banner_dead[0] = 2
                                     _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
                                               f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
                                     final_error = (f"104404: banner {b_group}/{b_index} "
@@ -995,9 +1010,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     if out is None:
                         if funds_out:
                             _job_log(jid, f"  [r{round_n}] ทรัพย์หมด — ruby {bal_rb} (ต้อง {price_rb or '?'})"
-                                          f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'}) จบไอดีนี้")
+                                          f" · ตั๋ว {bal_tk} (ต้อง {price_tk or '?'}) จบตู้{role}")
                             final_error = None
-                            stop_guest = True
+                            if b_idx + 1 >= len(_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                                stop_guest = True
                         elif banner_dead[0] >= 2:
                             # Banner refused this account twice — that says nothing
                             # about the wallet, so keep the guest and let the for-loop
@@ -1017,12 +1033,16 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     # to the banner price so the balance keeps tracking.
                     ut = int(out.get("used_tickets") or 0)
                     ur = int(out.get("used_rubies") or 0)
-                    spent_tk += ut if ut else (price_tk if want_ticket else 0)
-                    spent_rb += ur if ur else (0 if want_ticket else price_rb)
+                    delta_tk = ut if ut else (price_tk if want_ticket else 0)
+                    delta_rb = ur if ur else (0 if want_ticket else price_rb)
+                    spent_tk += delta_tk
+                    spent_rb += delta_rb
                     if bal_tk is not None:
-                        bal_tk -= ut if ut else (price_tk if want_ticket else 0)
+                        bal_tk = max(0, bal_tk - delta_tk)
+                    if tk_kind and tk_kind in bal_tk_map and delta_tk:
+                        bal_tk_map[tk_kind] = max(0, bal_tk_map[tk_kind] - delta_tk)
                     if bal_rb is not None:
-                        bal_rb -= ur if ur else (0 if want_ticket else price_rb)
+                        bal_rb = max(0, bal_rb - delta_rb)
 
                     # When the catalogue publishes no price and the server reports
                     # no spend, the running balance cannot move — it stayed at 11
@@ -1033,15 +1053,19 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         try:
                             st_now = runner.status(name)
                             _r = st_now.get("ruby")
-                            _t = (st_now.get("tickets") or {}).get("total")
+                            _tk_now = st_now.get("tickets") or {}
+                            _t = _tk_now.get("total")
                             if isinstance(_r, int):
                                 bal_rb = _r
+                            for _k in ("premium", "classic", "event"):
+                                if isinstance(_tk_now.get(_k), int):
+                                    bal_tk_map[_k] = _tk_now[_k]
                             if isinstance(_t, int):
                                 bal_tk = _t
                                 if price_tk == 0 and want_ticket and prev_tk is not None and _t < prev_tk:
                                     price_tk = prev_tk - _t
                                     _job_log(jid, f"     (อนุมานราคาตั๋ว = {price_tk} จากยอดที่ลดลง)")
-                                elif price_tk == 0 and not want_ticket and prev_rb is not None and _r is not None and _r < prev_rb:
+                                elif price_rb == 0 and not want_ticket and prev_rb is not None and _r is not None and _r < prev_rb:
                                     price_rb = prev_rb - _r
                         except Exception:
                             pass
@@ -1582,10 +1606,12 @@ class Handler(BaseHTTPRequestHandler):
                             "index": gi.get("gachaIndex", 1),
                             "count": gi.get("gachaCount", 1),
                             "payType": gi.get("gachaPlayType") or gi.get("gachaType"),
-                            "needRuby": gi.get("needRuby", 0),
-                            "needTicket": gi.get("needTicket", 0),
-                            "needFriendship": gi.get("needFriendship", 0),
-                            "needEventTicket": gi.get("needEventTicket", 0),
+                            "needRuby": gi.get("displayRubyPrice") or gi.get("needRuby", 0),
+                            "needTicket": gi.get("displayTicketPrice") or gi.get("needTicket") or (gi.get("ticketPayableCost") if gi.get("ticketPayableType") == "TICKET" else 0) or 0,
+                            "needClassicTicket": gi.get("displayClassicTicketPrice") or gi.get("needClassicTicket") or (gi.get("ticketPayableCost") if gi.get("ticketPayableType") == "CLASSIC_TICKET" else 0) or 0,
+                            "needFriendship": gi.get("displayFriendshipPrice") or gi.get("needFriendship", 0),
+                            "needEventTicket": gi.get("displayEventTicketPrice") or gi.get("needEventTicket", 0),
+                            "ticketPayableType": gi.get("ticketPayableType") or "",
                         })
                 self._send(200, _json({"ok": True, "key": q("id"),
                                        "groups": groups}))

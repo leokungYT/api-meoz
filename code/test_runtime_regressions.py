@@ -2460,20 +2460,116 @@ class StatusTicketTests(unittest.TestCase):
                       'pGacha=false hides premiumGachaTicketItems from status()')
 
     def test_status_sums_tickets_by_item_type(self):
-        """The ticket total must survive weird key names from the server."""
+        """The ticket total must survive weird key names without double-counting amount + freeAmount."""
         from lgrgs_api.flows import runner
         item = {
             "premiumGachaTicketItems": [
-                {"itemType": "P_GACHA", "amount": 3, "freeAmount": 2},
+                {"itemType": "P_GACHA", "amount": 5, "freeAmount": 5, "paidAmount": 0},
             ],
             "someOtherBucket": [
-                {"itemType": "CLS_GACHA", "amount": 10},
-                {"itemType": "ET_GACHA", "amount": 7},
+                {"itemType": "CLS_GACHA", "freeAmount": 6, "paidAmount": 4},
+                {"itemType": "ET_GACHA", "amount": 7, "freeAmount": 7},
             ],
             "notAList": "ignore",
         }
         totals = runner._ticket_totals(item)
         self.assertEqual(totals, {"premium": 5, "classic": 10, "event": 7})
+
+    def test_gacha_info_prices_reads_display_and_payable_fields(self):
+        """Live /gacha/info puts ticket prices in display*/ticketPayableCost, not needTicket."""
+        from lgrgs_api.flows import runner
+        ultra = runner._gacha_info_prices({
+            "gachaType": "RUBY", "needRuby": 50, "displayRubyPrice": 50,
+            "needTicket": 0, "ticketPayableType": "TICKET", "ticketPayableCost": 5,
+            "displayTicketPrice": 5,
+        })
+        self.assertEqual(ultra, {"gacha_type": "RUBY", "ruby": 50, "ticket": 5, "ticket_kind": "premium"})
+
+        multi = runner._gacha_info_prices({
+            "gachaType": "RUBY", "needRuby": 50, "displayRubyPrice": 300,
+            "needTicket": 0, "ticketPayableType": "NONE", "displayTicketPrice": 0,
+        })
+        self.assertEqual(multi, {"gacha_type": "RUBY", "ruby": 300, "ticket": 0, "ticket_kind": ""})
+
+        event = runner._gacha_info_prices({
+            "gachaType": "EVENT_TICKET", "needRuby": 0, "displayRubyPrice": 0,
+            "needEventTicket": 1, "displayEventTicketPrice": 1,
+        })
+        self.assertEqual(event, {"gacha_type": "EVENT_TICKET", "ruby": 0, "ticket": 1, "ticket_kind": "event"})
+
+
+class ResourceTimestampRecoveryTests(unittest.TestCase):
+    """HTTP 513 (stale resource-timestamp) must auto-advance and retry immediately."""
+
+    def test_default_resource_timestamp_is_fresh_and_513_retries_with_server_ts(self):
+        from lgrgs_api.client.api import LgrgsApi, DEFAULT_RESOURCE_TIMESTAMP
+        api = LgrgsApi(resource_timestamp=DEFAULT_RESOURCE_TIMESTAMP, min_interval=0)
+        seen_headers = []
+
+        class FakeResp:
+            def __init__(self, status_code, body, headers=None):
+                self.status_code = status_code
+                self._body = body
+                self.headers = headers or {}
+                self.text = str(body)
+
+            def json(self):
+                return self._body
+
+        future_ts = max(DEFAULT_RESOURCE_TIMESTAMP, int(time.time() * 1000)) + 50000
+        responses = [
+            FakeResp(513, {"errorCode": 513, "timestamp": future_ts}, {"timestamp": str(future_ts)}),
+            FakeResp(200, {"result": {"ok": True}}, {"timestamp": str(future_ts)}),
+        ]
+
+        def fake_request(method, url, **kwargs):
+            seen_headers.append(dict(kwargs.get("headers") or {}))
+            return responses.pop(0)
+
+        api.session.request = fake_request
+        res = api.call("POST", "/giftbox/gift/receive/all", json_body={})
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(len(seen_headers), 2)
+        self.assertEqual(int(seen_headers[0]["resource-timestamp"]), DEFAULT_RESOURCE_TIMESTAMP)
+        self.assertGreaterEqual(int(seen_headers[1]["resource-timestamp"]), future_ts)
+
+    def test_persist_preserves_refresh_token_and_device_id(self):
+        from lgrgs_api.flows import runner, session as store
+        from lgrgs_api.client.api import LgrgsApi, LoginResult
+        with tempfile.TemporaryDirectory() as tmp:
+            acc = store.Account(
+                name="tok_keep",
+                cookies={"LF_AC": "old", "cc": "cc1"},
+                refresh_user_token="ref-secret-123",
+                device_id="dev-abc-456",
+            )
+            api = LgrgsApi()
+            api.load_cookies({"LF_AC": "rotated", "cc": "cc1"})
+            api.login_result = LoginResult(
+                user_key="u1", mid="m1", rsn="r1", user_type="GUEST",
+                level=3, ruby=26, coin=500, token="t1",
+            )
+            runner._PERSISTED.pop("tok_keep", None)
+            runner._persist("tok_keep", api, acc, tmp)
+            loaded = store.load("tok_keep", tmp)
+            self.assertEqual(loaded.refresh_user_token, "ref-secret-123")
+            self.assertEqual(loaded.device_id, "dev-abc-456")
+            self.assertEqual(loaded.cookies.get("LF_AC"), "rotated")
+
+    def test_reroll_order_lv3_then_7day_then_giftbox(self):
+        text = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = text.index('if claim_first:')
+        end = text.index('# pull loop per guest', start)
+        block = text[start:end]
+        i_grind = block.index('runner.grind_to_level')
+        i_st01 = block.index('stage_code="st01"')
+        i_7day = block.index('runner.sevendays(name, claim=True)')
+        i_first = block.index('runner.trigger_first_login(name, claim_box=False)')
+        i_gift = block.index('runner.claim_giftbox(name, box_type="all")')
+        self.assertLess(i_grind, i_st01)
+        self.assertLess(i_st01, i_7day)
+        self.assertLess(i_7day, i_first)
+        self.assertLess(i_first, i_gift)
 
 
 if __name__ == '__main__':

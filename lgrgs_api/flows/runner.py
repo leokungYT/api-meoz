@@ -23,31 +23,37 @@ _SESSIONS: Dict[Any, LgrgsApi] = {}
 _SESSIONS_LOCK = threading.Lock()
 
 
-def open_session(account: store.Account, proxy: Optional[str] = None) -> LgrgsApi:
+def open_session(account: store.Account, proxy: Optional[str] = None,
+                 fresh: bool = False) -> LgrgsApi:
     """Build a client from a stored account. Does not hit the network."""
     if not account.has_session:
         raise ValueError(f"account {account.name!r} has no LF_AC or cc cookie")
     use_proxy = proxy or getattr(account, "proxy", None) or None
+    key = (account.name, use_proxy)
     # Reuse a live client instead of rebuilding one: a reroll pays for a fresh
     # cookie load and a /login round-trip on every status/pull/export call.
-    cached = _SESSIONS.get((account.name, use_proxy))
-    if cached is not None and cached.login_result is not None:
-        return cached
-    api = LgrgsApi(proxy=use_proxy)
-    api.load_cookies(account.cookies)
-    _SESSIONS[(account.name, use_proxy)] = api
-    return api
+    with _SESSIONS_LOCK:
+        if not fresh:
+            cached = _SESSIONS.get(key)
+            if cached is not None and cached.login_result is not None:
+                return cached
+        api = LgrgsApi(proxy=use_proxy)
+        api.load_cookies(account.cookies)
+        _SESSIONS[key] = api
+        return api
 
 
 def drop_session(name: str) -> None:
     """Forget the cached client for ``name`` (call when the account is deleted)."""
-    for key in [k for k in _SESSIONS if k[0] == name]:
-        _SESSIONS.pop(key, None)
+    with _SESSIONS_LOCK:
+        for key in [k for k in _SESSIONS if k[0] == name]:
+            _SESSIONS.pop(key, None)
 
 
 def _cache_session(name: str, api: LgrgsApi) -> None:
-    for key in [k for k in _SESSIONS if k[0] == name]:
-        _SESSIONS[key] = api
+    with _SESSIONS_LOCK:
+        for key in [k for k in _SESSIONS if k[0] == name]:
+            _SESSIONS[key] = api
 
 
 def renew_session(account: store.Account, proxy: Optional[str] = None) -> store.Account:
@@ -96,15 +102,25 @@ def _run(name: str, fn, directory: str = store.DEFAULT_DIR,
     try:
         return fn(api)
     except ApiError as exc:
-        # A rotated-away cookie looks exactly like a bad one: 401. If we can
-        # mint a fresh `cc`, do that once and retry before giving up.
-        if exc.code == 401 and account.refresh_user_token:
-            renewed = renew_session(account, proxy=proxy)
-            api = open_session(renewed, proxy=proxy)
-            result = fn(api)
-            account = renewed
-            _cache_session(name, api)
-            return result
+        # A rotated-away cookie looks exactly like a bad one: 401. First try
+        # a re-login on non-/login calls; if that still 401s and we have a
+        # refresh token, mint a fresh `cc` on a clean client and retry once.
+        if exc.code == 401:
+            if exc.path != "/login":
+                try:
+                    api.login()
+                    return fn(api)
+                except ApiError as retry_exc:
+                    if retry_exc.code != 401:
+                        raise
+            if account.refresh_user_token:
+                renewed = renew_session(account, proxy=proxy)
+                api = open_session(renewed, proxy=proxy, fresh=True)
+                api.login()
+                result = fn(api)
+                account = renewed
+                _cache_session(name, api)
+                return result
         raise
     finally:
         _cache_session(name, api)
@@ -122,11 +138,17 @@ def _persist(name: str, api: LgrgsApi, account: store.Account,
     try:
         if api.login_result is not None:
             fresh = store.from_login(name, api, api.login_result)
+            # from_login() does not know the Trident refresh token or device id;
+            # preserve them so future 401 recovery keeps working.
+            if not fresh.refresh_user_token and account.refresh_user_token:
+                fresh.refresh_user_token = account.refresh_user_token
+            if not fresh.device_id and account.device_id:
+                fresh.device_id = account.device_id
         else:
             account.cookies = {k: v for k, v in api.dump_cookies().items()
                                if k in store.KEEP_COOKIES}
             fresh = account
-        key = repr(sorted(fresh.cookies.items()))
+        key = repr(sorted(fresh.cookies.items())) + "|" + fresh.refresh_user_token + "|" + fresh.device_id
         if _PERSISTED.get(name) == key:
             return
         store.save(fresh, directory)
@@ -526,6 +548,8 @@ def _ticket_totals(item: Any) -> Dict[str, int]:
 
     Live /player/item hides premiumGachaTicketItems unless ``pGacha=true`` and
     uses itemType ``P_GACHA``/``CLS_GACHA``/``ET_GACHA`` inside each list.
+    Note: ``amount`` is already ``freeAmount + paidAmount`` on live payloads,
+    so never add ``amount`` and ``freeAmount`` together.
     """
     totals: Dict[str, int] = {"premium": 0, "classic": 0, "event": 0}
     if not isinstance(item, dict):
@@ -537,7 +561,10 @@ def _ticket_totals(item: Any) -> Dict[str, int]:
             if not isinstance(it, dict):
                 continue
             item_type = str(it.get("itemType") or "")
-            amount = int(it.get("amount") or 0) + int(it.get("freeAmount") or 0)
+            if it.get("amount") is not None:
+                amount = int(it.get("amount") or 0)
+            else:
+                amount = int(it.get("freeAmount") or 0) + int(it.get("paidAmount") or 0)
             if item_type == "P_GACHA":
                 totals["premium"] += amount
             elif item_type == "CLS_GACHA":
@@ -574,15 +601,48 @@ def status(name: str, directory: str = store.DEFAULT_DIR,
     return _run(name, _inner, directory, proxy=proxy)
 
 
+def _gacha_info_prices(info: Mapping[str, Any]) -> Dict[str, Any]:
+    """Extract effective ruby/ticket cost and ticket kind from a gachaGroupInfo row.
+
+    Live ``/gacha/info`` sets ``needTicket=0`` on ULTRA RARE / CLASSIC banners
+    and instead puts the ticket cost in ``ticketPayableType``/``ticketPayableCost``
+    and ``display*TicketPrice``; multi-pulls put the total ruby cost in
+    ``displayRubyPrice`` while ``needRuby`` is only the per-unit base.
+    """
+    gacha_type = str(info.get("gachaType") or info.get("gachaPlayType") or "").upper()
+    tk_pay = str(info.get("ticketPayableType") or "").upper()
+    ruby = int(info.get("displayRubyPrice") or info.get("needRuby") or 0)
+    ticket = 0
+    ticket_kind = ""
+    if gacha_type == "EVENT_TICKET" or info.get("displayEventTicketPrice") or info.get("needEventTicket"):
+        ticket_kind = "event"
+        ticket = int(info.get("displayEventTicketPrice") or info.get("needEventTicket") or 0)
+    elif tk_pay == "CLASSIC_TICKET" or info.get("displayClassicTicketPrice") or info.get("needClassicTicket"):
+        ticket_kind = "classic"
+        ticket = int(info.get("displayClassicTicketPrice") or info.get("ticketPayableCost") or info.get("needClassicTicket") or 0)
+    elif tk_pay == "TICKET" or info.get("displayTicketPrice") or info.get("needTicket"):
+        ticket_kind = "premium"
+        ticket = int(info.get("displayTicketPrice") or info.get("ticketPayableCost") or info.get("needTicket") or 0)
+    return {
+        "gacha_type": gacha_type,
+        "ruby": ruby,
+        "ticket": ticket,
+        "ticket_kind": ticket_kind,
+    }
+
+
 def gacha_overview(name: str, directory: str = store.DEFAULT_DIR,
                    proxy: Optional[str] = None) -> List[Dict[str, Any]]:
     """Flatten ``/gacha/info`` into one row per purchasable pull option."""
     def _inner(api: LgrgsApi) -> List[Dict[str, Any]]:
+        if api.login_result is None:
+            api.login()
         payload = api.gacha_info()
         rows: List[Dict[str, Any]] = []
         for entry in payload.get("gachaGroupResponseList") or []:
             group = entry.get("gachaGroup") or {}
             for info in group.get("gachaGroupInfos") or []:
+                cost = _gacha_info_prices(info)
                 rows.append({
                     "group": group.get("groupId"),
                     "name": group.get("gachaName"),
@@ -592,10 +652,12 @@ def gacha_overview(name: str, directory: str = store.DEFAULT_DIR,
                     "index": info.get("gachaIndex"),
                     "count": info.get("gachaCount"),
                     "type": info.get("gachaType"),
-                    "ruby": info.get("needRuby") or 0,
-                    "ticket": info.get("needTicket") or 0,
-                    "coin": info.get("needCoin") or 0,
-                    "friendship": info.get("needFriendship") or 0,
+                    "gacha_type": cost["gacha_type"],
+                    "ruby": cost["ruby"],
+                    "ticket": cost["ticket"],
+                    "ticket_kind": cost["ticket_kind"],
+                    "coin": info.get("displayCoinPrice") or info.get("needCoin") or 0,
+                    "friendship": info.get("displayFriendshipPrice") or info.get("needFriendship") or 0,
                 })
         return rows
     return _run(name, _inner, directory, proxy=proxy)
@@ -806,9 +868,11 @@ def trigger_first_login(
     name: str,
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
+    claim_box: bool = True,
 ) -> Dict[str, Any]:
     """Replay the game client's first-launch call chain so the server spawns
-    FTLE / maintenance / bug-compensation gifts into the giftbox, then claim all.
+    FTLE / maintenance / bug-compensation gifts into the giftbox, then optionally
+    claim all.
     """
     import time as _time
 
@@ -852,14 +916,15 @@ def trigger_first_login(
         before_n = len(((before.get("giftBox") or {}).get("gift") or {}).get("playerGifts") or [])
 
         claimed: Dict[str, Any] = {}
-        for box in ("gift", "friendship"):
-            try:
-                res = api.giftbox_receive_all(box)
-                received = res.get("received") or {}
-                remaining = ((res.get("giftBox") or {}).get(box) or {}).get("playerGifts") or []
-                claimed[box] = {"count": len(received), "remaining": len(remaining)}
-            except Exception as exc:  # pragma: no cover
-                claimed[box] = {"error": str(exc)[:120]}
+        if claim_box:
+            for box in ("gift", "friendship"):
+                try:
+                    res = api.giftbox_receive_all(box)
+                    received = res.get("received") or {}
+                    remaining = ((res.get("giftBox") or {}).get(box) or {}).get("playerGifts") or []
+                    claimed[box] = {"count": len(received), "remaining": len(remaining)}
+                except Exception as exc:  # pragma: no cover
+                    claimed[box] = {"error": str(exc)[:120]}
 
         return {
             "primed": steps,

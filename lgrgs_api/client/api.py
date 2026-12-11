@@ -26,6 +26,7 @@ game API never touches it again.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
@@ -238,10 +239,19 @@ class LgrgsApi:
         self.retries = retries
         self.min_interval = min_interval
         self._last_call = 0.0
+        self._cookie_lock = threading.Lock()
         self.login_result: Optional[LoginResult] = None
         #: Client build stamp the game sends as ``resource-timestamp``. It is
         #: derived from the installed app version, so it is stable per install.
-        self.resource_timestamp = resource_timestamp or DEFAULT_RESOURCE_TIMESTAMP
+        #: Using a stale stamp fails writes with HTTP 513; default to current
+        #: epoch ms (floored at DEFAULT_RESOURCE_TIMESTAMP) and advance whenever
+        #: the server reports a newer timestamp.
+        self._explicit_resource_timestamp = bool(resource_timestamp)
+        self.resource_timestamp = (
+            int(resource_timestamp)
+            if resource_timestamp
+            else max(DEFAULT_RESOURCE_TIMESTAMP, int(time.time() * 1000))
+        )
 
     # ── session state ────────────────────────────────────────────────────────
     def load_cookies(self, cookies: Mapping[str, str]) -> None:
@@ -251,11 +261,12 @@ class LgrgsApi:
         is how the server's own ``Set-Cookie`` scopes the cookie - see
         :meth:`_collapse_cookies` for why that matters.
         """
-        for name, value in cookies.items():
-            self.session.cookies.set(name, value, domain=".line-apps.com", path="/")
-        self._collapse_cookies()
+        with self._cookie_lock:
+            for name, value in cookies.items():
+                self.session.cookies.set(name, value, domain=".line-apps.com", path="/")
+            self._collapse_cookies_locked(force=True)
 
-    def _collapse_cookies(self) -> None:
+    def _collapse_cookies(self, force: bool = False) -> None:
         """Keep exactly one cookie per name, newest wins.
 
         The server rotates ``LF_AC`` on every login and returns it as
@@ -267,15 +278,26 @@ class LgrgsApi:
         Collapsing the jar after every response keeps a single value per name,
         so the rotated cookie is the one that goes out.
         """
+        with self._cookie_lock:
+            self._collapse_cookies_locked(force=force)
+
+    def _collapse_cookies_locked(self, force: bool = False) -> None:
+        cookies_list = list(self.session.cookies)
         best: Dict[str, str] = {}
-        for cookie in self.session.cookies:
+        needs_rebuild = force
+        for cookie in cookies_list:
+            if cookie.name in best or cookie.domain != ".line-apps.com":
+                needs_rebuild = True
             best[cookie.name] = cookie.value
+        if not needs_rebuild:
+            return
         self.session.cookies.clear()
         for name, value in best.items():
             self.session.cookies.set(name, value, domain=".line-apps.com", path="/")
 
     def dump_cookies(self) -> Dict[str, str]:
-        return {c.name: c.value for c in self.session.cookies}
+        with self._cookie_lock:
+            return {c.name: c.value for c in self.session.cookies}
 
     def _write_headers(self) -> Dict[str, str]:
         """Headers a mutating request needs on top of the defaults.
@@ -341,9 +363,29 @@ class LgrgsApi:
             finally:
                 self._last_call = time.monotonic()
 
-            # The server rotates LF_AC on login; collapse the jar so the new
-            # value is the one that goes out on the next request.
-            self._collapse_cookies()
+            # The server rotates LF_AC on login; collapse the jar when cookies
+            # changed so the new value is the one that goes out next without
+            # clearing the jar needlessly during concurrent reads.
+            if resp.headers.get("set-cookie"):
+                self._collapse_cookies(force=True)
+            else:
+                self._collapse_cookies(force=False)
+
+            # Track the server's clock so resource-timestamp stays ahead of
+            # asset patches.
+            server_ts = _response_timestamp(resp)
+            if not self._explicit_resource_timestamp and server_ts > self.resource_timestamp:
+                self.resource_timestamp = server_ts
+
+            # HTTP 513 means resource-timestamp is older than the live resource
+            # build. Advance to the server timestamp and retry immediately.
+            if resp.status_code == 513 or _error_code(resp) == 513:
+                self.resource_timestamp = max(
+                    self.resource_timestamp, server_ts, int(time.time() * 1000)
+                )
+                if attempt < self.retries:
+                    continue
+                return resp
 
             # Retry the transient cases: 5xx and the API's own 429 envelope.
             if resp.status_code >= 500 or (resp.status_code == 400 and _error_code(resp) == 429):
@@ -846,6 +888,27 @@ def _error_code(resp: requests.Response) -> Optional[int]:
         return int(resp.json().get("errorCode"))
     except Exception:
         return None
+
+
+def _response_timestamp(resp: requests.Response) -> int:
+    """Extract the server's epoch-ms timestamp from response headers or JSON body."""
+    hdr = resp.headers.get("timestamp") if getattr(resp, "headers", None) else None
+    if hdr:
+        try:
+            val = int(hdr)
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    try:
+        data = resp.json()
+        if isinstance(data, Mapping) and data.get("timestamp"):
+            val = int(data["timestamp"])
+            if val > 0:
+                return val
+    except Exception:
+        pass
+    return 0
 
 
 def dump(payload: Any) -> str:

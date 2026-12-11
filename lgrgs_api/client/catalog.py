@@ -185,8 +185,17 @@ def list_banner_targets(api: Any, cache_dir: Optional[str] = None) -> List[Dict[
                 "gacha_id": i.get("gachaId"),
                 "index": i.get("gachaIndex"),
                 "count": i.get("gachaCount"),
-                "ruby": i.get("needRuby") or 0,
-                "ticket": i.get("needTicket") or 0,
+                "ruby": i.get("displayRubyPrice") or i.get("needRuby") or 0,
+                "ticket": (
+                    i.get("displayTicketPrice")
+                    or i.get("displayEventTicketPrice")
+                    or i.get("displayClassicTicketPrice")
+                    or i.get("ticketPayableCost")
+                    or i.get("needTicket")
+                    or i.get("needEventTicket")
+                    or i.get("needClassicTicket")
+                    or 0
+                ),
             }
             for i in (group.get("gachaGroupInfos") or [])
         ]
