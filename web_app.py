@@ -620,7 +620,7 @@ def _run_single_claim(jid, name, do_missions=True):
 def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       min_grade, max_attempts, prefix, use_ticket, workers,
                       pay_mode="all", claim_first=True, per_guest=1,
-                      keep_rolling=False, banners_list=None):
+                      keep_rolling=False, banners_list=None, keep_miss=False):
     # banners_list: optional [{group, gacha, index, targets, pay}] chain.
     # When set, each guest cycles through the banners in order — hit on one
     # advances to the next on the SAME guest (ตู้หลัก→ตู้รอง).
@@ -629,8 +629,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         _chain = [{"group": group, "gacha": gacha_id, "index": gacha_index,
                    "targets": targets, "pay": pay_mode}]
     os.makedirs(HIT_DIR, exist_ok=True)
-    os.makedirs(NORAND_DIR, exist_ok=True)
+    if keep_miss:
+        os.makedirs(NORAND_DIR, exist_ok=True)
     hits, misses = [], []
+    miss_total = [0]
     lock = threading.Lock()
 
     def _safe(s):
@@ -679,32 +681,57 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         else:
             extra["display_name"] = game_uid or name
 
-        # HIT file naming: <HeroName>+[gameUid]+_LINE_COCOS_PREF_KEY.xml
-        xml_base = name  # default (NORANDOM keeps account name)
-        if keep:
-            hero_slug = "+".join(_safe(h) for h in hero_names) or "HIT"
-            xml_base = f"{hero_slug}+[{_safe(game_uid)}]+" if game_uid else hero_slug
+        if keep or keep_miss:
+            # HIT file naming: <HeroName>+[gameUid]+_LINE_COCOS_PREF_KEY.xml
+            xml_base = name  # default (NORANDOM keeps account name)
+            if keep:
+                hero_slug = "+".join(_safe(h) for h in hero_names) or "HIT"
+                xml_base = f"{hero_slug}+[{_safe(game_uid)}]+" if game_uid else hero_slug
+            try:
+                xml = runner.export_xml(
+                    name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
+                extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR)
+            except Exception as exc:
+                extra["xml_error"] = str(exc)[:120]
+            try:
+                if os.path.exists(jpath):
+                    json_name = f"{xml_base}.json" if keep else f"{name}.json"
+                    shutil.move(jpath, os.path.join(bucket, json_name))
+                    extra["json"] = os.path.join(tag, json_name)
+            except Exception as exc:
+                extra["move_error"] = str(exc)[:120]
+        else:
+            # User opted to keep HITs only: delete non-HIT temp files immediately.
+            extra["discarded"] = True
+            for fp in (jpath, _xml_path(name)):
+                try:
+                    if os.path.exists(fp):
+                        os.remove(fp)
+                except Exception:
+                    pass
+
+        # Release cached HTTP session so 10,000-guest runs never leak memory.
         try:
-            xml = runner.export_xml(
-                name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
-            extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR)
-        except Exception as exc:
-            extra["xml_error"] = str(exc)[:120]
-        try:
-            if os.path.exists(jpath):
-                json_name = f"{xml_base}.json" if keep else f"{name}.json"
-                shutil.move(jpath, os.path.join(bucket, json_name))
-                extra["json"] = os.path.join(tag, json_name)
-        except Exception as exc:
-            extra["move_error"] = str(exc)[:120]
+            runner.drop_session(name)
+            runner._PERSISTED.pop(name, None)
+        except Exception:
+            pass
+
         with lock:
-            (hits if keep else misses).append(extra)
+            if keep:
+                hits.append(extra)
+            else:
+                miss_total[0] += 1
+                misses.append(extra)
+                if len(misses) > 200:
+                    del misses[:-200]
 
     counter = {"i": 0, "done": 0}
     cond = threading.Lock()
 
     per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"สูงสุด {int(per_guest)} รอบ/ไอดี"
-    _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first}")
+    miss_desc = "เก็บ NORANDOM" if keep_miss else "ลบทิ้ง (เก็บเฉพาะ HIT)"
+    _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first} · ไม่เจอ={miss_desc}")
     _start_job_heartbeat(jid)
 
     def _bump_progress(hit=False, miss=False):
@@ -715,11 +742,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                            "hits": 0, "misses": 0})
             p["total"] = max_attempts
             p["done"] = counter["done"]
-            p["hits"] = len(hits); p["misses"] = len(misses)
-            # snapshot recent attempts so UI can render as a live table
+            # snapshot all hits + recent misses so UI stays fast even at 10,000 runs
             with lock:
+                p["hits"] = len(hits)
+                p["misses"] = miss_total[0]
                 p["rows"] = [{**h, "hit": True} for h in hits] + \
-                            [{**m, "hit": False} for m in misses]
+                            [{**m, "hit": False} for m in misses[-100:]]
             if hit: p["last_hit"] = True
             if miss: p["last_hit"] = False
 
@@ -1208,7 +1236,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         for t in ts: t.join()
         _job_done(jid, result={
             "attempts": max_attempts, "hits": hits, "misses": misses,
-            "hit_count": len(hits), "miss_count": len(misses),
+            "hit_count": len(hits), "miss_count": miss_total[0],
+            "keep_miss": keep_miss,
             "hit_dir": HIT_DIR, "norandom_dir": NORAND_DIR})
     except Exception as exc:
         _job_done(jid, error=str(exc))
@@ -2117,11 +2146,12 @@ class Handler(BaseHTTPRequestHandler):
                 if jid in JOBS:
                     JOBS[jid]["payload"]["per_guest"] = per_guest
             keep_rolling = bool(body.get("keep_rolling", False))
+            keep_miss = bool(body.get("keep_miss", False))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
                                    min_grade, attempts, prefix, use_ticket, workers,
                                    pay_mode, claim_first, per_guest, keep_rolling,
-                                   banners_list),
+                                   banners_list, keep_miss),
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 
