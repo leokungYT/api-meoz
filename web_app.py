@@ -476,13 +476,18 @@ def _start_job_heartbeat(jid: str, every: float = 25.0) -> None:
 
 
 def _auto_event_banners(overview_rows, chain, bal_tk_map, pay_mode: str, targets):
-    """In ``all`` (All-in) mode, auto-append live EVENT_TICKET single-pull banners
-    when the guest holds unused ``event`` tickets and the user's chain does not
-    already include an EVENT_TICKET banner.
+    """In ``all`` (All-in) mode, auto-append live EVENT_TICKET banners when the
+    guest holds unused ``event`` tickets and the user's chain does not already
+    include an EVENT_TICKET banner.
+
+    Orders affordable options from highest ticket cost to lowest per group (e.g.
+    10-pull first, then 1-pull for the remainder) so 16 event tickets finish in
+    1x10 + 6x1 pulls instead of 16 single requests.
     """
     if str(pay_mode or "").lower() != "all":
         return []
-    if int((bal_tk_map or {}).get("event") or 0) <= 0:
+    avail_ev = int((bal_tk_map or {}).get("event") or 0)
+    if avail_ev <= 0:
         return []
     existing_groups = {str(b.get("group") or "") for b in (chain or [])}
     # If the user already included any EVENT_TICKET banner, respect their chain.
@@ -496,23 +501,25 @@ def _auto_event_banners(overview_rows, chain, bal_tk_map, pay_mode: str, targets
         gid = str(row.get("gacha_id") or "")
         gtype = str(row.get("gacha_type") or row.get("type") or "").upper()
         tk_cost = int(row.get("ticket") or 0)
-        if not grp or not gid or gtype != "EVENT_TICKET" or tk_cost <= 0:
+        if not grp or not gid or gtype != "EVENT_TICKET" or tk_cost <= 0 or tk_cost > avail_ev:
             continue
         if "tuto" in grp.lower() or "tuto" in gid.lower():
             continue
-        prev = by_group.get(grp)
-        if prev is None or tk_cost < prev["ticket"]:
-            by_group[grp] = {
-                "group": grp,
-                "gacha": gid,
-                "index": int(row.get("index") or 1),
-                "targets": targets,
-                "pay": "all",
-                "ticket": tk_cost,
-                "auto": True,
-                "role_label": "ตั๋วอีเวนต์ (all-in)",
-            }
-    return list(by_group.values())
+        by_group.setdefault(grp, []).append({
+            "group": grp,
+            "gacha": gid,
+            "index": int(row.get("index") or 1),
+            "targets": targets,
+            "pay": "all",
+            "ticket": tk_cost,
+            "auto": True,
+            "role_label": f"ตั๋วอีเวนต์ x{tk_cost} (all-in)",
+        })
+    out = []
+    for opts in by_group.values():
+        opts.sort(key=lambda b: b["ticket"], reverse=True)
+        out.extend(opts)
+    return out
 
 
 # ---------- workers ----------

@@ -901,7 +901,7 @@ def trigger_first_login(
         # live guests (FTLE / daily / maintenance / bug-comp / surprise). Each
         # successful POST drops its gift into the giftbox; server returns
         # error for codes that do not apply to this account.
-        popup_codes = [8240, 8241, 8242, 8255, 8256, 8264]
+        popup_codes = [8240, 8241, 8242, 8255, 8256, 8264, 8297]
         popups_ok = 0
         for code in popup_codes:
             try:

@@ -2585,12 +2585,15 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             {"group": "grp_gacha_16", "gacha_id": "g1516", "index": 2, "gacha_type": "EVENT_TICKET", "ticket": 10},
         ]
         chain = [{"group": "grp_gacha_10", "gacha": "g1521", "index": 1}]
-        # All-in with 6 event tickets -> appends grp_gacha_16 idx=1 (lowest cost)
+        # All-in with 6 event tickets -> appends grp_gacha_16 idx=1 only (cost 10 unaffordable)
         got = fn(rows, chain, {"premium": 5, "event": 6}, "all", ["u1651e-al"])
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["group"], "grp_gacha_16")
         self.assertEqual(got[0]["gacha"], "g1515")
         self.assertEqual(got[0]["index"], 1)
+        # All-in with 16 event tickets -> 10-pull (idx=2) first, then 1-pull (idx=1)
+        got16 = fn(rows, chain, {"premium": 5, "event": 16}, "all", ["u1651e-al"])
+        self.assertEqual([(b["gacha"], b["index"]) for b in got16], [("g1516", 2), ("g1515", 1)])
         # Ruby-only mode -> does not auto-append
         self.assertEqual(fn(rows, chain, {"premium": 5, "event": 6}, "ruby", ["u1651e-al"]), [])
         # Already has grp_gacha_16 -> does not duplicate
