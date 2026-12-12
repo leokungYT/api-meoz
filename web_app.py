@@ -152,6 +152,9 @@ def _vpn_fetch_locations():
     if not VPN_CLI:
         return
     rc, out = _vpn_run(["get", "regions"], timeout=60)
+    if rc != 0 and _vpn_is_service_down(out):
+        if _vpn_restart_service():
+            rc, out = _vpn_run(["get", "regions"], timeout=60)
     if rc != 0:
         print(f"[vpn] get regions failed: {out[:120]}"); return
     locs = []
@@ -195,6 +198,24 @@ def _ensure_swap_bot_running():
     _vpn_fetch_locations()
 
 _ROTATE_COOLOFF = 45  # seconds between real reconnects
+_SVC_RESTART_COOLOFF = 60  # seconds between ExpressVPN Windows service restarts
+_last_svc_restart = [0.0]
+
+# Responses from expressvpnctl.exe that mean the *local* ExpressVPN background
+# service is hung/stopped (not that the remote VPN region is full). ExpressVPN
+# v14's CLI uses a 5-second IPC timeout to talk to ExpressVpnService.
+_SERVICE_DOWN_HINTS = (
+    "timed out after 5 sec",
+    "service unavailable",
+    "service is not running",
+    "daemon is not running",
+    "cannot connect to the background service",
+    "background service",
+    "failed to connect to daemon",
+    "not running",
+    "rpc server",
+    "pipe",
+)
 
 # Responses that mean "this region is unusable right now" — switch, don't retry.
 _CONNECT_LIMIT_HINTS = (
@@ -203,6 +224,70 @@ _CONNECT_LIMIT_HINTS = (
     "could not connect", "unable to connect", "failed to connect",
     "connection refused", "timed out", "timeout",
 )
+
+def _vpn_is_service_down(out: str) -> bool:
+    low = (out or "").lower()
+    return any(h in low for h in _SERVICE_DOWN_HINTS)
+
+def _vpn_restart_service(log=None) -> bool:
+    """Attempt to restart the hung ExpressVPN Windows background service.
+
+    Returns True once ``expressvpnctl status`` responds again (not service-down).
+    Requires Administrator privileges on Windows; logs a clear action hint if
+    access is denied.
+    """
+    def _say(msg: str):
+        print(f"[vpn] {msg}")
+        if log:
+            try: log(msg)
+            except Exception: pass
+
+    if os.name != "nt":
+        return False
+    import time as _t
+    now = _t.time()
+    gap = now - _last_svc_restart[0]
+    if gap < _SVC_RESTART_COOLOFF:
+        _say(f"ExpressVPN service ยังค้าง (เพิ่งรีสตาร์ทไป {gap:.0f}s ที่แล้ว) — กด Restart Service ในแอป ExpressVPN หรือรอสักครู่")
+        return False
+    _last_svc_restart[0] = now
+    _say("ExpressVPN background service ค้าง/หลุด — กำลังลองรีสตาร์ท ExpressVpnService...")
+    ps_cmd = (
+        "$svcs = @(Get-Service -Name '*ExpressVpn*' -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.Name -eq 'ExpressVpnService' -or $_.Name -eq 'ExpressVPNService' "
+        "-or $_.DisplayName -like 'ExpressVPN Service*' }); "
+        "if ($svcs.Count -eq 0) { "
+        "$svcs = @(Get-Service -Name '*Express*' -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.Name -notmatch 'Wireguard' }) }; "
+        "if ($svcs.Count -eq 0) { Write-Error 'NO_SERVICE_FOUND'; exit 2 }; "
+        "foreach ($s in $svcs) { Restart-Service -Name $s.Name -Force -ErrorAction Stop; Write-Output $s.Name }"
+    )
+    try:
+        r = _sp.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=45, creationflags=0x08000000,
+        )
+        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+    except Exception as exc:
+        _say(f"รีสตาร์ท ExpressVpnService ล้มเหลว: {str(exc)[:120]}")
+        return False
+    if r.returncode != 0:
+        low = out.lower()
+        if any(k in low for k in ("access is denied", "cannot open", "permission", "unauthorized")):
+            _say("ไม่มีสิทธิ์ Administrator รีสตาร์ท ExpressVpnService — กดปุ่ม 'Restart Service' ในหน้าต่าง ExpressVPN หรือรัน WEB.bat แบบ Run as Administrator")
+        else:
+            _say(f"รีสตาร์ท ExpressVpnService ไม่สำเร็จ: {out[:140]}")
+        return False
+    # Wait up to 15s for the restarted daemon to accept expressvpnctl IPC calls.
+    for _ in range(15):
+        _t.sleep(1)
+        rc_s, out_s = _vpn_run(["status"], timeout=10)
+        if rc_s == 0 or not _vpn_is_service_down(out_s):
+            _say("รีสตาร์ท ExpressVpnService สำเร็จ — พร้อมเชื่อม VPN ต่อ")
+            return True
+    _say("รีสตาร์ท ExpressVpnService แล้วแต่ยังไม่ตอบสนอง — ลองกด Restart Service ในแอป ExpressVPN")
+    return False
 
 def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
     """Reconnect to a different rare region via expressvpnctl, in-process.
@@ -244,7 +329,13 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
             return False
 
         _say(f"rotate ({reason}) → {loc}")
-        _vpn_run(["disconnect"], timeout=30)
+        svc_restarted = False
+        rc_d, out_d = _vpn_run(["disconnect"], timeout=30)
+        if rc_d != 0 and _vpn_is_service_down(out_d):
+            svc_restarted = True
+            if not _vpn_restart_service(log=_say):
+                _last_rotate[0] = _t.time() - max(0, _ROTATE_COOLOFF - 12)
+                return False
 
         # Ported from swap_bot.connect_vpn: a region that answers "server full"
         # or "connection limit" is dead for this cycle, so switch instead of
@@ -254,6 +345,13 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
             rc, out = _vpn_run(["connect", loc], timeout=180)
             if rc == 0 and _vpn_is_connected():
                 ok = True
+                break
+            if _vpn_is_service_down(out):
+                if not svc_restarted:
+                    svc_restarted = True
+                    if _vpn_restart_service(log=_say):
+                        continue
+                _say(f"connect {loc} FAILED (service unavailable): {(out or '').strip()[:120]}")
                 break
             low = (out or "").lower()
             if any(h in low for h in _CONNECT_LIMIT_HINTS) and attempt < 4:
@@ -271,10 +369,12 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
                 _say(f"connect {loc} FAILED: {(out or '').strip()[:120]}")
             _t.sleep(2)
 
-        _last_rotate[0] = _t.time()
         if not ok:
+            # Short backoff on failed rotate instead of full 45s cool-off.
+            _last_rotate[0] = _t.time() - max(0, _ROTATE_COOLOFF - 12)
             return False
 
+        _last_rotate[0] = _t.time()
         _recent_locs.append(loc)
         del _recent_locs[:-8]
         _say(f"connected: {loc}")

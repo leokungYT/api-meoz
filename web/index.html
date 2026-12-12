@@ -769,7 +769,22 @@ async function viewJob(jid){
           ? `<span class="pill g" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:20px;height:20px;border-radius:50%;vertical-align:middle;margin-right:3px">${mnm}</span>`
           : `<span class="pill g">${mnm}</span>`;
       }).join(' ') || '<span class="muted">-</span>';
-      const pl = (r.pulled||[]).map(p=>{
+      const allPulled = r.pulled || [];
+      let shownPulled = allPulled;
+      if (r.hit && (r.matched||[]).length){
+        const mCodes = new Set((r.matched||[]).map(m => codeOf(m).toLowerCase()).filter(Boolean));
+        const mNames = new Set((r.matched||[]).map(m => {
+          const c = codeOf(m);
+          return ((typeof m === 'object' && m.name) ? m.name : nameFor(c)).toLowerCase();
+        }).filter(Boolean));
+        const onlyHits = allPulled.filter(p => {
+          const c = (typeof p === 'object' ? (p.code||p.id||p.name||'') : String(p)).toLowerCase();
+          const pnm = (typeof p === 'object' ? (p.name||c) : nameFor(p)).toLowerCase();
+          return mCodes.has(c) || mNames.has(pnm);
+        });
+        shownPulled = onlyHits.length ? onlyHits : (r.matched || []);
+      }
+      const plItems = shownPulled.map(p=>{
         const c = typeof p === 'object' ? (p.code||p.id||p.name||'') : p;
         const pnm = typeof p === 'object' ? (p.name||c) : nameFor(p);
         const gr = (typeof p === 'object' && p.grade) ? ` <span class="muted">★${p.grade}</span>` : '';
@@ -777,7 +792,11 @@ async function viewJob(jid){
         return im
           ? `<span class="pill" style="padding:2px 8px 2px 2px"><img src="${im}" style="width:18px;height:18px;border-radius:50%;vertical-align:middle;margin-right:3px">${pnm}${gr}</span>`
           : `${pnm}${gr}`;
-      }).join(' ') || (r.error ? `<span class="muted">${(r.error||'').slice(0,40)}</span>` : '-');
+      }).join(' ');
+      const plExtra = (r.hit && allPulled.length > shownPulled.length)
+        ? ` <span class="muted" style="font-size:11px">(รวมสุ่ม ${allPulled.length} ตัว)</span>`
+        : '';
+      const pl = (plItems ? plItems + plExtra : '') || (r.error ? `<span class="muted">${(r.error||'').slice(0,40)}</span>` : '-');
       const dl = (r.xml)
         ? `<a class="pill g" href="/api/xml?path=${encodeURIComponent(r.xml)}">⬇</a>`
         : (r.discarded ? '<span class="pill" style="opacity:.6">ลบแล้ว</span>' : '<span class="pill r">none</span>');

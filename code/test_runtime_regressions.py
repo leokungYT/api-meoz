@@ -2600,6 +2600,55 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         chain2 = chain + [{"group": "grp_gacha_16", "gacha": "g1515", "index": 1}]
         self.assertEqual(fn(rows, chain2, {"premium": 5, "event": 6}, "all", ["u1651e-al"]), [])
 
+    def test_vpn_service_down_detection_and_restart(self):
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('_ROTATE_COOLOFF =')
+        end = src.index('\ndef _is_ipban(', start)
+        ns = {
+            'os': os,
+            'threading': __import__('threading'),
+            '_random': __import__('random'),
+            '_sp': None,
+            '_rotate_lock': __import__('threading').Lock(),
+            '_last_rotate': [0.0],
+            '_recent_locs': [],
+            'VPN_CLI': 'expressvpnctl.exe',
+            'VPN_LOCATIONS': ['fiji', 'chile', 'iceland'],
+            '_vpn_fetch_locations': lambda: None,
+            '_pick_next_location': lambda: 'fiji',
+        }
+        exec(src[start:end], ns)
+        self.assertTrue(ns['_vpn_is_service_down']('Timed out after 5 sec'))
+        self.assertTrue(ns['_vpn_is_service_down']('Service unavailable'))
+        self.assertFalse(ns['_vpn_is_service_down']('server full'))
+
+        calls = []
+        restarts = []
+
+        def fake_run(args, timeout=60):
+            calls.append(tuple(args))
+            if args[0] == 'disconnect':
+                return 0, 'Disconnected'
+            if args[0] == 'connect' and not restarts:
+                return 1, 'Timed out after 5 sec'
+            return 0, 'Connected to fiji'
+
+        def fake_restart(log=None):
+            restarts.append(True)
+            return True
+
+        ns['_vpn_run'] = fake_run
+        ns['_vpn_is_connected'] = lambda: True
+        ns['_vpn_restart_service'] = fake_restart
+        logs = []
+        ok = ns['_rotate_ip']('test', wait_sec=0, log=logs.append)
+        self.assertTrue(ok)
+        self.assertEqual(len(restarts), 1)
+        # Should retry same location after service restart, not burn 4 regions
+        connect_calls = [c for c in calls if c[0] == 'connect']
+        self.assertEqual(connect_calls, [('connect', 'fiji'), ('connect', 'fiji')])
+
 
 if __name__ == '__main__':
     unittest.main()
+
