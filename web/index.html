@@ -401,24 +401,57 @@
     </div>
 
     <div class="card" data-page="accounts">
-      <div class="topbar">
-        <h2 style="border:none;margin:0;padding:0;flex:1">บัญชี (<span id="acc-count">0</span>)</h2>
-        <input id="acc-q" placeholder="ค้นหาชื่อ / mid ..." class="grow" oninput="renderAccounts()">
-        <button class="small ghost" style="background:#4d1f1f;color:#ffb9b9" onclick="deleteSelected()">🗑 ลบที่ติ๊ก (<span id="sel-count">0</span>)</button>
-        <button class="btn-zip" onclick="downloadHitZip()">⬇ ZIP ที่เจอเป้า</button>
+      <div class="topbar" style="flex-wrap:wrap;gap:10px;align-items:center">
+        <h2 style="border:none;margin:0;padding:0">บัญชี (<span id="acc-count">0</span>)</h2>
+        <label class="sw" title="เปิด = แสดงเฉพาะไอดีที่เจอเป้า (★ HIT) · ปิด = แสดงเฉพาะไอดีที่สุ่มไม่เจอ"
+               style="background:#f8fafc;border:1px solid var(--line);border-radius:999px;padding:5px 12px">
+          <input type="checkbox" id="acc-hit-mode" checked onchange="settingsSave(); renderAccounts()"><i></i>
+          <span id="acc-hit-mode-lbl" style="font-weight:600;font-size:13px">★ แสดงเฉพาะ HIT</span>
+        </label>
+        <span style="flex:1"></span>
+        <button class="small ghost" style="margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="downloadSelectedZip()">⬇ โหลดที่ติ๊ก (<span id="sel-dl-count">0</span>)</button>
+        <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="deleteSelected()">🗑 ลบที่ติ๊ก (<span id="sel-count">0</span>)</button>
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
+        <input id="acc-q" placeholder="ค้นหาฮีโร่ (เช่น izuku, katsuki) / UID / ชื่อ / mid ..." style="flex:2;min-width:220px" oninput="renderAccounts()">
+        <select id="acc-hero" style="flex:1;min-width:155px" onchange="renderAccounts()" title="กรองตามชื่อฮีโร่ที่สุ่มเจอ">
+          <option value="">ทุกฮีโร่ที่เจอ</option>
+        </select>
+        <select id="acc-min-hit" style="flex:1;min-width:155px" onchange="settingsSave(); renderAccounts()" title="กรองจำนวนตัว HIT ในไอดี">
+          <option value="0">จำนวน HIT: ทั้งหมด</option>
+          <option value="1">HIT ≥ 1 ตัว</option>
+          <option value="2">HIT ≥ 2 ตัวขึ้นไป</option>
+          <option value="3">HIT ≥ 3 ตัวขึ้นไป</option>
+          <option value="4">HIT ≥ 4 ตัวขึ้นไป</option>
+        </select>
+        <select id="acc-sort" style="flex:1;min-width:170px" onchange="settingsSave(); renderAccounts()" title="จัดเรียงรายการ">
+          <option value="hit_desc">เรียง: HIT มาก → น้อย</option>
+          <option value="hit_asc">เรียง: HIT น้อย → มาก</option>
+          <option value="time_desc">เรียง: ล่าสุด → เก่าสุด</option>
+          <option value="time_asc">เรียง: เก่าสุด → ล่าสุด</option>
+          <option value="name_asc">เรียง: ชื่อ A → Z</option>
+        </select>
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">
+        <button class="btn-zip" style="flex:2;min-width:220px;margin:0" onclick="downloadFilteredZip()">
+          ⬇ โหลดทั้งหมดที่กรอง (<span id="acc-dl-filt-n">0</span> ไฟล์ ZIP)
+        </button>
+        <button class="small" style="flex:1;min-width:170px;margin:0;background:#1e3a5f;color:#e0f2fe" onclick="downloadHitZip()">
+          ⬇ โหลด HIT ทั้งหมด (<span id="acc-dl-hit-n">0</span>)
+        </button>
       </div>
       <div class="stats" style="margin-bottom:12px">
         <div class="stat"><div class="n" id="st-total">0</div><div class="l">ทั้งหมด</div></div>
         <div class="stat"><div class="n" id="st-hit">0</div><div class="l">เจอเป้า (HIT)</div></div>
+        <div class="stat"><div class="n" id="st-hit2">0</div><div class="l">HIT ≥ 2 ตัว</div></div>
         <div class="stat"><div class="n" id="st-xml">0</div><div class="l">มี XML</div></div>
-        <div class="stat"><div class="n" id="st-lv3">0</div><div class="l">LV ≥ 3</div></div>
       </div>
       <div style="overflow-x:auto">
       <table>
         <thead><tr>
           <th style="width:28px"><input type="checkbox" id="acc-all" onclick="toggleAllAccounts(this.checked)"></th>
-          <th>name</th><th>mid</th><th>lv</th><th>type</th><th>last</th>
-          <th>xml</th><th></th>
+          <th>ID / ชื่อ</th><th>ฮีโร่ที่เจอ (HIT)</th><th>lv</th><th>เวลา</th>
+          <th>xml</th><th>จัดการ</th>
         </tr></thead>
         <tbody id="acc-body"></tbody>
       </table>
@@ -596,91 +629,297 @@ async function loadAccounts(){
   const next = d.accounts || [];
   // loadAll() polls every 3s. Rebuilding the table for identical data was pure
   // work, so only redraw when the list actually changed.
-  const sig = next.length + '|' + (next[0]?.name || '') + '|' +
-              (next[next.length - 1]?.name || '') + '|' +
-              next.reduce((a, r) => a + (r.xml_exists || r.has_xml ? 1 : 0), 0);
+  const sig = next.length + '|' + (next[0]?.file_stem || next[0]?.name || '') + '|' +
+              (next[next.length - 1]?.file_stem || next[next.length - 1]?.name || '') + '|' +
+              next.reduce((a, r) => a + (r.xml_exists || r.has_xml ? 1 : 0) + (r.hit ? 100000 : 0) + (r.hit_count || 0), 0);
   ACCS = next;
   if (sig !== _accSig){ _accSig = sig; renderAccounts(); }
 }
 const ACC_RENDER_LIMIT = 200;   // rows drawn at once; the rest is search-only
+let ACC_FILT = [];
+let ACC_BY_KEY = {};
+
+function accRowKey(r){
+  return r.xml_rel || (r.bucket ? `${r.bucket}/${r.file_stem || r.name}` : (r.file_stem || r.name || ''));
+}
+function _escHtml(s){
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function _accHeroInfo(h){
+  const code = (typeof h === 'object' && h) ? String(h.code || '').trim() : '';
+  const rawName = (typeof h === 'object' && h) ? String(h.name || code).trim() : String(h || '').trim();
+  const u = (typeof unitForHero === 'function') ? unitForHero(code, rawName) : null;
+  const label = (u && (u.name || u.title)) || (code ? nameFor(code) : rawName) || rawName || code;
+  const img = (u && (u.img || u.image || u.icon)) || (code ? imgFor(code) : '');
+  const grade = (typeof h === 'object' && h && h.grade) ? h.grade : '';
+  return {code, name: label, rawName, img, grade};
+}
+function _fmtAccTime(s){
+  if (!s) return '-';
+  const m = String(s).match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  return m ? `${m[1].slice(5)} ${m[2]}` : String(s).slice(0, 16);
+}
 
 function renderAccounts(){
-  const rows = ACCS;
+  const rows = ACCS || [];
+  ACC_BY_KEY = {};
+  rows.forEach(r => { ACC_BY_KEY[accRowKey(r)] = r; });
+
   const tn = document.getElementById('tab-acc-n');
   if (tn) tn.textContent = rows.length;
-  const q = (document.getElementById('acc-q')?.value||'').toLowerCase().trim();
-  const filt = q ? rows.filter(r=>
-    (r.name||'').toLowerCase().includes(q)||(r.mid||'').toLowerCase().includes(q)) : rows;
+
+  const hitRowsAll = rows.filter(r => !!r.hit);
+  const hit2Count = hitRowsAll.filter(r => (r.hit_count || (r.matched_heroes || []).length || 0) >= 2).length;
+  const hitXmlCount = hitRowsAll.filter(r => r.xml_exists || r.has_xml).length;
+  const elTot = document.getElementById('st-total'); if (elTot) elTot.textContent = rows.length;
+  const elHit = document.getElementById('st-hit');   if (elHit) elHit.textContent = hitRowsAll.length;
+  const elH2  = document.getElementById('st-hit2');  if (elH2)  elH2.textContent  = hit2Count;
+  const elXml = document.getElementById('st-xml');   if (elXml) elXml.textContent = rows.filter(r => r.xml_exists || r.has_xml).length;
+  const elDlHit = document.getElementById('acc-dl-hit-n'); if (elDlHit) elDlHit.textContent = hitXmlCount;
+
+  // Populate hero quick-filter dropdown from all saved HIT accounts
+  const heroSel = document.getElementById('acc-hero');
+  if (heroSel){
+    const prevHero = heroSel.value;
+    const heroCounts = new Map();
+    hitRowsAll.forEach(r => {
+      const seenInAcc = new Set();
+      (r.matched_heroes || []).forEach(h => {
+        const info = _accHeroInfo(h);
+        const key = (info.name || '').toLowerCase();
+        if (!key || seenInAcc.has(key)) return;
+        seenInAcc.add(key);
+        const cur = heroCounts.get(key) || {label: info.name, count: 0};
+        cur.count += 1;
+        heroCounts.set(key, cur);
+      });
+    });
+    const sortedHeroes = Array.from(heroCounts.entries()).sort((a, b) => b[1].count - a[1].count || a[1].label.localeCompare(b[1].label));
+    const opts = ['<option value="">ทุกฮีโร่ที่เจอ</option>'].concat(
+      sortedHeroes.map(([k, v]) => `<option value="${_escHtml(k)}">${_escHtml(v.label)} (${v.count})</option>`)
+    );
+    heroSel.innerHTML = opts.join('');
+    if (prevHero && heroCounts.has(prevHero)) heroSel.value = prevHero;
+  }
+
+  // Toggle switch: ON = show ONLY HIT, OFF = show ONLY non-HIT (miss)
+  const hitModeEl = document.getElementById('acc-hit-mode');
+  const hitMode = hitModeEl ? !!hitModeEl.checked : true;
+  const modeLbl = document.getElementById('acc-hit-mode-lbl');
+  if (modeLbl){
+    modeLbl.textContent = hitMode ? '★ แสดงเฉพาะ HIT' : 'แสดงเฉพาะตัวไม่เจอ';
+    modeLbl.style.color = hitMode ? '#15803d' : '#64748b';
+  }
+  const minHitEl = document.getElementById('acc-min-hit');
+  if (minHitEl) minHitEl.disabled = !hitMode;
+  if (heroSel) heroSel.disabled = !hitMode;
+
+  const q = (document.getElementById('acc-q')?.value || '').toLowerCase().trim();
+  const heroPick = hitMode ? (heroSel?.value || '').toLowerCase().trim() : '';
+  const minHit = hitMode ? parseInt(minHitEl?.value || '0', 10) || 0 : 0;
+  const sortMode = document.getElementById('acc-sort')?.value || 'hit_desc';
+
+  let filt = rows.filter(r => {
+    if (hitMode ? !r.hit : !!r.hit) return false;
+    const hc = r.hit_count || (r.matched_heroes || []).length || (r.hit ? 1 : 0);
+    if (minHit > 0 && hc < minHit) return false;
+    const heroInfos = (r.matched_heroes || []).map(_accHeroInfo);
+    if (heroPick){
+      const hasHero = heroInfos.some(h =>
+        h.name.toLowerCase() === heroPick ||
+        h.rawName.toLowerCase() === heroPick ||
+        h.name.toLowerCase().includes(heroPick)
+      );
+      if (!hasHero) return false;
+    }
+    if (q){
+      const hay = [
+        r.display_name, r.uid, r.name, r.file_stem, r.mid,
+        ...heroInfos.map(h => h.name),
+        ...heroInfos.map(h => h.rawName),
+        ...heroInfos.map(h => h.code),
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  // Sort filtered rows
+  filt = filt.slice().sort((a, b) => {
+    const ha = a.hit_count || (a.matched_heroes || []).length || (a.hit ? 1 : 0);
+    const hb = b.hit_count || (b.matched_heroes || []).length || (b.hit ? 1 : 0);
+    const ta = String(a.saved_at || '');
+    const tb = String(b.saved_at || '');
+    const na = String(a.display_name || a.name || '');
+    const nb = String(b.display_name || b.name || '');
+    if (sortMode === 'hit_desc')  return (hb - ha) || tb.localeCompare(ta);
+    if (sortMode === 'hit_asc')   return (ha - hb) || tb.localeCompare(ta);
+    if (sortMode === 'time_asc')  return ta.localeCompare(tb);
+    if (sortMode === 'name_asc')  return na.localeCompare(nb);
+    return tb.localeCompare(ta); // time_desc
+  });
+
+  ACC_FILT = filt;
+  const filtXmlCount = filt.filter(r => r.xml_exists || r.has_xml).length;
   document.getElementById('acc-count').textContent = filt.length;
-  document.getElementById('st-total').textContent = rows.length;
-  document.getElementById('st-hit').textContent = rows.filter(r=>/HIT/.test(r.name||'')||r.hit).length;
-  document.getElementById('st-xml').textContent = rows.filter(r=>r.xml_exists||r.has_xml).length;
-  document.getElementById('st-lv3').textContent = rows.filter(r=>(r.level||0)>=3).length;
+  const elDlFilt = document.getElementById('acc-dl-filt-n');
+  if (elDlFilt) elDlFilt.textContent = filtXmlCount;
+
   const tb = document.getElementById('acc-body');
   tb.innerHTML = '';
   const sel = document.getElementById('g-name');
-  const cur = sel.value;
-  sel.innerHTML = '';
-  // Drawing every row every 3 seconds locked the tab once the folder passed a
-  // few hundred accounts: thousands of nodes rebuilt on each poll, so the page
-  // stalled and the counter never repainted. Draw a slice; search reaches the
-  // rest.
+  const cur = sel ? sel.value : '';
+  if (sel) sel.innerHTML = '';
+
   const shown = filt.slice(0, ACC_RENDER_LIMIT);
-  shown.forEach(r=>{
+  if (!shown.length){
     const tr = document.createElement('tr');
-    const checked = window.ACC_SEL && window.ACC_SEL.has(r.name) ? 'checked' : '';
+    const msg = hitMode
+      ? 'ยังไม่มีไอดี ★ HIT ที่ตรงเงื่อนไขตัวกรอง (ลองปรับตัวกรอง หรือปิดสวิตช์เพื่อดูตัวไม่เจอ)'
+      : 'ไม่มีไอดีตัวไม่เจอที่ตรงเงื่อนไข';
+    tr.innerHTML = `<td colspan="7" class="muted" style="text-align:center;padding:18px">${msg}</td>`;
+    tb.appendChild(tr);
+  }
+  shown.forEach(r => {
+    const tr = document.createElement('tr');
+    const rk = accRowKey(r);
+    const checked = window.ACC_SEL && window.ACC_SEL.has(rk) ? 'checked' : '';
+    const disp = r.display_name || r.uid || r.name || '-';
+    const subParts = [];
+    if (r.uid && !disp.includes(r.uid)) subParts.push(`UID: ${r.uid}`);
+    if (r.mid) subParts.push(r.mid);
+    if (r.name && r.name !== disp) subParts.push(r.name);
+    const subLine = subParts.length
+      ? `<div class="muted" style="font-size:11px;margin-top:2px">${_escHtml(subParts.slice(0, 2).join(' · '))}</div>`
+      : '';
+
+    const hc = r.hit_count || (r.matched_heroes || []).length || (r.hit ? 1 : 0);
+    let heroHtml = '<span class="muted">ไม่เจอ</span>';
+    if (r.hit){
+      const pills = (r.matched_heroes || []).map(h => {
+        const info = _accHeroInfo(h);
+        const gr = info.grade ? ` <span class="muted">★${info.grade}</span>` : '';
+        return info.img
+          ? `<span class="pill g" style="padding:2px 8px 2px 2px;margin:2px 2px 2px 0"><img src="${info.img}" style="width:20px;height:20px;border-radius:50%;vertical-align:middle;margin-right:3px">${_escHtml(info.name)}${gr}</span>`
+          : `<span class="pill g" style="margin:2px 2px 2px 0">${_escHtml(info.name)}${gr}</span>`;
+      }).join('');
+      const badge = hc >= 2
+        ? `<span class="pill" style="background:#fef3c7;color:#b45309;font-weight:700;margin-right:4px">★ ${hc} ตัว</span>`
+        : '';
+      heroHtml = badge + (pills || '<span class="pill g">★ HIT</span>');
+    }
+
+    const dlUrl = r.xml_rel
+      ? `/api/xml?path=${encodeURIComponent(r.xml_rel)}`
+      : `/api/xml?name=${encodeURIComponent(r.file_stem || r.name)}`;
+    const xmlCell = (r.xml_exists || r.has_xml)
+      ? `<a href="${dlUrl}" class="pill g" title="ดาวน์โหลดไฟล์ XML">⬇ XML</a>`
+      : '<span class="pill r">none</span>';
+
+    const rkAttr = _escHtml(rk);
+    const nameEsc = _escHtml(r.name || '');
     tr.innerHTML = `
-      <td><input type="checkbox" class="acc-chk" data-name="${r.name}" ${checked} onclick="toggleAccount('${r.name}', this.checked)"></td>
-      <td><b>${r.name}</b></td>
-      <td class="muted">${r.mid||''}</td>
-      <td>${r.level||0}</td>
-      <td><span class="pill ${r.type==='GUEST'?'b':'g'}">${r.type||'?'}</span></td>
-      <td class="muted">${r.last_stage||''}</td>
-      <td>${r.xml_exists? '<a href="/api/xml?name='+encodeURIComponent(r.name)+'" class="pill g">download</a>' : '<span class="pill r">none</span>'}</td>
-      <td>
-        <button class="small" onclick="statusOne('${r.name}')">status</button>
-        <button class="small ghost" onclick="claimOne('${r.name}')">claim</button>
-        <button class="small danger" onclick="deleteOne('${r.name}')">ลบ</button>
+      <td><input type="checkbox" class="acc-chk" data-key="${rkAttr}" ${checked} onchange="toggleAccount(this.dataset.key, this.checked)"></td>
+      <td><b>${_escHtml(disp)}</b>${subLine}</td>
+      <td>${heroHtml}</td>
+      <td>${r.level || 0}</td>
+      <td class="muted" style="white-space:nowrap;font-size:12px">${_escHtml(_fmtAccTime(r.saved_at))}</td>
+      <td>${xmlCell}</td>
+      <td style="white-space:nowrap">
+        <button class="small" data-nm="${nameEsc}" onclick="statusOne(this.dataset.nm)">status</button>
+        <button class="small ghost" data-nm="${nameEsc}" onclick="claimOne(this.dataset.nm)">claim</button>
+        <button class="small danger" data-key="${rkAttr}" onclick="deleteOne(this.dataset.key)">ลบ</button>
       </td>`;
     tb.appendChild(tr);
-    const opt = document.createElement('option');
-    opt.value = r.name; opt.textContent = `${r.name} (lv${r.level||0})`;
-    sel.appendChild(opt);
+    if (sel){
+      const opt = document.createElement('option');
+      opt.value = r.name; opt.textContent = `${disp} (lv${r.level || 0})`;
+      sel.appendChild(opt);
+    }
   });
   if (filt.length > shown.length){
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td colspan="8" class="muted">แสดง ${shown.length} จาก ${filt.length} — พิมพ์ในช่องค้นหาเพื่อกรองที่เหลือ</td>`;
+    tr.innerHTML = `<td colspan="7" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (ปุ่ม "โหลดทั้งหมดที่กรอง" จะโหลดครบทั้ง ${filtXmlCount} ไฟล์)</td>`;
     tb.appendChild(tr);
   }
-  if (cur) sel.value = cur;
+  if (sel && cur) sel.value = cur;
   updateSelCount();
 }
 
 window.ACC_SEL = window.ACC_SEL || new Set();
-function toggleAccount(name, on){
-  if (on) ACC_SEL.add(name); else ACC_SEL.delete(name);
+function toggleAccount(key, on){
+  if (on) ACC_SEL.add(key); else ACC_SEL.delete(key);
   updateSelCount();
 }
 function toggleAllAccounts(on){
-  document.querySelectorAll('.acc-chk').forEach(cb=>{
+  document.querySelectorAll('.acc-chk').forEach(cb => {
     cb.checked = on;
-    if (on) ACC_SEL.add(cb.dataset.name); else ACC_SEL.delete(cb.dataset.name);
+    if (on) ACC_SEL.add(cb.dataset.key); else ACC_SEL.delete(cb.dataset.key);
   });
   updateSelCount();
 }
 function updateSelCount(){
   const n = document.getElementById('sel-count');
   if (n) n.textContent = ACC_SEL.size;
+  const d = document.getElementById('sel-dl-count');
+  if (d) d.textContent = ACC_SEL.size;
+}
+async function _downloadZipFromItems(items, filename){
+  const withXml = (items || []).filter(r => r && (r.xml_exists || r.has_xml || r.xml_rel));
+  if (!withXml.length){ alert('ไม่มีไฟล์ XML ในรายการนี้'); return; }
+  const payload = {
+    filename: filename || `accounts_xml_${withXml.length}.zip`,
+    items: withXml.map(r => ({name: r.name || '', file_stem: r.file_stem || '', xml_rel: r.xml_rel || ''})),
+  };
+  try{
+    const resp = await fetch('/api/zip_accounts', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok){
+      let msg = 'ดาวน์โหลด ZIP ไม่สำเร็จ';
+      try { const j = await resp.json(); if (j.err) msg = j.err; } catch(e){}
+      alert(msg);
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = payload.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }catch(e){
+    alert('ดาวน์โหลด ZIP ผิดพลาด: ' + e);
+  }
+}
+async function downloadFilteredZip(){
+  const hitMode = !!document.getElementById('acc-hit-mode')?.checked;
+  const minHit = hitMode ? (parseInt(document.getElementById('acc-min-hit')?.value || '0', 10) || 0) : 0;
+  const hero = hitMode ? (document.getElementById('acc-hero')?.value || '').replace(/[^a-z0-9ก-๙_-]+/gi, '') : '';
+  const tag = hitMode ? (`hit${minHit >= 2 ? '_' + minHit + 'plus' : ''}${hero ? '_' + hero : ''}`) : 'miss';
+  await _downloadZipFromItems(ACC_FILT, `${tag}_xml_${ACC_FILT.length}.zip`);
+}
+async function downloadSelectedZip(){
+  if (!ACC_SEL.size){ alert('ยังไม่ได้ติ๊กบัญชีที่จะโหลด'); return; }
+  const items = Array.from(ACC_SEL).map(k => ACC_BY_KEY[k]).filter(Boolean);
+  await _downloadZipFromItems(items, `selected_xml_${items.length}.zip`);
 }
 async function deleteSelected(){
   if (!ACC_SEL.size){ alert('ยังไม่ติ๊กเลย'); return; }
   if (!confirm(`ลบ ${ACC_SEL.size} บัญชี? (ลบไฟล์ xml ด้วย)`)) return;
-  const names = Array.from(ACC_SEL);
-  for (const nm of names){
-    await API.post('/api/delete', {name: nm});
-  }
+  const items = Array.from(ACC_SEL).map(k => {
+    const r = ACC_BY_KEY[k];
+    return r ? {name: r.name, file_stem: r.file_stem, xml_rel: r.xml_rel} : {name: k};
+  });
+  await API.post('/api/delete_batch', {items});
   ACC_SEL.clear();
   updateSelCount();
+  _accSig = '';
   loadAccounts();
 }
 
@@ -871,10 +1110,20 @@ async function statusOne(name){
   document.getElementById('jlog').textContent = JSON.stringify(d, null, 2);
 }
 
-async function deleteOne(name){
-  if (!confirm('ลบบัญชี ' + name + ' ?')) return;
-  const r = await API.post('/api/delete', {name});
-  if (r.err) alert(r.err); else loadAccounts();
+async function deleteOne(key){
+  const rec = (typeof ACC_BY_KEY !== 'undefined' && ACC_BY_KEY[key]) || null;
+  const label = rec ? (rec.display_name || rec.name || key) : key;
+  if (!confirm('ลบบัญชี ' + label + ' ?')) return;
+  const body = rec
+    ? {name: rec.name, file_stem: rec.file_stem, xml_rel: rec.xml_rel}
+    : {name: key};
+  const r = await API.post('/api/delete', body);
+  if (r.err) alert(r.err);
+  else {
+    ACC_SEL.delete(key);
+    _accSig = '';
+    loadAccounts();
+  }
 }
 async function claimOne(name){
   const r = await API.post('/api/claim', {name});
@@ -999,17 +1248,37 @@ async function runGacha(){
 }
 
 let CATALOG = null;
-let CAT_MAP = {};  // code(lower) -> unit
+let CAT_MAP = {};       // code(lower) -> unit
+let CAT_NAME_MAP = {};  // normalized name(lower alnum) -> unit
+function _normHeroKey(s){
+  return String(s || '').toLowerCase().replace(/[^a-z0-9ก-๙]+/g, '');
+}
 async function loadCatalog(){
   try{
     const c = await API.get('/api/catalog'); CATALOG = c;
     const list = (c.units||c.rangers||c||[]);
     CAT_MAP = {};
+    CAT_NAME_MAP = {};
     list.forEach(u=>{
-      if (u && u.code) CAT_MAP[String(u.code).toLowerCase()] = u;
+      if (!u) return;
+      if (u.code) CAT_MAP[String(u.code).toLowerCase()] = u;
+      for (const field of [u.name, u.title, u.en, u.th]){
+        const k = _normHeroKey(field);
+        if (k && !CAT_NAME_MAP[k]) CAT_NAME_MAP[k] = u;
+      }
     });
     renderChips();
+    if (ACCS && ACCS.length) renderAccounts();
   }catch(e){}
+}
+function unitForHero(code, rawName){
+  if (code){
+    const byCode = CAT_MAP[String(code).toLowerCase()];
+    if (byCode) return byCode;
+  }
+  const nk = _normHeroKey(rawName || code);
+  if (nk && CAT_NAME_MAP[nk]) return CAT_NAME_MAP[nk];
+  return null;
 }
 function nameFor(code){
   const u = CAT_MAP[String(code).toLowerCase()];
@@ -1152,10 +1421,11 @@ const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
                  'rr-workers','rr-per','rr-claim','rr-keep','rr-prefix','rr-pay',
                  'rr-keep-miss','rr-hit-only','rr-proxy-pool'];
 const CHK_IDS = ['chk-targets','chk-workers'];
+const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 function settingsSave(){
   try{
     const dump = {};
-    RR_IDS.concat(CHK_IDS).forEach(id=>{
+    RR_IDS.concat(CHK_IDS, ACC_IDS).forEach(id=>{
       const el = document.getElementById(id);
       if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
     });
@@ -1174,7 +1444,7 @@ function settingsHydrate(){
   }catch(e){}
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);

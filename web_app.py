@@ -439,46 +439,207 @@ def _acc_key(acc) -> str:
     return (acc.user_key or acc.name)
 
 
+_ACC_FILE_CACHE: dict[str, tuple[int, int, dict]] = {}
+_ACC_FILE_CACHE_LOCK = threading.Lock()
+_HIT_STEM_UID_RE = re.compile(r"\[([^\]]+)\]")
+
+
+def _parse_heroes_from_stem(stem: str) -> tuple[list[dict], str]:
+    """Extract hero names + UID from renamed HIT file stems like
+    ``Katsuki+AllMight+[20f5d515]+`` so accounts saved before JSON metadata
+    persistence still display their HIT heroes and counts accurately.
+    """
+    uid = ""
+    s = (stem or "").strip()
+    m = _HIT_STEM_UID_RE.search(s)
+    if m:
+        uid = m.group(1).strip()
+        prefix = s[:m.start()].strip("+_- ")
+    else:
+        prefix = s.strip("+_- ")
+    if not prefix or prefix.startswith("rr_") or prefix.startswith("guest_"):
+        return [], uid
+    if prefix.upper().startswith("HIT_"):
+        prefix = prefix[4:]
+    heroes = []
+    for part in prefix.split("+"):
+        p = part.strip(" _-")
+        if not p or p.upper() == "HIT":
+            continue
+        heroes.append({"code": "", "name": p})
+    return heroes, uid
+
+
+def _read_account_json_cached(fp: str) -> dict | None:
+    try:
+        st = os.stat(fp)
+    except OSError:
+        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    with _ACC_FILE_CACHE_LOCK:
+        cached = _ACC_FILE_CACHE.get(fp)
+        if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2]
+    try:
+        with open(fp, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return None
+    except Exception:
+        return None
+    with _ACC_FILE_CACHE_LOCK:
+        if len(_ACC_FILE_CACHE) > 25000:
+            _ACC_FILE_CACHE.clear()
+        _ACC_FILE_CACHE[fp] = (sig[0], sig[1], data)
+    return data
+
+
+def _normalize_hero_list(items) -> list[dict]:
+    out = []
+    for it in items or []:
+        if isinstance(it, dict):
+            code = str(it.get("code") or it.get("id") or "").strip()
+            name = str(it.get("name") or code).strip()
+            if not (code or name):
+                continue
+            entry = {"code": code, "name": name}
+            if it.get("grade"):
+                entry["grade"] = it.get("grade")
+            out.append(entry)
+        elif isinstance(it, str) and it.strip():
+            s = it.strip()
+            out.append({"code": s if re.match(r"^u\d+[a-z]-", s, re.I) else "", "name": s})
+    return out
+
+
 def _list_accounts() -> list[dict]:
     rows = []
     seen = set()
-    # walk main dir + all bucket subdirs (HIT, NORANDOM, CHECKED) so reroll/check
-    # accounts do not vanish after their files are moved out of accounts/ root.
-    for bucket, src_dir in (("", ACCOUNTS_DIR),
-                            ("HIT", HIT_DIR),
+    # Walk HIT first so HIT metadata wins over any stale copy in accounts/ root.
+    # Read JSON files directly (store.load() sanitizes +, [, ] into _ which made
+    # renamed HIT files like `Katsuki+[20f5d515]+.json` vanish completely!).
+    for bucket, src_dir in (("HIT", HIT_DIR),
+                            ("", ACCOUNTS_DIR),
                             ("NORANDOM", NORAND_DIR),
                             ("CHECKED", CHECKED_DIR)):
-        if not os.path.isdir(src_dir): continue
-        for entry in sorted(os.listdir(src_dir)):
+        if not os.path.isdir(src_dir):
+            continue
+        try:
+            entries = sorted(os.listdir(src_dir))
+        except OSError:
+            continue
+        xml_files_in_dir = {fn for fn in entries if fn.lower().endswith(".xml")}
+        seen_xml_in_dir = set()
+        for entry in entries:
             if not entry.endswith(".json") or entry.startswith("_"):
                 continue
-            try:
-                acc = store.load(entry[:-5], src_dir)
-            except Exception:
-                acc = None
-            if acc is None or not getattr(acc, "name", None):
+            stem = entry[:-5]
+            fp = os.path.join(src_dir, entry)
+            data = _read_account_json_cached(fp)
+            if not data:
                 continue
-            if acc.name in seen: continue
-            seen.add(acc.name)
-            # locate xml file wherever it lives
-            xml_candidates = [
-                os.path.join(src_dir, f"{acc.name}_LINE_COCOS_PREF_KEY.xml"),
-                _xml_path(acc.name),
-            ]
+            acc_name = str(data.get("name") or stem).strip()
+            dedup_key = f"{bucket}:{stem}" if bucket == "HIT" else acc_name
+            if dedup_key in seen or (acc_name in seen and bucket != "HIT"):
+                continue
+            seen.add(dedup_key)
+            seen.add(acc_name)
+
+            # Locate XML by recorded xml_file, exact file stem, or internal acc_name.
+            xml_candidates = []
+            if data.get("xml_file"):
+                xml_candidates.append(os.path.join(src_dir, os.path.basename(str(data["xml_file"]))))
+            xml_candidates.extend([
+                os.path.join(src_dir, f"{stem}_LINE_COCOS_PREF_KEY.xml"),
+                os.path.join(src_dir, f"{acc_name}_LINE_COCOS_PREF_KEY.xml"),
+                _xml_path(acc_name),
+            ])
             xml_fp = next((p for p in xml_candidates if os.path.exists(p)), "")
+            if xml_fp and os.path.dirname(xml_fp) == src_dir:
+                seen_xml_in_dir.add(os.path.basename(xml_fp))
+            xml_rel = os.path.relpath(xml_fp, ACCOUNTS_DIR).replace("\\", "/") if xml_fp else ""
+
+            is_hit = bool(data.get("hit")) or bucket == "HIT" or ("HIT" in stem.upper())
+            matched_heroes = _normalize_hero_list(data.get("matched_heroes"))
+            parsed_uid = ""
+            if is_hit and not matched_heroes:
+                matched_heroes, parsed_uid = _parse_heroes_from_stem(stem)
+            pulled_heroes = _normalize_hero_list(data.get("pulled_heroes"))
+            hit_count = int(data.get("hit_count") or len(matched_heroes) or (1 if is_hit else 0))
+
+            uid = str(data.get("uid") or data.get("rsn") or parsed_uid or "").strip()
+            display_name = str(data.get("display_name") or "").strip()
+            if not display_name:
+                if is_hit and matched_heroes:
+                    h_txt = " + ".join(h["name"] for h in matched_heroes)
+                    display_name = f"{h_txt} [{uid}]" if uid else h_txt
+                else:
+                    display_name = uid or acc_name
+
+            saved_at = str(data.get("reroll_at") or data.get("saved_at") or "").strip()
+            if not saved_at:
+                try:
+                    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(fp)))
+                except OSError:
+                    saved_at = ""
+
             rows.append({
-                "key": _acc_key(acc),
-                "user_key": acc.user_key,
-                "name": acc.name,
-                "mid": acc.mid,
-                "level": acc.level,
-                "type": acc.user_type,
-                "last_stage": acc.last_stage,
-                "saved_at": acc.saved_at,
+                "key": str(data.get("user_key") or acc_name),
+                "user_key": str(data.get("user_key") or ""),
+                "name": acc_name,
+                "file_stem": stem,
+                "uid": uid,
+                "display_name": display_name,
+                "mid": str(data.get("mid") or ""),
+                "level": int(data.get("level") or 0),
+                "type": str(data.get("user_type") or ""),
+                "last_stage": str(data.get("last_stage") or ""),
+                "saved_at": saved_at,
                 "bucket": bucket,
+                "hit": is_hit,
+                "hit_count": hit_count,
+                "matched_heroes": matched_heroes,
+                "pulled_count": len(pulled_heroes),
                 "has_xml": bool(xml_fp),
                 "xml_exists": bool(xml_fp),
+                "xml_rel": xml_rel,
             })
+
+        # Also surface orphan HIT XMLs that have no paired .json file.
+        if bucket == "HIT":
+            for fn in sorted(xml_files_in_dir - seen_xml_in_dir):
+                if not fn.endswith("_LINE_COCOS_PREF_KEY.xml"):
+                    continue
+                stem = fn[:-len("_LINE_COCOS_PREF_KEY.xml")]
+                xml_fp = os.path.join(src_dir, fn)
+                matched_heroes, parsed_uid = _parse_heroes_from_stem(stem)
+                xml_rel = os.path.relpath(xml_fp, ACCOUNTS_DIR).replace("\\", "/")
+                try:
+                    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(xml_fp)))
+                except OSError:
+                    saved_at = ""
+                h_txt = " + ".join(h["name"] for h in matched_heroes) or stem
+                rows.append({
+                    "key": stem,
+                    "user_key": "",
+                    "name": stem,
+                    "file_stem": stem,
+                    "uid": parsed_uid,
+                    "display_name": f"{h_txt} [{parsed_uid}]" if parsed_uid else h_txt,
+                    "mid": "",
+                    "level": 0,
+                    "type": "GUEST",
+                    "last_stage": "",
+                    "saved_at": saved_at,
+                    "bucket": "HIT",
+                    "hit": True,
+                    "hit_count": len(matched_heroes) or 1,
+                    "matched_heroes": matched_heroes,
+                    "pulled_count": 0,
+                    "has_xml": True,
+                    "xml_exists": True,
+                    "xml_rel": xml_rel,
+                })
     rows.sort(key=lambda r: r.get("saved_at") or "", reverse=True)
     return rows
 
@@ -487,18 +648,23 @@ def _resolve_name(key: str) -> str | None:
     if not key:
         return None
     for src_dir in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR, CHECKED_DIR):
-        if not os.path.isdir(src_dir): continue
-        for entry in sorted(os.listdir(src_dir)):
+        if not os.path.isdir(src_dir):
+            continue
+        try:
+            entries = sorted(os.listdir(src_dir))
+        except OSError:
+            continue
+        for entry in entries:
             if not entry.endswith(".json") or entry.startswith("_"):
                 continue
-            try:
-                acc = store.load(entry[:-5], src_dir)
-            except Exception:
-                acc = None
-            if acc is None or not getattr(acc, "name", None):
+            stem = entry[:-5]
+            data = _read_account_json_cached(os.path.join(src_dir, entry))
+            if not data:
                 continue
-            if _acc_key(acc) == key or acc.name == key or acc.user_key == key:
-                return acc.name
+            acc_name = str(data.get("name") or stem).strip()
+            user_key = str(data.get("user_key") or "").strip()
+            if key in (stem, acc_name, user_key, str(data.get("uid") or "")):
+                return acc_name
     return None
 
 
@@ -796,19 +962,50 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         except Exception:
             pass
 
-        hero_names = []
-        for m in (extra.get("matched") or []):
-            if isinstance(m, dict):
-                code = str(m.get("code") or "")
-                h = str(m.get("name") or "").strip()
+        def _resolve_hero(item) -> dict | None:
+            if isinstance(item, dict):
+                code = str(item.get("code") or item.get("id") or "").strip()
+                h = str(item.get("name") or "").strip()
                 if (not h or h == code) and code:
                     try:
                         rn = _cat.resolve_name(code) or {}
                         h = str(rn.get("en") or rn.get("th") or code).strip()
                     except Exception:
                         h = code
-            else:
-                h = str(m).strip()
+                if not (code or h):
+                    return None
+                rec = {"code": code, "name": h or code}
+                if item.get("grade"):
+                    rec["grade"] = item.get("grade")
+                return rec
+            s = str(item or "").strip()
+            if not s:
+                return None
+            h = s
+            code = s if re.match(r"^u\d+[a-z]-", s, re.I) else ""
+            if code:
+                try:
+                    rn = _cat.resolve_name(code) or {}
+                    h = str(rn.get("en") or rn.get("th") or code).strip()
+                except Exception:
+                    pass
+            return {"code": code, "name": h}
+
+        matched_norm = [x for x in (_resolve_hero(m) for m in (extra.get("matched") or [])) if x]
+        pulled_norm = [x for x in (_resolve_hero(p) for p in (extra.get("pulled") or [])) if x]
+        # Preserve duplicate HIT copies (e.g., 2x Izuku in one guest -> hit_count=2)
+        m_codes = {m["code"].lower() for m in matched_norm if m.get("code")}
+        m_names = {m["name"].lower() for m in matched_norm if m.get("name")}
+        matched_copies = [
+            p for p in pulled_norm
+            if (p.get("code") and p["code"].lower() in m_codes)
+            or (p.get("name") and p["name"].lower() in m_names)
+        ] if keep else []
+        saved_matched = matched_copies or (matched_norm if keep else [])
+
+        hero_names = []
+        for m in saved_matched:
+            h = m.get("name") or m.get("code") or ""
             if h and h not in hero_names:
                 hero_names.append(h)
 
@@ -828,16 +1025,43 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             if keep:
                 hero_slug = "+".join(_safe(h) for h in hero_names) or "HIT"
                 xml_base = f"{hero_slug}+[{_safe(game_uid)}]+" if game_uid else hero_slug
+            xml_exported = ""
             try:
                 xml = runner.export_xml(
                     name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
+                xml_exported = os.path.basename(xml)
                 extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR)
             except Exception as exc:
                 extra["xml_error"] = str(exc)[:120]
             try:
                 if os.path.exists(jpath):
                     json_name = f"{xml_base}.json" if keep else f"{name}.json"
-                    shutil.move(jpath, os.path.join(bucket, json_name))
+                    dest_json = os.path.join(bucket, json_name)
+                    try:
+                        with open(jpath, "r", encoding="utf-8") as fh:
+                            acc_data = json.load(fh)
+                        if not isinstance(acc_data, dict):
+                            acc_data = {"name": name}
+                    except Exception:
+                        acc_data = {"name": name}
+                    acc_data["hit"] = bool(keep)
+                    acc_data["hit_count"] = len(saved_matched) if keep else 0
+                    acc_data["matched_heroes"] = saved_matched
+                    acc_data["pulled_heroes"] = pulled_norm
+                    acc_data["uid"] = game_uid
+                    acc_data["display_name"] = extra["display_name"]
+                    if xml_exported:
+                        acc_data["xml_file"] = xml_exported
+                    acc_data["reroll_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    tmp_j = dest_json + ".tmp"
+                    with open(tmp_j, "w", encoding="utf-8") as fh:
+                        json.dump(acc_data, fh, ensure_ascii=False, indent=2)
+                    os.replace(tmp_j, dest_json)
+                    if os.path.abspath(jpath) != os.path.abspath(dest_json):
+                        try:
+                            os.remove(jpath)
+                        except OSError:
+                            pass
                     extra["json"] = os.path.join(tag, json_name)
             except Exception as exc:
                 extra["move_error"] = str(exc)[:120]
@@ -1960,18 +2184,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._zip_xml(ids)
 
         if path == "/api/zip_hit":
-            # zip every XML in HIT/ (or NORANDOM/ with ?src=norandom) — live during run
+            # zip every XML in HIT/ (or NORANDOM/ with ?src=norandom, or all with ?src=all)
             src = (q("src") or "hit").lower()
-            src_dir = HIT_DIR if src == "hit" else NORAND_DIR
+            if src == "all":
+                dirs = (HIT_DIR, NORAND_DIR, ACCOUNTS_DIR)
+                label = "all"
+            elif src == "norandom":
+                dirs = (NORAND_DIR,)
+                label = "norandom"
+            else:
+                dirs = (HIT_DIR,)
+                label = "hit"
             buf = io.BytesIO()
             count = 0
+            used_names = set()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                if os.path.isdir(src_dir):
+                for src_dir in dirs:
+                    if not os.path.isdir(src_dir):
+                        continue
                     for fn in sorted(os.listdir(src_dir)):
-                        if fn.lower().endswith(".xml"):
-                            zf.write(os.path.join(src_dir, fn), arcname=fn)
-                            count += 1
-            label = "hit" if src == "hit" else "norandom"
+                        if not fn.lower().endswith(".xml"):
+                            continue
+                        arc = fn
+                        if arc in used_names:
+                            base, ext = os.path.splitext(fn)
+                            n = 2
+                            while f"{base}_{n}{ext}" in used_names:
+                                n += 1
+                            arc = f"{base}_{n}{ext}"
+                        used_names.add(arc)
+                        zf.write(os.path.join(src_dir, fn), arcname=arc)
+                        count += 1
             self._send(200, buf.getvalue(), "application/zip", headers={
                 "content-disposition":
                     f'attachment; filename="{label}_xml_{count}.zip"'})
@@ -2223,19 +2466,97 @@ class Handler(BaseHTTPRequestHandler):
             db[cid] = rec; _checked_db_save(db)
             self._send(200, _json({"ok": True, "rec": rec})); return
 
-        if path == "/api/delete":
-            name = str(body.get("name") or "").strip()
-            if not name:
-                self._send(400, _json({"err": "need name"})); return
+        if path in ("/api/delete", "/api/delete_batch"):
+            items = body.get("items") if path == "/api/delete_batch" else [body]
+            if not isinstance(items, list) or not items:
+                self._send(400, _json({"err": "need name or items"})); return
+            acc_root = os.path.realpath(ACCOUNTS_DIR)
             removed = []
-            for sub in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR):
-                for fn in (f"{name}.json", f"{name}_LINE_COCOS_PREF_KEY.xml",
-                           f"{name}_Cocos2dxPrefsFile.xml"):
-                    fp = os.path.join(sub, fn)
-                    if os.path.exists(fp):
-                        try: os.remove(fp); removed.append(os.path.relpath(fp, ACCOUNTS_DIR))
-                        except Exception: pass
+            for it in items:
+                if isinstance(it, str):
+                    it = {"name": it}
+                if not isinstance(it, dict):
+                    continue
+                stems = []
+                for k in ("name", "file_stem"):
+                    v = str(it.get(k) or "").strip()
+                    if v and v not in stems:
+                        stems.append(v)
+                for sub in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR, CHECKED_DIR):
+                    for st in stems:
+                        for fn in (f"{st}.json", f"{st}_LINE_COCOS_PREF_KEY.xml",
+                                   f"{st}_Cocos2dxPrefsFile.xml"):
+                            fp = os.path.join(sub, fn)
+                            if os.path.exists(fp):
+                                try:
+                                    os.remove(fp)
+                                    removed.append(os.path.relpath(fp, ACCOUNTS_DIR))
+                                except Exception:
+                                    pass
+                xrel = str(it.get("xml_rel") or "").strip()
+                if xrel:
+                    cand = os.path.realpath(os.path.join(ACCOUNTS_DIR, xrel))
+                    if cand.startswith(acc_root + os.sep) and os.path.exists(cand):
+                        try:
+                            os.remove(cand)
+                            removed.append(os.path.relpath(cand, ACCOUNTS_DIR))
+                        except Exception:
+                            pass
             self._send(200, _json({"ok": True, "removed": removed})); return
+
+        if path == "/api/zip_accounts":
+            items = body.get("items") or []
+            if not isinstance(items, list):
+                self._send(400, _json({"err": "need items list"})); return
+            raw_fn = str(body.get("filename") or "accounts_xml").strip()
+            safe_fn = re.sub(r"[^A-Za-z0-9ก-๙_\-\.]+", "_", raw_fn).strip("._") or "accounts_xml"
+            if not safe_fn.lower().endswith(".zip"):
+                safe_fn += ".zip"
+            acc_root = os.path.realpath(ACCOUNTS_DIR)
+            buf = io.BytesIO()
+            count = 0
+            used_names = set()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for it in items:
+                    if isinstance(it, str):
+                        it = {"xml_rel": it, "name": it}
+                    if not isinstance(it, dict):
+                        continue
+                    fp = ""
+                    xrel = str(it.get("xml_rel") or "").strip()
+                    if xrel:
+                        cand = os.path.realpath(os.path.join(ACCOUNTS_DIR, xrel))
+                        if cand.startswith(acc_root + os.sep) and os.path.isfile(cand):
+                            fp = cand
+                    if not fp:
+                        for st in (str(it.get("file_stem") or "").strip(), str(it.get("name") or "").strip()):
+                            if not st:
+                                continue
+                            for sub in (HIT_DIR, NORAND_DIR, ACCOUNTS_DIR, CHECKED_DIR):
+                                cand = os.path.join(sub, f"{st}_LINE_COCOS_PREF_KEY.xml")
+                                if os.path.isfile(cand):
+                                    fp = cand
+                                    break
+                            if fp:
+                                break
+                    if not fp:
+                        continue
+                    fn = os.path.basename(fp)
+                    arc = fn
+                    if arc in used_names:
+                        base, ext = os.path.splitext(fn)
+                        n = 2
+                        while f"{base}_{n}{ext}" in used_names:
+                            n += 1
+                        arc = f"{base}_{n}{ext}"
+                    used_names.add(arc)
+                    zf.write(fp, arcname=arc)
+                    count += 1
+            if not count:
+                self._send(404, _json({"ok": False, "err": "ไม่พบไฟล์ XML ในรายการที่เลือก"})); return
+            self._send(200, buf.getvalue(), "application/zip", headers={
+                "content-disposition": f'attachment; filename="{safe_fn}"'})
+            return
 
         if path == "/api/create":
             count = int(body.get("count") or 1)

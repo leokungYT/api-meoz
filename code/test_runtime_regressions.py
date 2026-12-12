@@ -2648,7 +2648,69 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         connect_calls = [c for c in calls if c[0] == 'connect']
         self.assertEqual(connect_calls, [('connect', 'fiji'), ('connect', 'fiji')])
 
+    def test_list_accounts_reads_renamed_hit_files_and_hero_history(self):
+        import json, re
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('_ACC_FILE_CACHE:')
+        end = src.index('\n# ---------- jobs ----------', start)
+        with tempfile.TemporaryDirectory() as tmp:
+            hit_dir = os.path.join(tmp, 'HIT')
+            norand_dir = os.path.join(tmp, 'NORANDOM')
+            checked_dir = os.path.join(tmp, 'CHECKED')
+            os.makedirs(hit_dir, exist_ok=True)
+            os.makedirs(norand_dir, exist_ok=True)
+            # 1) New enriched HIT file with 2 matched heroes (Izuku + Katsuki)
+            stem1 = 'Izuku+Katsuki+[20f5d515]+'
+            with open(os.path.join(hit_dir, f'{stem1}.json'), 'w', encoding='utf-8') as f:
+                json.dump({
+                    'name': 'rr_100_001',
+                    'uid': '20f5d515',
+                    'hit': True,
+                    'hit_count': 2,
+                    'matched_heroes': [
+                        {'code': 'u1794e-iz', 'name': 'Izuku', 'grade': 8},
+                        {'code': 'u1795e-ka', 'name': 'Katsuki', 'grade': 8},
+                    ],
+                    'xml_file': f'{stem1}_LINE_COCOS_PREF_KEY.xml',
+                    'level': 3,
+                }, f)
+            with open(os.path.join(hit_dir, f'{stem1}_LINE_COCOS_PREF_KEY.xml'), 'w', encoding='utf-8') as f:
+                f.write('<map/>')
+            # 2) Legacy renamed HIT file without matched_heroes in JSON
+            stem2 = 'AllMight+Izuku+[abcd1234]+'
+            with open(os.path.join(hit_dir, f'{stem2}.json'), 'w', encoding='utf-8') as f:
+                json.dump({'name': 'rr_100_002', 'rsn': 'abcd1234', 'level': 3}, f)
+            with open(os.path.join(hit_dir, f'{stem2}_LINE_COCOS_PREF_KEY.xml'), 'w', encoding='utf-8') as f:
+                f.write('<map/>')
+            # 3) Non-HIT account in NORANDOM
+            with open(os.path.join(norand_dir, 'rr_100_003.json'), 'w', encoding='utf-8') as f:
+                json.dump({'name': 'rr_100_003', 'hit': False, 'level': 3}, f)
+
+            ns = {
+                'os': os, 're': re, 'json': json, 'time': __import__('time'),
+                'threading': __import__('threading'),
+                'ACCOUNTS_DIR': tmp, 'HIT_DIR': hit_dir,
+                'NORAND_DIR': norand_dir, 'CHECKED_DIR': checked_dir,
+                '_xml_path': lambda n: os.path.join(tmp, f'{n}_LINE_COCOS_PREF_KEY.xml'),
+            }
+            exec(src[start:end], ns)
+            rows = ns['_list_accounts']()
+            by_name = {r['name']: r for r in rows}
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(by_name['rr_100_001']['hit'])
+            self.assertEqual(by_name['rr_100_001']['hit_count'], 2)
+            self.assertTrue(by_name['rr_100_001']['xml_exists'])
+            self.assertEqual(by_name['rr_100_001']['xml_rel'], f'HIT/{stem1}_LINE_COCOS_PREF_KEY.xml')
+            # Legacy HIT file parsed from stem
+            self.assertTrue(by_name['rr_100_002']['hit'])
+            self.assertEqual(by_name['rr_100_002']['hit_count'], 2)
+            self.assertEqual([h['name'] for h in by_name['rr_100_002']['matched_heroes']], ['AllMight', 'Izuku'])
+            # Miss account
+            self.assertFalse(by_name['rr_100_003']['hit'])
+            self.assertEqual(by_name['rr_100_003']['hit_count'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
