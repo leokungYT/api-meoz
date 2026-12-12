@@ -2733,8 +2733,45 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             self.assertFalse(by_name['rr_100_003']['hit'])
             self.assertEqual(by_name['rr_100_003']['hit_count'], 0)
 
+    def test_login_batch_filename_zip_and_missions(self):
+        import io, re, zipfile
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('_TK_RB_PREFIX_RE =')
+        end = src.index('\ndef _login_run_one(', start)
+        ns = {'os': os, 're': re, 'io': io, 'zipfile': zipfile, 'json': __import__('json'),
+              'time': __import__('time'), 'uuid': __import__('uuid'),
+              'threading': __import__('threading'), 'LOGIN_LOCK': __import__('threading').Lock(),
+              'LOGIN_DIR': '', 'LOGIN_DB': '', '_parse_pref_xml': lambda s: None}
+        exec(src[start:end], ns)
+        fmt = ns['_format_login_xml_name']
+        self.assertEqual(fmt('Izuku_[911c282a].xml', 25, 300), '25Tk_300Rb_Izuku_[911c282a].xml')
+        # Re-running updates prefix cleanly instead of stacking
+        self.assertEqual(fmt('25Tk_300Rb_Izuku_[911c282a].xml', 40, 500), '40Tk_500Rb_Izuku_[911c282a].xml')
+        # rename=False keeps original filename
+        self.assertEqual(fmt('Izuku.xml', 25, 300, rename=False), 'Izuku.xml')
+
+        # ZIP extraction skips __MACOSX and non-XML files
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, 'w') as zf:
+            zf.writestr('a/acc1.xml', '<map/>')
+            zf.writestr('__MACOSX/._acc1.xml', 'junk')
+            zf.writestr('readme.txt', 'ignore')
+        extracted = ns['_login_extract_zip'](zbuf.getvalue())
+        self.assertEqual(extracted, [('acc1.xml', '<map/>')])
+
+        # Mission collector picks only completed & unreceived missions
+        nos = ns['_collect_claimable_missions']({
+            'daily': [
+                {'missionNo': 101, 'missionComplete': True, 'receiveReward': False},
+                {'missionNo': 102, 'missionComplete': True, 'receiveReward': True},
+                {'missionNo': 103, 'missionComplete': False, 'receiveReward': False},
+            ]
+        })
+        self.assertEqual(nos, ['101'])
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

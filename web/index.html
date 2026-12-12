@@ -215,6 +215,10 @@
     <span class="ico">🎪</span>
     <span class="tt"><b>Auto Reroll</b><small>สุ่มกาชาวน + match เป้า</small></span>
   </button>
+  <button class="tab" data-tab="login" onclick="showTab('login')">
+    <span class="ico">🔑</span>
+    <span class="tt"><b>Login เข้าเกม</b><small>login สะสม + รับของ .xml/.zip</small></span>
+  </button>
   <button class="tab" data-tab="check" onclick="showTab('check')">
     <span class="ico">🦸</span>
     <span class="tt"><b>เช็ค hero</b><small>ลาก .xml → ตรวจตัวในทีม</small></span>
@@ -240,12 +244,12 @@
   .breadcrumbs .sep{color:#cbd5e1}
   .breadcrumbs .crumb-active{color:var(--acc);font-weight:600}
 
-  /* service picker as 4-col tile grid */
+  /* service picker as 5-col tile grid */
   nav#tabs{background:transparent;border:0 !important;padding:0;
-    position:static;display:grid;grid-template-columns:repeat(4,1fr);gap:12px;
+    position:static;display:grid;grid-template-columns:repeat(5,1fr);gap:12px;
     max-width:1240px;margin:16px auto 20px;padding:0 28px}
   nav#tabs button.tab{background:#fff;border:1px solid var(--line);border-radius:14px;
-    padding:16px 18px;cursor:pointer;display:flex;gap:12px;align-items:center;
+    padding:16px 16px;cursor:pointer;display:flex;gap:11px;align-items:center;
     box-shadow:0 1px 2px rgba(15,23,42,.03);transition:.15s;
     text-align:left;font-size:14px;font-weight:500;color:#0f172a;
     border-bottom:1px solid var(--line);margin-bottom:0;transform:none;letter-spacing:.005em}
@@ -259,19 +263,30 @@
   nav#tabs .tt{display:flex;flex-direction:column;gap:2px;min-width:0}
   nav#tabs .tt b{font-size:14px;font-weight:700;color:#0f172a;letter-spacing:.005em}
   nav#tabs .tt small{font-size:11.5px;color:var(--mut);font-weight:400}
-  @media(max-width:1000px){nav#tabs{grid-template-columns:repeat(2,1fr)}}
-  @media(max-width:560px){nav#tabs{grid-template-columns:1fr}}
+  @media(max-width:1100px){nav#tabs{grid-template-columns:repeat(3,1fr)}}
+  @media(max-width:700px){nav#tabs{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:500px){nav#tabs{grid-template-columns:1fr}}
 
   /* let main+section breathe inside wrap */
   main,section{max-width:1240px;margin-left:auto;margin-right:auto}
   /* hide every card that isn't on the current tab */
   body[data-tab="create"]   [data-page]:not([data-page="create"])  {display:none !important}
   body[data-tab="reroll"]   [data-page]:not([data-page="reroll"])  {display:none !important}
+  body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
   body[data-tab="check"]    [data-page]:not([data-page="check"])   {display:none !important}
   body[data-tab="accounts"] [data-page]:not([data-page="accounts"]){display:none !important}
   body[data-tab="create"]   main{grid-template-columns:1fr}
+  body[data-tab="login"]    main{display:none}
   body[data-tab="check"]    main{display:none}
   body[data-tab="accounts"] main{grid-template-columns:1fr}
+  .lg-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
+  @media(max-width:920px){.lg-grid{grid-template-columns:1fr}}
+  #lg-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
+  #lg-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
+  #lg-drop.drag svg{stroke:#3b82f6}
+  .lg-step{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;color:#334155}
+  .lg-step b.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
+    border-radius:50%;background:#eff6ff;color:#2563eb;font-size:12px;flex:0 0 22px}
 </style>
 
 <main>
@@ -582,6 +597,162 @@
       </table>
     </div>
     <div id="chk-status" class="muted" style="margin-top:6px">ยังไม่มีไฟล์</div>
+  </div>
+</section>
+
+<section style="padding:0 28px 28px">
+  <div data-page="login">
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">🔑 อัปโหลดไอดี Login เข้าเกม</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">รองรับไฟล์ .xml (หลายไฟล์) หรือ .zip — กดโยนไฟล์แล้วระบบเข้าเกมให้ทันที</div>
+          </div>
+          <span class="pill b" id="lg-queue-badge">0 ไอดี</span>
+        </div>
+
+        <label id="lg-drop" for="lg-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:30px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 17l-5-5-5 5"/><path d="M12 12v9"/>
+            <path d="M20.4 14.5a5 5 0 0 0-3.4-8.5h-.7A7 7 0 1 0 4 15.3"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#1d4ed8">ลากไฟล์มาวาง หรือกดเลือกไฟล์ (.xml / .zip)</div>
+          <div id="lg-drop-hint" style="font-size:12px;color:#64748b">รับไฟล์กลับเป็น ZIP พร้อมชื่อที่อัปเดตยอดตั๋ว/รูบี้แล้ว · คงเนื้อหา XML เดิม 100%</div>
+          <input id="lg-file" type="file" accept=".xml,.zip" multiple style="display:none">
+        </label>
+
+        <div class="row" style="gap:8px;margin-top:12px">
+          <button type="button" class="small" style="flex:1;margin:0;background:#0ea5e9;color:#fff" onclick="lgApplyPreset('fast')"
+                  title="เข้าเกมยืนยัน /home + รับ Popup หน้าแรกแล้วออกทันที (ไวที่สุด ~1-2 วิ/ไอดี)">
+            ⚡ โหมดไว (Login สะสม + Popup เท่านั้น)
+          </button>
+          <button type="button" class="small" style="flex:1;margin:0;background:#16a34a;color:#fff" onclick="lgApplyPreset('full')"
+                  title="เข้าเกม + รับ Popup + 7 วัน + ภารกิจ + กล่องจดหมาย + เช็คยอดตั๋ว/รูบี้">
+            🎁 โหมดรับของครบทุกหน้า
+          </button>
+        </div>
+
+        <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
+          <div style="font-weight:600;font-size:12.5px;color:#334155;margin-bottom:8px">ตัวเลือกการทำงาน (เปิด-ปิดได้อิสระ)</div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
+            <label class="sw" title="ยิงรับ Popup รางวัลหน้าแรกทุกโค้ดที่เปิดอยู่">
+              <input type="checkbox" id="lg-claim-popup" checked><i></i>
+              <span>รับ Popup รางวัลหน้าแรก</span>
+            </label>
+            <label class="sw" title="รับรางวัลล็อกอิน 7 วันที่ปลดล็อกแล้ว (attendance + daily + final)">
+              <input type="checkbox" id="lg-claim-7day"><i></i>
+              <span>รับของ 7 วัน</span>
+            </label>
+            <label class="sw" title="รับภารกิจที่สำเร็จแล้วในหน้า Mission">
+              <input type="checkbox" id="lg-claim-missions"><i></i>
+              <span>รับภารกิจ (Missions)</span>
+            </label>
+            <label class="sw" title="รับของทั้งหมดในกล่องจดหมาย (Giftbox)">
+              <input type="checkbox" id="lg-claim-giftbox"><i></i>
+              <span>รับของในกล่องจดหมาย</span>
+            </label>
+            <label class="sw" title="อ่านยอดตั๋ว/รูบี้ล่าสุดและตั้งชื่อไฟล์เป็น {Tk}Tk_{Rb}Rb_ชื่อเดิม.xml">
+              <input type="checkbox" id="lg-check-balance" checked><i></i>
+              <span>เช็คยอด ตั๋ว/รูบี้ + ตั้งชื่อไฟล์</span>
+            </label>
+            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อยิงพร้อมกันเร็วสุด">
+              <input type="checkbox" id="lg-proxy-pool"><i></i>
+              <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
+            </label>
+          </div>
+          <div class="row" style="gap:8px;margin-top:10px">
+            <div style="flex:1">
+              <label>Workers (พร้อมกัน 1–128)</label>
+              <input id="lg-workers" type="number" min="1" max="128" value="10">
+            </div>
+            <div style="flex:2">
+              <label>Popup Codes (คั่นด้วย ,)</label>
+              <input id="lg-popup-codes" value="8240,8241,8242,8255,8256,8264,8297" placeholder="8240,8241,8297">
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:170px;margin:0" onclick="lgStartRun(false)">▶ เริ่ม Login (รายการรอ/พลาด)</button>
+          <button class="small ghost" style="flex:1;min-width:130px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="lgStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="flex:1;min-width:150px;margin:0;background:#16a34a;color:#fff" onclick="lgDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="lgClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="lg-status" class="muted" style="margin-top:8px;font-size:12.5px">พร้อมรับไฟล์ .xml หรือ .zip</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="font-size:11px;font-weight:700;color:#2563eb;letter-spacing:.08em;text-transform:uppercase">HOW IT WORKS</div>
+          <h2 style="border:none;padding:4px 0 8px;margin:0">ทำอะไรให้บ้าง</h2>
+          <div class="lg-step"><b class="num">1</b><div><b>ล็อกอินและยืนยันเข้าเกมจริง</b> — ยิง <code>/home/raw</code> + <code>/home</code> + <code>/attendance/cbu</code> ตรวจว่าได้ <code>rsn</code>/LV จริง 100% แล้วรับ <b>Popup รางวัลหน้าแรก</b></div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>รับของ 7 วันที่ปลดล็อกแล้ว</b> — เก็บวันล็อกอิน + มิชชัน 7 วัน (เปิด-ปิดได้)</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>รับภารกิจ (Missions)</b> — เก็บภารกิจที่สำเร็จแล้ว (เปิด-ปิดได้)</div></div>
+          <div class="lg-step"><b class="num">4</b><div><b>รับของในกล่องจดหมาย + ตรวจยอดตั๋ว / รูบี้ล่าสุด</b> — กดรับ <code>giftbox</code> แล้วอัปเดตยอดลงชื่อไฟล์ให้ทันที</div></div>
+          <div class="muted" style="font-size:11.5px;margin-top:8px">
+            * โหมดไว (ปิด 7วัน/ภารกิจ/กล่องจดหมาย) จะเข้าเกมยืนยันหน้าหลัก + รับ Popup แล้วออกทันที (~1–2 วินาที/ไอดี)
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:11px;font-weight:700;color:#16a34a;letter-spacing:.08em;text-transform:uppercase">YOUR DOWNLOAD</div>
+          <h2 style="border:none;padding:4px 0 8px;margin:0">ชื่อไฟล์พร้อมใช้งาน</h2>
+          <div style="padding:10px 12px;border-radius:10px;background:#f1f5f9;border:1px solid var(--line);font-family:monospace;font-size:13px;color:#0f172a">
+            100Tk_12000Rb_ชื่อเดิม.xml
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:8px">
+            ตั๋ว → รูบี้ → ชื่อเดิม · คงเนื้อหา XML เดิม 100% · ถ้ามี <code>Tk_Rb_</code> เดิมจะอัปเดตยอดไม่เติมซ้ำ · ไฟล์ที่ล้มเหลวแยกไว้ในโฟลเดอร์ <code>failed/</code> พร้อมไฟล์ <code>report.txt</code>
+          </div>
+        </div>
+
+        <div class="card">
+          <div id="lg-prog-wrap" style="margin-bottom:10px">
+            <div class="flex" style="justify-content:space-between;font-size:12.5px;margin-bottom:4px">
+              <b id="lg-prog-txt">0 / 0</b>
+              <span id="lg-prog-rate" class="muted"></span>
+            </div>
+            <div style="height:9px;background:#e2e8f0;border-radius:999px;overflow:hidden">
+              <div id="lg-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#16a34a);transition:.25s"></div>
+            </div>
+          </div>
+          <div class="stats" style="margin:0;grid-template-columns:repeat(4,1fr)">
+            <div class="stat"><div class="n" id="lg-st-total">0</div><div class="l">ทั้งหมด</div></div>
+            <div class="stat"><div class="n" id="lg-st-ok" style="color:#16a34a">0</div><div class="l">เข้าเกมแล้ว</div></div>
+            <div class="stat"><div class="n" id="lg-st-fail" style="color:#dc2626">0</div><div class="l">ล้มเหลว</div></div>
+            <div class="stat"><div class="n" id="lg-st-pend" style="color:#64748b">0</div><div class="l">รอคิว</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+        <h2 style="border:none;padding:0;margin:0">📋 ผลการ Login เข้าเกม (<span id="lg-tbl-count">0</span>)</h2>
+        <input id="lg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / สถานะ..." style="width:260px" oninput="renderLoginBatch()">
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr>
+            <th>ไฟล์ (ชื่อใหม่หลังอัปเดต)</th>
+            <th>UID (rsn)</th>
+            <th>สถานะเข้าเกม</th>
+            <th>LV</th>
+            <th>🎫 ตั๋ว</th>
+            <th>💎 รูบี้</th>
+            <th>รับของแล้ว</th>
+            <th>เวลา</th>
+            <th>.xml</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="lg-tbody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -1452,10 +1623,12 @@ const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
                  'rr-keep-miss','rr-hit-only','rr-proxy-pool'];
 const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
+const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
+                 'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-codes'];
 function settingsSave(){
   try{
     const dump = {};
-    RR_IDS.concat(CHK_IDS, ACC_IDS).forEach(id=>{
+    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS).forEach(id=>{
       const el = document.getElementById(id);
       if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
     });
@@ -1474,7 +1647,7 @@ function settingsHydrate(){
   }catch(e){}
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS, ACC_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);
@@ -1724,19 +1897,268 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); }
+function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); }
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', login:'Login เข้าเกม', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
 }
 showTab(localStorage.getItem('activeTab') || 'create');
+
+// ---------- Login Batch (fast XML/ZIP login + popup + optional full claim) ----------
+let LG_ROWS = [];
+let _lgSig = '';
+let _lgPollTimer = null;
+
+function lgApplyPreset(mode){
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+  if (mode === 'fast'){
+    set('lg-claim-popup', true);
+    set('lg-claim-7day', false);
+    set('lg-claim-missions', false);
+    set('lg-claim-giftbox', false);
+    set('lg-check-balance', true);
+  } else {
+    set('lg-claim-popup', true);
+    set('lg-claim-7day', true);
+    set('lg-claim-missions', true);
+    set('lg-claim-giftbox', true);
+    set('lg-check-balance', true);
+  }
+  settingsSave();
+  const st = document.getElementById('lg-status');
+  if (st) st.textContent = mode === 'fast'
+    ? '⚡ ตั้งค่าเป็นโหมดไวแล้ว: ยืนยันเข้าเกม + รับ Popup หน้าแรก + เช็คยอด (ออกทันที)'
+    : '🎁 ตั้งค่าเป็นโหมดรับของครบแล้ว: Popup + 7 วัน + ภารกิจ + กล่องจดหมาย + เช็คยอด';
+}
+
+function _readFileAsBase64(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const res = String(fr.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    fr.onerror = () => reject(fr.error || new Error('read failed'));
+    fr.readAsDataURL(file);
+  });
+}
+
+async function lgHandleFiles(files){
+  const list = Array.from(files || []).filter(f => /\.(xml|zip)$/i.test(f.name));
+  if (!list.length){ alert('กรุณาเลือกไฟล์ .xml หรือ .zip'); return; }
+  const st = document.getElementById('lg-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/login_batch/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){
+          added += (r.added || 0);
+          failed += (r.failed ? r.failed.length : 0);
+        } else {
+          failed += 1;
+        }
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/login_batch/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){
+      failed += 1;
+    }
+  }
+  _lgSig = '';
+  await loadLoginBatch();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว ${added} ไอดี${failed ? ` (ไม่ผ่าน ${failed})` : ''} — กำลังเริ่ม Login อัตโนมัติ...`;
+  if (added > 0){
+    await lgStartRun(false);
+  }
+}
+
+async function lgStartRun(rerunAll){
+  const st = document.getElementById('lg-status');
+  const payload = {
+    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('lg-workers')?.value || '10', 10) || 10)),
+    use_proxy_pool: !!document.getElementById('lg-proxy-pool')?.checked,
+    claim_popup: !!document.getElementById('lg-claim-popup')?.checked,
+    claim_7day: !!document.getElementById('lg-claim-7day')?.checked,
+    claim_missions: !!document.getElementById('lg-claim-missions')?.checked,
+    claim_giftbox: !!document.getElementById('lg-claim-giftbox')?.checked,
+    check_balance: !!document.getElementById('lg-check-balance')?.checked,
+    popup_codes: (document.getElementById('lg-popup-codes')?.value || '').trim(),
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = 'กำลังเริ่มรัน Login เข้าเกม...';
+  const r = await API.post('/api/login_batch/run', payload);
+  if (!r.ok){
+    if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');
+    return;
+  }
+  if (!r.started){
+    if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องรัน';
+    return;
+  }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `กำลังรัน ${r.started} ไอดี (${payload.workers} workers${netNote})...`;
+  if (_lgPollTimer) clearInterval(_lgPollTimer);
+  _lgPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadLoginBatch();
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || r.started;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    const rate = (done / sec * 60).toFixed(1);
+    const pr = document.getElementById('lg-prog-rate');
+    if (pr) pr.textContent = `~${rate} ไอดี/นาที`;
+    if (st) st.textContent = `กำลังรัน ${done}/${tot} · ✔ เข้าเกมแล้ว ${p.hits||0} · ✕ ล้มเหลว ${p.misses||0} (~${rate}/นาที)`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_lgPollTimer);
+      _lgPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! เข้าเกมสำเร็จ ${res.ok||0} · ล้มเหลว ${res.fail||0} (กดปุ่ม "โหลด ZIP ทั้งหมด" ได้เลย)`;
+      _lgSig = '';
+      await loadLoginBatch();
+    }
+  }, 1200);
+}
+
+function lgDownloadZip(){
+  if (!LG_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการ'); return; }
+  window.location = '/api/login_batch/zip';
+}
+
+async function lgClearAll(){
+  if (!confirm('ล้างรายการ Login เข้าเกมทั้งหมด?')) return;
+  await API.post('/api/login_batch/clear', {});
+  _lgSig = '';
+  const st = document.getElementById('lg-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadLoginBatch();
+}
+
+async function lgDeleteOne(lid){
+  await API.post('/api/login_batch/delete', {id: lid});
+  _lgSig = '';
+  loadLoginBatch();
+}
+
+async function loadLoginBatch(){
+  try{
+    const d = await API.get('/api/login_batch/list');
+    const next = d.rows || [];
+    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.tickets}:${r.ruby}:${r.popups_ok}`).slice(0, 60).join(',');
+    LG_ROWS = next;
+    if (sig !== _lgSig){
+      _lgSig = sig;
+      renderLoginBatch();
+    }
+  }catch(e){}
+}
+
+function renderLoginBatch(){
+  const rows = LG_ROWS || [];
+  const okN = rows.filter(r => r.status === 'done' && r.entered_game).length;
+  const failN = rows.filter(r => r.status === 'error').length;
+  const pendN = rows.length - okN - failN;
+  const doneN = okN + failN;
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('lg-queue-badge', `${rows.length} ไอดี`);
+  setTxt('lg-st-total', rows.length);
+  setTxt('lg-st-ok', okN);
+  setTxt('lg-st-fail', failN);
+  setTxt('lg-st-pend', pendN);
+  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
+  setTxt('lg-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
+  const bar = document.getElementById('lg-prog-bar');
+  if (bar) bar.style.width = pct + '%';
+
+  const q = (document.getElementById('lg-q')?.value || '').toLowerCase().trim();
+  const filt = q ? rows.filter(r => {
+    const hay = [r.out_filename, r.filename, r.rsn, r.mid, r.status, r.error].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : rows;
+  setTxt('lg-tbl-count', filt.length);
+
+  const tb = document.getElementById('lg-tbody');
+  if (!tb) return;
+  if (!filt.length){
+    tb.innerHTML = '<tr><td colspan="10" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>';
+    return;
+  }
+  const shown = filt.slice(0, 200);
+  tb.innerHTML = shown.map(r => {
+    const isOk = r.status === 'done' && r.entered_game;
+    const stPill = isOk
+      ? '<span class="pill g">✔ เข้าเกมแล้ว</span>'
+      : r.status === 'error'
+        ? `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0, 28))}</span>`
+        : '<span class="pill">⏳ รอคิว</span>';
+    const claims = [];
+    if (r.popups_ok) claims.push(`popup:${r.popups_ok}`);
+    if (r.sevendays_ok) claims.push(`7d:${r.sevendays_ok}`);
+    if (r.missions_ok) claims.push(`mission:${r.missions_ok}`);
+    if (r.giftbox_ok) claims.push(`box:${r.giftbox_ok}`);
+    const claimTxt = claims.length ? claims.map(c => `<span class="pill b" style="margin-right:3px">${c}</span>`).join('') : '<span class="muted">-</span>';
+    const fnDisp = r.out_filename || r.filename || '-';
+    const fnSub = (r.out_filename && r.filename && r.out_filename !== r.filename)
+      ? `<div class="muted" style="font-size:11px">เดิม: ${_escHtml(r.filename)}</div>`
+      : '';
+    const tkTxt = (r.tickets != null) ? `<b>${r.tickets}</b>` : '<span class="muted">-</span>';
+    const rbTxt = (r.ruby != null) ? `<b>${r.ruby}</b>` : '<span class="muted">-</span>';
+    const msTxt = r.elapsed_ms ? `${(r.elapsed_ms/1000).toFixed(1)}s` : '-';
+    const lidEsc = _escHtml(r.id || '');
+    return `<tr>
+      <td><b>${_escHtml(fnDisp)}</b>${fnSub}</td>
+      <td style="font-family:monospace;font-size:12px">${_escHtml(r.rsn || '-')}</td>
+      <td>${stPill}</td>
+      <td>${r.level || '-'}</td>
+      <td>${tkTxt}</td>
+      <td>${rbTxt}</td>
+      <td>${claimTxt}</td>
+      <td class="muted" style="font-size:12px">${msTxt}</td>
+      <td><a class="pill g" href="/api/login_batch/xml?id=${encodeURIComponent(r.id)}" title="โหลดไฟล์ .xml">⬇</a></td>
+      <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${lidEsc}" onclick="lgDeleteOne(this.dataset.id)">✕</button></td>
+    </tr>`;
+  }).join('') + (filt.length > shown.length
+    ? `<tr><td colspan="10" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (กด "โหลด ZIP ทั้งหมด" จะได้ครบทุกไฟล์)</td></tr>`
+    : '');
+}
+
+(function wireLoginDrop(){
+  const z = document.getElementById('lg-drop');
+  const inp = document.getElementById('lg-file');
+  if (!z || !inp) return;
+  inp.addEventListener('change', () => {
+    const fs = Array.from(inp.files || []);
+    inp.value = '';
+    if (fs.length) lgHandleFiles(fs);
+  });
+  ['dragenter','dragover'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.add('drag');
+  }));
+  ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
+  }));
+  z.addEventListener('drop', e => {
+    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (fs.length) lgHandleFiles(fs);
+  });
+})();
 
 // ---------- live-reload (SSE auto-refresh when server HTML/JS/CSS or .py changes) ----------
 (function(){
