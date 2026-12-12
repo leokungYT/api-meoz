@@ -36,6 +36,8 @@ CHECKED_DIR = os.path.join(ACCOUNTS_DIR, "CHECKED")
 CHECKED_DB = os.path.join(CHECKED_DIR, "_db.json")
 LOGIN_DIR = os.path.join(ACCOUNTS_DIR, "LOGIN_BATCH")
 LOGIN_DB = os.path.join(LOGIN_DIR, "_db.json")
+TEAM_DIR = os.path.join(ACCOUNTS_DIR, "TEAM_SHOW")
+TEAM_DB = os.path.join(TEAM_DIR, "_db.json")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -2438,6 +2440,284 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
     raise RuntimeError(err_msg)
 
 
+# ---------- Showcase Team (จัดทีมโชว์ — Team 1 center-out layout) ----------
+TEAM_LOCK = threading.Lock()
+_SHOWCASE_SLOT_ORDER = (2, 1, 3, 0, 4)  # 1st=center(2), then 1, 3, 0, 4
+
+
+def _team_db_load() -> dict:
+    with TEAM_LOCK:
+        try:
+            with open(TEAM_DB, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _team_db_save(db: dict) -> None:
+    with TEAM_LOCK:
+        os.makedirs(TEAM_DIR, exist_ok=True)
+        tmp = TEAM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, TEAM_DB)
+
+
+def _team_db_update(tid: str, patch: dict) -> dict | None:
+    with TEAM_LOCK:
+        try:
+            with open(TEAM_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        rec = db.get(tid)
+        if not rec:
+            return None
+        rec.update(patch)
+        db[tid] = rec
+        os.makedirs(TEAM_DIR, exist_ok=True)
+        tmp = TEAM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, TEAM_DB)
+        return dict(rec)
+
+
+def _team_stage_xml(xml_text: str, filename: str) -> dict:
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    os.makedirs(TEAM_DIR, exist_ok=True)
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    tid = f"tm_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    xml_path = os.path.join(TEAM_DIR, f"{tid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": tid,
+        "filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed["nation"],
+        "xml_path": xml_path,
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "rsn": "",
+        "level": 0,
+        "placed": [],
+        "skipped_targets": [],
+        "elapsed_ms": 0,
+        "error": "",
+    }
+    with TEAM_LOCK:
+        try:
+            with open(TEAM_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        db[tid] = rec
+        tmp = TEAM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, TEAM_DB)
+    return rec
+
+
+def _team_plan_slots(owned_units: list[dict], targets: list[str],
+                     resolve_name_fn=None) -> tuple[dict[int, str], list[dict], list[str]]:
+    """Match up to 5 showcase targets against an account's owned units.
+
+    Returns ``(deck_slots, placed_list, skipped_targets)`` where ``deck_slots``
+    maps Team 1 slot index (2 -> 1 -> 3 -> 0 -> 4) to ``invenId`` string.
+    Missing heroes are skipped cleanly; duplicate invenIds are never reused.
+    """
+    clean_targets = [str(t or "").strip() for t in (targets or []) if str(t or "").strip()][:5]
+    # Deduplicate owned units by invenId, preferring higher unitLevel first
+    by_id: dict[str, dict] = {}
+    for u in owned_units or []:
+        if not isinstance(u, dict):
+            continue
+        inv = str(u.get("invenId") or "").strip()
+        code = str(u.get("unitCode") or u.get("code") or "").strip()
+        if not (inv and code):
+            continue
+        cur = by_id.get(inv)
+        lv = int(u.get("unitLevel") or u.get("level") or 0)
+        if cur is None or lv > int(cur.get("unitLevel") or 0):
+            by_id[inv] = {"invenId": inv, "unitCode": code, "unitLevel": lv}
+
+    pool = sorted(by_id.values(), key=lambda x: (-x["unitLevel"], x["invenId"]))
+    # Precompute lowercase names for name-based target matching
+    name_cache: dict[str, str] = {}
+    for u in pool:
+        c = u["unitCode"]
+        if c not in name_cache:
+            nm = ""
+            if resolve_name_fn:
+                try:
+                    rn = resolve_name_fn(c) or {}
+                    nm = " ".join(str(v) for v in (rn.get("en"), rn.get("th")) if v)
+                except Exception:
+                    pass
+            name_cache[c] = nm.lower()
+
+    used_inv = set()
+    matched_units: list[dict] = []
+    skipped_targets: list[str] = []
+
+    def _find_match(tgt: str) -> dict | None:
+        tl = tgt.lower().strip()
+        t_alnum = re.sub(r"[^a-z0-9ก-๙]+", "", tl)
+        # Pass 1: exact unitCode match
+        for u in pool:
+            if u["invenId"] in used_inv:
+                continue
+            if u["unitCode"].lower() == tl:
+                return u
+        # Pass 2: prefix/substring match on unitCode or resolved name
+        for u in pool:
+            if u["invenId"] in used_inv:
+                continue
+            cl = u["unitCode"].lower()
+            nl = name_cache.get(u["unitCode"], "")
+            nl_alnum = re.sub(r"[^a-z0-9ก-๙]+", "", nl)
+            if tl in cl or (nl and tl in nl) or (t_alnum and nl_alnum and t_alnum in nl_alnum):
+                return u
+        return None
+
+    for tgt in clean_targets:
+        hit = _find_match(tgt)
+        if hit is not None:
+            used_inv.add(hit["invenId"])
+            matched_units.append(hit)
+        else:
+            skipped_targets.append(tgt)
+
+    deck_slots: dict[int, str] = {}
+    placed: list[dict] = []
+    for idx, unit in enumerate(matched_units[:5]):
+        slot = _SHOWCASE_SLOT_ORDER[idx]
+        deck_slots[slot] = unit["invenId"]
+        disp = unit["unitCode"]
+        if resolve_name_fn:
+            try:
+                rn = resolve_name_fn(unit["unitCode"]) or {}
+                disp = str(rn.get("en") or rn.get("th") or disp).strip() or disp
+            except Exception:
+                pass
+        placed.append({
+            "slot": slot,
+            "code": unit["unitCode"],
+            "name": disp,
+            "invenId": unit["invenId"],
+            "level": unit["unitLevel"],
+        })
+    placed.sort(key=lambda x: x["slot"])
+    return deck_slots, placed, skipped_targets
+
+
+def _team_run_one(tid: str, targets: list[str], proxy_fn=None) -> dict:
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+    from lgrgs_api.client import catalog as _cat
+
+    t0 = time.time()
+    db = _team_db_load()
+    rec = db.get(tid)
+    if not rec:
+        raise ValueError("no such team record")
+
+    xml_path = rec.get("xml_path") or ""
+    if not os.path.isfile(xml_path):
+        raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = _parse_pref_xml(fh.read())
+    if not parsed:
+        raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
+
+    lf = parsed["LF_AC"]
+    udid = parsed["udid"]
+
+    def _exec_once(px: str | None) -> dict:
+        api = LgrgsApi(proxy=px)
+        api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+        try:
+            u_res = api.player_units_equip(inven=True, team=True, deck=True)
+        except ApiError as exc:
+            if str(exc.code) == "401":
+                api.login()
+                u_res = api.player_units_equip(inven=True, team=True, deck=True)
+            else:
+                raise
+        if not isinstance(u_res, dict):
+            raise RuntimeError("อ่านข้อมูลตัวละครไม่สำเร็จ (/player/units/equip)")
+
+        player = u_res.get("player") or {}
+        rsn = str(player.get("rsn") or "").strip()
+        level = int(player.get("level") or 0)
+
+        owned = list(u_res.get("playerUnits") or [])
+        tmap = (u_res.get("playerUnitTeamGroupMap") or {}).get("team1") or {}
+        if isinstance(tmap, dict):
+            for tlist in tmap.values():
+                if isinstance(tlist, list):
+                    owned.extend(tlist)
+
+        deck_slots, placed, skipped_targets = _team_plan_slots(
+            owned, targets, resolve_name_fn=_cat.resolve_name
+        )
+        if not deck_slots:
+            return {
+                "status": "skipped",
+                "rsn": rsn,
+                "level": level,
+                "placed": [],
+                "skipped_targets": skipped_targets,
+                "elapsed_ms": int((time.time() - t0) * 1000),
+                "error": "",
+            }
+
+        api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1)
+        return {
+            "status": "done",
+            "rsn": rsn,
+            "level": level,
+            "placed": placed,
+            "skipped_targets": skipped_targets,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": "",
+        }
+
+    cur_proxy = proxy_fn() if proxy_fn else None
+    last_exc = None
+    for attempt in range(4):
+        try:
+            patch = _exec_once(cur_proxy)
+            return _team_db_update(tid, patch) or {**rec, **patch}
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                if proxy_fn:
+                    cur_proxy = proxy_fn()
+                elif _is_ipban(exc):
+                    _rotate_ip(f"team-show:{tid}")
+                else:
+                    time.sleep(2)
+                continue
+            break
+
+    err_msg = str(last_exc or "unknown error")[:240]
+    _team_db_update(tid, {
+        "status": "error",
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "error": err_msg,
+    })
+    raise RuntimeError(err_msg)
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
@@ -2886,6 +3166,69 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="login_batch_{ok_n}ok_{fail_n}fail.zip"'})
             return
 
+        if path == "/api/team_show/list":
+            db = _team_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({"rows": rows})); return
+
+        if path == "/api/team_show/xml":
+            tid = q("id")
+            db = _team_db_load()
+            rec = db.get(tid)
+            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("filename") or f"{tid}.xml"
+            with open(rec["xml_path"], "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/team_show/zip":
+            db = _team_db_load()
+            buf = io.BytesIO()
+            ok_n, skip_n, fail_n = 0, 0, 0
+            used_names = set()
+            report_lines = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    orig = rec.get("filename") or os.path.basename(xp)
+                    if st == "done":
+                        arc = orig
+                        ok_n += 1
+                    elif st == "skipped":
+                        arc = "skipped/" + orig
+                        skip_n += 1
+                    else:
+                        arc = "failed/" + orig
+                        fail_n += 1
+                    if arc in used_names:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used_names:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
+                    if st == "done":
+                        pl = ", ".join(f"slot{p['slot']+1}:{p.get('name') or p.get('code')}" for p in (rec.get("placed") or []))
+                        report_lines.append(f"[OK] {orig} | rsn={rec.get('rsn','')} | {pl}")
+                    elif st == "skipped":
+                        report_lines.append(f"[SKIP] {orig} | rsn={rec.get('rsn','')} | ไม่มีตัวที่เลือกในไอดี")
+                    else:
+                        report_lines.append(f"[FAIL] {orig} | {rec.get('error','') or st}")
+                if report_lines:
+                    header = f"Showcase Team Report: OK={ok_n}, SKIP={skip_n}, FAIL={fail_n}\n" + ("=" * 60) + "\n"
+                    zf.writestr("report.txt", (header + "\n".join(report_lines) + "\n").encode("utf-8"))
+            if not (ok_n or skip_n or fail_n):
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิว"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="team_show_{ok_n}ok_{skip_n}skip.zip"'})
+            return
+
         self._send(404, _json({"err": f"no route {path}"}))
 
     def _zip_xml(self, keys):
@@ -3043,6 +3386,140 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             _login_db_save({})
+            self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path == "/api/team_show/stage":
+            zip_b64 = str(body.get("zip_b64") or "").strip()
+            if zip_b64:
+                import base64 as _b64
+                try:
+                    raw = _b64.b64decode(zip_b64)
+                    items = _login_extract_zip(raw)
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"แตกไฟล์ ZIP ไม่ได้: {str(exc)[:180]}"})); return
+                added, failed = 0, []
+                for fn, txt in items:
+                    try:
+                        _team_stage_xml(txt, fn)
+                        added += 1
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:120]})
+                self._send(200, _json({"ok": True, "added": added, "failed": failed, "total_in_zip": len(items)}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _team_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/team_show/run":
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                targets = [s.strip() for s in raw_t.split(",") if s.strip()][:5]
+            elif isinstance(raw_t, list):
+                targets = [str(s).strip() for s in raw_t if str(s).strip()][:5]
+            else:
+                targets = []
+            if not targets:
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกตัวละครโชว์อย่างน้อย 1 ตัว (สูงสุด 5 ตัว)"})); return
+            workers = max(1, min(128, int(body.get("workers") or 10)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            rerun_all = bool(body.get("rerun_all", False))
+            db = _team_db_load()
+            if rerun_all:
+                target_ids = list(db.keys())
+                for tid in target_ids:
+                    _team_db_update(tid, {"status": "pending", "error": ""})
+            else:
+                target_ids = [tid for tid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องจัดทีม"})); return
+
+            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            px_cur = [0]
+            px_lock = threading.Lock()
+            def _next_px():
+                if not proxy_pool:
+                    return None
+                with px_lock:
+                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
+                    px_cur[0] += 1
+                    return p
+
+            jid = _job_new("team_show", {"count": len(target_ids), "workers": workers, "targets": targets})
+            def _run_team_batch():
+                import queue as _q
+                q = _q.Queue()
+                for tid in target_ids:
+                    q.put(tid)
+                done = {"n": 0, "ok": 0, "skip": 0, "fail": 0}
+                lk = threading.Lock()
+                def _w():
+                    while True:
+                        try:
+                            tid = q.get_nowait()
+                        except Exception:
+                            return
+                        try:
+                            rec = _team_run_one(tid, list(targets), proxy_fn=_next_px if proxy_pool else None)
+                            st = rec.get("status")
+                            with lk:
+                                done["n"] += 1
+                                if st == "done":
+                                    done["ok"] += 1
+                                else:
+                                    done["skip"] += 1
+                            _job_log(jid, f"  {'✓' if st=='done' else '⏭'} {rec.get('filename','?')} · placed={len(rec.get('placed') or [])}")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1
+                                done["fail"] += 1
+                            _job_log(jid, f"  ✗ {tid}: {str(exc)[:120]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["ok"], "misses": done["skip"] + done["fail"]}
+                ts = []
+                for _ in range(min(workers, len(target_ids))):
+                    t = threading.Thread(target=_w, daemon=True)
+                    t.start()
+                    ts.append(t)
+                for t in ts:
+                    t.join()
+                _job_done(jid, result=done)
+            threading.Thread(target=_run_team_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/team_show/delete":
+            tid = str(body.get("id") or "").strip()
+            db = _team_db_load()
+            rec = db.pop(tid, None)
+            if rec:
+                try:
+                    if os.path.isfile(rec.get("xml_path", "")):
+                        os.remove(rec["xml_path"])
+                except Exception:
+                    pass
+                _team_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/team_show/clear":
+            db = _team_db_load()
+            n = 0
+            for rec in db.values():
+                try:
+                    if os.path.isfile(rec.get("xml_path", "")):
+                        os.remove(rec["xml_path"])
+                        n += 1
+                except Exception:
+                    pass
+            _team_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
 
         if path == "/api/check/stage":

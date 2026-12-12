@@ -541,6 +541,32 @@ class LgrgsApi:
             "inven": _flag(inven), "team": _flag(team), "deck": _flag(deck),
         })
 
+    def save_unit_team(
+        self,
+        deck_slots: Mapping[int, Union[int, str]],
+        team_type: str = "team1",
+        represental_team_no: int = 1,
+    ) -> Dict[str, Any]:
+        """`POST /player/units/save/{teamType}` - update team slots (0..4) and representative team.
+
+        The shipping client sends ``{"deck1": {"2": "<invenId>", ...}, "representalTeamNo": 1}``
+        (note the server-side spelling ``representalTeamNo``). Sparse slot dicts
+        are accepted (e.g. putting a single showcase unit in center slot ``"2"``).
+        """
+        deck_key = f"deck{int(represental_team_no)}"
+        deck_map = {
+            str(int(slot)): str(inven_id)
+            for slot, inven_id in deck_slots.items()
+            if inven_id is not None and str(inven_id).strip()
+        }
+        if not deck_map:
+            raise ValueError("deck_slots must contain at least one unit")
+        body = {
+            deck_key: deck_map,
+            "representalTeamNo": int(represental_team_no),
+        }
+        return self.call("POST", f"/player/units/save/{team_type}", json_body=body)
+
     def player_set_name(self, nickname: str) -> Dict[str, Any]:
         """`POST /player/name` - confirm/set nickname (raw text body) to flip ``availableName``."""
         raw = str(nickname).strip()

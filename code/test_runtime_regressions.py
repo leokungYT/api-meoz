@@ -2769,9 +2769,39 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         })
         self.assertEqual(nos, ['101'])
 
+    def test_team_plan_slots_center_out_and_skips_missing(self):
+        import re
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('_SHOWCASE_SLOT_ORDER =')
+        end = src.index('\ndef _team_run_one(', start)
+        ns = {'os': os, 're': re, 'json': __import__('json'), 'time': __import__('time'),
+              'uuid': __import__('uuid'), 'threading': __import__('threading'),
+              'TEAM_LOCK': __import__('threading').Lock(), 'TEAM_DIR': '', 'TEAM_DB': '',
+              '_parse_pref_xml': lambda s: None}
+        exec(src[start:end], ns)
+        plan = ns['_team_plan_slots']
+        owned = [
+            {'invenId': 10, 'unitCode': 'u1794e-iz', 'unitLevel': 1},
+            {'invenId': 11, 'unitCode': 'u1794e-iz', 'unitLevel': 80},  # stronger copy
+            {'invenId': 12, 'unitCode': 'u1795e-ka', 'unitLevel': 20},
+            {'invenId': 13, 'unitCode': 'u1651e-al', 'unitLevel': 10},
+        ]
+        # Request 4 targets where 'u9999e-missing' does not exist in inventory
+        slots, placed, skipped = plan(owned, ['u1794e-iz', 'u9999e-missing', 'u1795e-ka', 'u1651e-al'])
+        # 1st matched -> slot 2 (center, strongest copy invenId=11), 2nd -> slot 1, 3rd -> slot 3
+        self.assertEqual(slots, {2: '11', 1: '12', 3: '13'})
+        self.assertEqual(skipped, ['u9999e-missing'])
+        self.assertEqual([(p['slot'], p['invenId']) for p in placed], [(1, '12'), (2, '11'), (3, '13')])
+        # Zero matches -> empty slots (account skipped untouched)
+        slots0, placed0, skipped0 = plan(owned, ['u9999e-missing'])
+        self.assertEqual(slots0, {})
+        self.assertEqual(placed0, [])
+        self.assertEqual(skipped0, ['u9999e-missing'])
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
 

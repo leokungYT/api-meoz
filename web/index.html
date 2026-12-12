@@ -219,6 +219,10 @@
     <span class="ico">🔑</span>
     <span class="tt"><b>Login เข้าเกม</b><small>login สะสม + รับของ .xml/.zip</small></span>
   </button>
+  <button class="tab" data-tab="team" onclick="showTab('team')">
+    <span class="ico">👑</span>
+    <span class="tt"><b>จัดทีมโชว์</b><small>ตั้งทีม 1 กลางหน้า + .xml</small></span>
+  </button>
   <button class="tab" data-tab="check" onclick="showTab('check')">
     <span class="ico">🦸</span>
     <span class="tt"><b>เช็ค hero</b><small>ลาก .xml → ตรวจตัวในทีม</small></span>
@@ -244,26 +248,26 @@
   .breadcrumbs .sep{color:#cbd5e1}
   .breadcrumbs .crumb-active{color:var(--acc);font-weight:600}
 
-  /* service picker as 5-col tile grid */
+  /* service picker as 6-col tile grid */
   nav#tabs{background:transparent;border:0 !important;padding:0;
-    position:static;display:grid;grid-template-columns:repeat(5,1fr);gap:12px;
+    position:static;display:grid;grid-template-columns:repeat(6,1fr);gap:10px;
     max-width:1240px;margin:16px auto 20px;padding:0 28px}
   nav#tabs button.tab{background:#fff;border:1px solid var(--line);border-radius:14px;
-    padding:16px 16px;cursor:pointer;display:flex;gap:11px;align-items:center;
+    padding:14px 12px;cursor:pointer;display:flex;gap:10px;align-items:center;
     box-shadow:0 1px 2px rgba(15,23,42,.03);transition:.15s;
-    text-align:left;font-size:14px;font-weight:500;color:#0f172a;
+    text-align:left;font-size:13.5px;font-weight:500;color:#0f172a;
     border-bottom:1px solid var(--line);margin-bottom:0;transform:none;letter-spacing:.005em}
   nav#tabs button.tab:hover{border-color:#bfdbfe;background:#f8fbff;transform:translateY(-1px);
     box-shadow:0 6px 18px rgba(47,124,246,.1);color:#0f172a}
   nav#tabs button.tab.on{background:#eff6ff;border-color:var(--acc);
     box-shadow:0 0 0 3px rgba(47,124,246,.15);color:#0f172a}
   nav#tabs .ico{display:inline-flex;align-items:center;justify-content:center;
-    width:40px;height:40px;border-radius:10px;background:#eff6ff;color:var(--acc);
-    font-size:20px;flex:0 0 40px}
+    width:36px;height:36px;border-radius:10px;background:#eff6ff;color:var(--acc);
+    font-size:18px;flex:0 0 36px}
   nav#tabs .tt{display:flex;flex-direction:column;gap:2px;min-width:0}
-  nav#tabs .tt b{font-size:14px;font-weight:700;color:#0f172a;letter-spacing:.005em}
-  nav#tabs .tt small{font-size:11.5px;color:var(--mut);font-weight:400}
-  @media(max-width:1100px){nav#tabs{grid-template-columns:repeat(3,1fr)}}
+  nav#tabs .tt b{font-size:13.5px;font-weight:700;color:#0f172a;letter-spacing:.005em}
+  nav#tabs .tt small{font-size:11px;color:var(--mut);font-weight:400}
+  @media(max-width:1180px){nav#tabs{grid-template-columns:repeat(3,1fr)}}
   @media(max-width:700px){nav#tabs{grid-template-columns:repeat(2,1fr)}}
   @media(max-width:500px){nav#tabs{grid-template-columns:1fr}}
 
@@ -273,20 +277,38 @@
   body[data-tab="create"]   [data-page]:not([data-page="create"])  {display:none !important}
   body[data-tab="reroll"]   [data-page]:not([data-page="reroll"])  {display:none !important}
   body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
+  body[data-tab="team"]     [data-page]:not([data-page="team"])    {display:none !important}
   body[data-tab="check"]    [data-page]:not([data-page="check"])   {display:none !important}
   body[data-tab="accounts"] [data-page]:not([data-page="accounts"]){display:none !important}
   body[data-tab="create"]   main{grid-template-columns:1fr}
   body[data-tab="login"]    main{display:none}
+  body[data-tab="team"]     main{display:none}
   body[data-tab="check"]    main{display:none}
   body[data-tab="accounts"] main{grid-template-columns:1fr}
   .lg-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
   @media(max-width:920px){.lg-grid{grid-template-columns:1fr}}
-  #lg-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
-  #lg-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
-  #lg-drop.drag svg{stroke:#3b82f6}
+  #lg-drop:hover,#tm-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
+  #lg-drop.drag,#tm-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
+  #lg-drop.drag svg,#tm-drop.drag svg{stroke:#3b82f6}
   .lg-step{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;color:#334155}
   .lg-step b.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
     border-radius:50%;background:#eff6ff;color:#2563eb;font-size:12px;flex:0 0 22px}
+  .tm-slots{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-top:12px}
+  @media(max-width:760px){.tm-slots{grid-template-columns:repeat(2,1fr)}}
+  .tm-slot{position:relative;border:1.5px dashed #cbd5e1;border-radius:14px;background:#f8fafc;
+    min-height:132px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    padding:12px 8px;text-align:center;cursor:pointer;transition:.15s}
+  .tm-slot:hover{border-color:#93c5fd;background:#eff6ff}
+  .tm-slot.center{border-color:#38bdf8;background:#f0f9ff;box-shadow:0 0 0 3px rgba(56,189,248,.12)}
+  .tm-slot.filled{border-style:solid;border-color:#60a5fa;background:#fff}
+  .tm-slot.center.filled{border-color:#0284c7;background:#f0f9ff}
+  .tm-slot .slbl{font-size:11px;font-weight:700;color:#64748b;margin-bottom:6px}
+  .tm-slot.center .slbl{color:#0284c7}
+  .tm-slot img{width:56px;height:56px;border-radius:12px;object-fit:contain;margin-bottom:4px}
+  .tm-slot .snm{font-size:12px;font-weight:600;color:#0f172a;line-height:1.25}
+  .tm-slot .srm{position:absolute;top:6px;right:6px;width:20px;height:20px;border-radius:50%;
+    border:none;background:#e2e8f0;color:#475569;font-size:11px;cursor:pointer;padding:0;line-height:20px}
+  .tm-slot .srm:hover{background:#ef4444;color:#fff}
 </style>
 
 <main>
@@ -750,6 +772,137 @@
             <th></th>
           </tr></thead>
           <tbody id="lg-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section style="padding:0 28px 28px">
+  <div data-page="team">
+    <div style="margin-bottom:14px">
+      <h2 style="border:none;padding:0;margin:0;font-size:22px">👑 จัดทีมโชว์</h2>
+      <div class="muted" style="font-size:13px;margin-top:3px">เลือกตัวละครโปรดสูงสุด 5 ตัวให้ยืนตรงกลางทีม 1 ของทุกไอดี · ตัวไหนที่ไอดีไม่มีระบบจะข้ามให้และจัดเฉพาะตัวที่มี</div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="flex" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#2563eb;letter-spacing:.08em;text-transform:uppercase">SAVED LINEUPS</div>
+          <div style="font-weight:700;font-size:15px;color:#0f172a;margin-top:2px">ชุดจัดทีมโชว์ของฉัน</div>
+        </div>
+        <div class="flex" style="gap:6px;flex-wrap:wrap">
+          <input id="tm-lineup-name" placeholder="ตั้งชื่อชุด (เช่น ทีม MHA)..." style="width:200px">
+          <button type="button" class="small" style="margin:0" onclick="tmSaveLineup()">💾 บันทึกชุดนี้</button>
+        </div>
+      </div>
+      <div id="tm-lineups" class="flex" style="gap:8px;flex-wrap:wrap;margin-top:10px"></div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="flex" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-weight:700;font-size:15px;color:#0f172a">เลือกตัวละครโชว์ <span class="muted" style="font-weight:400;font-size:12.5px" id="tm-pick-count">(เลือกแล้ว 0 / 5 ตัว · ตัวแรกยืนตรงกลาง ตัวถัดไปเรียงออกด้านข้าง)</span></div>
+        </div>
+        <div class="flex" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="small" style="margin:0;background:#28406a;color:#fff" onclick="openTeamPicker()">🎯 เลือกตัวละครจากรูป</button>
+          <button type="button" class="small ghost" style="margin:0" onclick="tmClearTargets()">🧹 ล้างที่เลือก</button>
+        </div>
+      </div>
+
+      <div id="tm-slots" class="tm-slots"></div>
+
+      <div class="row" style="gap:8px;margin-top:12px;align-items:center">
+        <input id="tm-targets" placeholder="หรือพิมพ์ code / ชื่อตัวละคร คั่นด้วย , (สูงสุด 5 ตัว เช่น u1651e-al,u1794e-iz)" style="flex:1" oninput="tmRenderSlots()">
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">
+        * ไอดีไหนไม่มีตัวที่เลือก ระบบจะข้ามตัวนั้นและจัดทีมด้วยตัวที่มี · ถ้าไม่มีสักตัวจะข้ามไอดีนั้นโดยไม่แก้ทีมเดิม
+      </div>
+    </div>
+
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:12px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">📂 อัปโหลดไฟล์ .xml / .zip เพื่อจัดทีม</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">ลากไฟล์มาวางแล้วกดเริ่มจัดทีม จากนั้นโหลดไฟล์ .xml กลับได้ทันที</div>
+          </div>
+          <span class="pill b" id="tm-queue-badge">0 ไอดี</span>
+        </div>
+
+        <label id="tm-drop" for="tm-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:26px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 17l-5-5-5 5"/><path d="M12 12v9"/>
+            <path d="M20.4 14.5a5 5 0 0 0-3.4-8.5h-.7A7 7 0 1 0 4 15.3"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#1d4ed8">ลากไฟล์ .xml หรือ .zip มาวาง หรือกดเลือกไฟล์</div>
+          <div style="font-size:12px;color:#64748b">ระบบจะจัดทีม 1 บนเซิร์ฟเวอร์จริงให้ แล้วโหลดไฟล์ .xml ออกมาได้ครบทุกไอดี</div>
+          <input id="tm-file" type="file" accept=".xml,.zip" multiple style="display:none">
+        </label>
+
+        <div class="row" style="gap:10px;margin-top:12px;align-items:center;flex-wrap:wrap">
+          <div style="flex:1;min-width:140px">
+            <label>Workers (พร้อมกัน 1–128)</label>
+            <input id="tm-workers" type="number" min="1" max="128" value="10">
+          </div>
+          <div style="flex:2;min-width:200px;padding-top:14px">
+            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN">
+              <input type="checkbox" id="tm-proxy-pool"><i></i>
+              <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:160px;margin:0" onclick="tmStartRun(false)">▶ เริ่มจัดทีมโชว์</button>
+          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="tmStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="flex:1;min-width:150px;margin:0;background:#16a34a;color:#fff" onclick="tmDownloadZip()">⬇ โหลด ZIP (.xml)</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="tmClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="tm-status" class="muted" style="margin-top:8px;font-size:12.5px">เลือกตัวละครโชว์ด้านบน แล้วโยนไฟล์ .xml หรือ .zip ได้เลย</div>
+      </div>
+
+      <div class="card">
+        <div id="tm-prog-wrap" style="margin-bottom:12px">
+          <div class="flex" style="justify-content:space-between;font-size:12.5px;margin-bottom:4px">
+            <b id="tm-prog-txt">0 / 0</b>
+            <span id="tm-prog-rate" class="muted"></span>
+          </div>
+          <div style="height:9px;background:#e2e8f0;border-radius:999px;overflow:hidden">
+            <div id="tm-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#0ea5e9,#16a34a);transition:.25s"></div>
+          </div>
+        </div>
+        <div class="stats" style="margin:0;grid-template-columns:repeat(4,1fr)">
+          <div class="stat"><div class="n" id="tm-st-total">0</div><div class="l">ทั้งหมด</div></div>
+          <div class="stat"><div class="n" id="tm-st-ok" style="color:#16a34a">0</div><div class="l">จัดทีมแล้ว</div></div>
+          <div class="stat"><div class="n" id="tm-st-skip" style="color:#d97706">0</div><div class="l">ข้าม (ไม่มีตัว)</div></div>
+          <div class="stat"><div class="n" id="tm-st-fail" style="color:#dc2626">0</div><div class="l">ล้มเหลว</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+        <h2 style="border:none;padding:0;margin:0">📋 ผลการจัดทีมโชว์ (<span id="tm-tbl-count">0</span>)</h2>
+        <input id="tm-q" placeholder="ค้นหาชื่อไฟล์ / rsn / สถานะ..." style="width:260px" oninput="renderTeamShow()">
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr>
+            <th>ไฟล์</th>
+            <th>UID (rsn)</th>
+            <th>สถานะ</th>
+            <th>ทีมที่จัดให้ (Slot 1–5)</th>
+            <th>ตัวที่ข้าม</th>
+            <th>เวลา</th>
+            <th>.xml</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="tm-tbody"></tbody>
         </table>
       </div>
     </div>
@@ -1470,6 +1623,7 @@ async function loadCatalog(){
     });
     renderChips();
     if (ACCS && ACCS.length) renderAccounts();
+    if (typeof tmRenderSlots === 'function') tmRenderSlots();
   }catch(e){}
 }
 function unitForHero(code, rawName){
@@ -1492,7 +1646,7 @@ function imgFor(code){
 
 // ---------- target picker modal ----------
 let TP_SEL = new Set();
-let TP_MODE = 'reroll';  // 'reroll' | 'check'
+let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team'
 function openTargetPicker(){
   TP_MODE = 'reroll';
   TP_SEL = new Set(targetList().map(s=>s.toLowerCase()));
@@ -1507,6 +1661,14 @@ function openCheckPicker(){
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
 }
+function openTeamPicker(){
+  TP_MODE = 'team';
+  const cur = (typeof tmGetTargets === 'function' ? tmGetTargets() : [])
+    .map(s=>s.toLowerCase()).slice(0, 5);
+  TP_SEL = new Set(cur);
+  document.getElementById('tp-modal').classList.add('on');
+  renderPicker();
+}
 function closeTargetPicker(){ document.getElementById('tp-modal').classList.remove('on'); }
 function clearPickerSelection(){ TP_SEL = new Set(); renderPicker(); }
 function applyPicker(){
@@ -1516,6 +1678,11 @@ function applyPicker(){
     renderChkChips();
     closeTargetPicker();
     chkRematchAll();
+    return;
+  }
+  if (TP_MODE === 'team'){
+    if (typeof tmSetTargets === 'function') tmSetTargets(vals.slice(0, 5));
+    closeTargetPicker();
     return;
   }
   setTargets(vals);
@@ -1568,13 +1735,23 @@ function renderPicker(){
       </div>`;
     }).join('');
   }).join('');
+  const maxTxt = () => (TP_MODE === 'team' ? `เลือก ${TP_SEL.size} / 5 ตัว (ตัวแรกยืนกลาง)` : `เลือก ${TP_SEL.size} ตัว`);
   grid.querySelectorAll('.ucell').forEach(el=>el.onclick=()=>{
     const c = el.dataset.c.toLowerCase();
-    if (TP_SEL.has(c)) TP_SEL.delete(c); else TP_SEL.add(c);
-    el.classList.toggle('on');
-    document.getElementById('tp-count').textContent = 'เลือก ' + TP_SEL.size + ' ตัว';
+    if (TP_SEL.has(c)){
+      TP_SEL.delete(c);
+      el.classList.remove('on');
+    } else {
+      if (TP_MODE === 'team' && TP_SEL.size >= 5){
+        alert('จัดทีมโชว์เลือกได้สูงสุด 5 ตัวครับ');
+        return;
+      }
+      TP_SEL.add(c);
+      el.classList.add('on');
+    }
+    document.getElementById('tp-count').textContent = maxTxt();
   });
-  document.getElementById('tp-count').textContent = 'เลือก ' + TP_SEL.size + ' ตัว';
+  document.getElementById('tp-count').textContent = maxTxt();
 }
 
 function syncBnAccounts(rows){
@@ -1625,10 +1802,11 @@ const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
                  'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-codes'];
+const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
 function settingsSave(){
   try{
     const dump = {};
-    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS).forEach(id=>{
+    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS).forEach(id=>{
       const el = document.getElementById(id);
       if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
     });
@@ -1647,7 +1825,7 @@ function settingsHydrate(){
   }catch(e){}
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);
@@ -1897,14 +2075,14 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); }
+function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); }
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', login:'Login เข้าเกม', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
@@ -2160,6 +2338,315 @@ function renderLoginBatch(){
   });
 })();
 
+// ---------- Showcase Team (จัดทีมโชว์ — 5-slot center-out builder) ----------
+let TM_ROWS = [];
+let _tmSig = '';
+let _tmPollTimer = null;
+const TM_SLOT_ORDER = [2, 1, 3, 0, 4]; // 1st picked -> center (slot index 2)
+const TM_LINEUPS_KEY = 'ar_team_show_lineups';
+
+function tmGetTargets(){
+  const raw = document.getElementById('tm-targets')?.value || '';
+  return raw.split(',').map(s => s.trim()).filter(Boolean).slice(0, 5);
+}
+function tmSetTargets(list){
+  const el = document.getElementById('tm-targets');
+  if (el) el.value = (list || []).map(s => String(s).trim()).filter(Boolean).slice(0, 5).join(',');
+  settingsSave();
+  tmRenderSlots();
+}
+function tmClearTargets(){ tmSetTargets([]); }
+function tmRemoveTargetAt(idx){
+  const cur = tmGetTargets();
+  cur.splice(idx, 1);
+  tmSetTargets(cur);
+}
+
+function tmRenderSlots(){
+  const box = document.getElementById('tm-slots');
+  if (!box) return;
+  const picks = tmGetTargets();
+  const cnt = document.getElementById('tm-pick-count');
+  if (cnt) cnt.textContent = `(เลือกแล้ว ${picks.length} / 5 ตัว · ตัวแรกยืนตรงกลาง ตัวถัดไปเรียงออกด้านข้าง)`;
+
+  // Map visual slots 0..4 to their assigned pick index in picks[]
+  const slotToPick = new Array(5).fill(null);
+  picks.forEach((t, idx) => {
+    const slot = TM_SLOT_ORDER[idx];
+    if (slot != null) slotToPick[slot] = {raw: t, pickIdx: idx};
+  });
+
+  box.innerHTML = [0, 1, 2, 3, 4].map(slot => {
+    const isCenter = (slot === 2);
+    const lbl = isCenter ? 'กลาง' : String(slot + 1);
+    const item = slotToPick[slot];
+    if (!item){
+      return `<div class="tm-slot${isCenter ? ' center' : ''}" onclick="openTeamPicker()" title="คลิกเพื่อเลือกตัวละคร">
+        <div class="slbl">${lbl}</div>
+        <div class="muted" style="font-size:12px">ว่าง</div>
+      </div>`;
+    }
+    const u = unitForHero(item.raw, item.raw);
+    const nm = (u && (u.name || u.title)) || nameFor(item.raw) || item.raw;
+    const im = (u && (u.img || u.image || u.icon)) || imgFor(item.raw) || '';
+    const imgHtml = im ? `<img src="${im}" onerror="this.style.display='none'">` : '';
+    return `<div class="tm-slot filled${isCenter ? ' center' : ''}" onclick="openTeamPicker()" title="${_escHtml(item.raw)}">
+      <button type="button" class="srm" onclick="event.stopPropagation(); tmRemoveTargetAt(${item.pickIdx})" title="เอาออก">✕</button>
+      <div class="slbl">${lbl}</div>
+      ${imgHtml}
+      <div class="snm">${_escHtml(nm)}</div>
+    </div>`;
+  }).join('');
+}
+
+function _tmLoadLineups(){
+  try {
+    const arr = JSON.parse(localStorage.getItem(TM_LINEUPS_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch(e){ return []; }
+}
+function _tmSaveLineups(arr){
+  try { localStorage.setItem(TM_LINEUPS_KEY, JSON.stringify(arr || [])); } catch(e){}
+}
+function tmSaveLineup(){
+  const picks = tmGetTargets();
+  if (!picks.length){ alert('กรุณาเลือกตัวละครอย่างน้อย 1 ตัวก่อนบันทึกชุด'); return; }
+  const inp = document.getElementById('tm-lineup-name');
+  const nm = (inp?.value || '').trim() || `ชุด ${picks.length} ตัว`;
+  const arr = _tmLoadLineups().filter(x => x.name !== nm);
+  arr.unshift({name: nm, targets: picks});
+  _tmSaveLineups(arr.slice(0, 20));
+  if (inp) inp.value = '';
+  tmRenderLineups();
+}
+function tmApplyLineup(idx){
+  const arr = _tmLoadLineups();
+  if (arr[idx]) tmSetTargets(arr[idx].targets || []);
+}
+function tmDeleteLineup(idx){
+  const arr = _tmLoadLineups();
+  arr.splice(idx, 1);
+  _tmSaveLineups(arr);
+  tmRenderLineups();
+}
+function tmRenderLineups(){
+  const box = document.getElementById('tm-lineups');
+  if (!box) return;
+  const arr = _tmLoadLineups();
+  if (!arr.length){
+    box.innerHTML = '<span class="muted" style="font-size:12px">ยังไม่มีชุดที่บันทึก — เลือกตัวละครด้านล่างแล้วกด "บันทึกชุดนี้" เพื่อเก็บไว้ใช้ซ้ำได้ไม่จำกัด</span>';
+    return;
+  }
+  box.innerHTML = arr.map((lu, i) => `
+    <span class="chip" style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;padding:5px 10px"
+          onclick="tmApplyLineup(${i})" title="คลิกเพื่อโหลดชุดนี้ (${_escHtml((lu.targets||[]).join(', '))})">
+      👑 ${_escHtml(lu.name)} <span class="muted">(${(lu.targets||[]).length})</span>
+      <span style="margin-left:6px;color:#94a3b8;font-weight:700" onclick="event.stopPropagation(); tmDeleteLineup(${i})" title="ลบชุดนี้">✕</span>
+    </span>`).join('');
+}
+
+async function tmHandleFiles(files){
+  const list = Array.from(files || []).filter(f => /\.(xml|zip)$/i.test(f.name));
+  if (!list.length){ alert('กรุณาเลือกไฟล์ .xml หรือ .zip'); return; }
+  const st = document.getElementById('tm-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/team_show/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){
+          added += (r.added || 0);
+          failed += (r.failed ? r.failed.length : 0);
+        } else failed += 1;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/team_show/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){ failed += 1; }
+  }
+  _tmSig = '';
+  await loadTeamShow();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว ${added} ไอดี${failed ? ` (ไม่ผ่าน ${failed})` : ''}`;
+  if (added > 0 && tmGetTargets().length > 0){
+    await tmStartRun(false);
+  }
+}
+
+async function tmStartRun(rerunAll){
+  const targets = tmGetTargets();
+  if (!targets.length){
+    alert('กรุณาเลือกตัวละครโชว์อย่างน้อย 1 ตัวก่อนเริ่มจัดทีม');
+    return;
+  }
+  const st = document.getElementById('tm-status');
+  const payload = {
+    targets,
+    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('tm-workers')?.value || '10', 10) || 10)),
+    use_proxy_pool: !!document.getElementById('tm-proxy-pool')?.checked,
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = 'กำลังเริ่มจัดทีมโชว์...';
+  const r = await API.post('/api/team_show/run', payload);
+  if (!r.ok){
+    if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');
+    return;
+  }
+  if (!r.started){
+    if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องจัดทีม';
+    return;
+  }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `กำลังจัดทีม ${r.started} ไอดี (${payload.workers} workers${netNote})...`;
+  if (_tmPollTimer) clearInterval(_tmPollTimer);
+  _tmPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadTeamShow();
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || r.started;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    const rate = (done / sec * 60).toFixed(1);
+    const pr = document.getElementById('tm-prog-rate');
+    if (pr) pr.textContent = `~${rate} ไอดี/นาที`;
+    if (st) st.textContent = `กำลังจัดทีม ${done}/${tot} (~${rate}/นาที)`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_tmPollTimer);
+      _tmPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! จัดทีมสำเร็จ ${res.ok||0} · ข้าม ${res.skip||0} · ล้มเหลว ${res.fail||0} (กดปุ่ม "โหลด ZIP (.xml)" ได้เลย)`;
+      _tmSig = '';
+      await loadTeamShow();
+    }
+  }, 1200);
+}
+
+function tmDownloadZip(){
+  if (!TM_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการ'); return; }
+  window.location = '/api/team_show/zip';
+}
+async function tmClearAll(){
+  if (!confirm('ล้างรายการจัดทีมโชว์ทั้งหมด?')) return;
+  await API.post('/api/team_show/clear', {});
+  _tmSig = '';
+  const st = document.getElementById('tm-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadTeamShow();
+}
+async function tmDeleteOne(tid){
+  await API.post('/api/team_show/delete', {id: tid});
+  _tmSig = '';
+  loadTeamShow();
+}
+
+async function loadTeamShow(){
+  try{
+    const d = await API.get('/api/team_show/list');
+    const next = d.rows || [];
+    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${(r.placed||[]).length}`).slice(0, 60).join(',');
+    TM_ROWS = next;
+    if (sig !== _tmSig){
+      _tmSig = sig;
+      renderTeamShow();
+    }
+  }catch(e){}
+}
+
+function renderTeamShow(){
+  const rows = TM_ROWS || [];
+  const okN = rows.filter(r => r.status === 'done').length;
+  const skipN = rows.filter(r => r.status === 'skipped').length;
+  const failN = rows.filter(r => r.status === 'error').length;
+  const doneN = okN + skipN + failN;
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('tm-queue-badge', `${rows.length} ไอดี`);
+  setTxt('tm-st-total', rows.length);
+  setTxt('tm-st-ok', okN);
+  setTxt('tm-st-skip', skipN);
+  setTxt('tm-st-fail', failN);
+  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
+  setTxt('tm-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
+  const bar = document.getElementById('tm-prog-bar');
+  if (bar) bar.style.width = pct + '%';
+
+  const q = (document.getElementById('tm-q')?.value || '').toLowerCase().trim();
+  const filt = q ? rows.filter(r => {
+    const hay = [r.filename, r.rsn, r.status, r.error, ...(r.placed||[]).map(p => p.name || p.code)].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : rows;
+  setTxt('tm-tbl-count', filt.length);
+
+  const tb = document.getElementById('tm-tbody');
+  if (!tb) return;
+  if (!filt.length){
+    tb.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — เลือกตัวละครด้านบนแล้วลากไฟล์ .xml หรือ .zip มาวางได้เลย</td></tr>';
+    return;
+  }
+  const shown = filt.slice(0, 200);
+  tb.innerHTML = shown.map(r => {
+    const stPill = r.status === 'done'
+      ? '<span class="pill g">✔ จัดทีมแล้ว</span>'
+      : r.status === 'skipped'
+        ? '<span class="pill" style="background:#fef3c7;color:#b45309">⏭ ข้าม (ไม่มีตัว)</span>'
+        : r.status === 'error'
+          ? `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0, 28))}</span>`
+          : '<span class="pill">⏳ รอคิว</span>';
+    const placedHtml = (r.placed || []).map(p => {
+      const slotLbl = p.slot === 2 ? 'กลาง' : `#${p.slot + 1}`;
+      const u = unitForHero(p.code, p.name);
+      const nm = (u && (u.name || u.title)) || p.name || nameFor(p.code) || p.code;
+      const im = (u && (u.img || u.image || u.icon)) || imgFor(p.code) || '';
+      return im
+        ? `<span class="pill g" style="padding:2px 8px 2px 2px;margin:2px"><img src="${im}" style="width:18px;height:18px;border-radius:50%;vertical-align:middle;margin-right:3px"><b>${slotLbl}</b> ${_escHtml(nm)}</span>`
+        : `<span class="pill g" style="margin:2px"><b>${slotLbl}</b> ${_escHtml(nm)}</span>`;
+    }).join('') || '<span class="muted">-</span>';
+    const skipHtml = (r.skipped_targets || []).length
+      ? `<span class="muted" style="font-size:11.5px">${_escHtml((r.skipped_targets||[]).join(', '))}</span>`
+      : '<span class="muted">-</span>';
+    const msTxt = r.elapsed_ms ? `${(r.elapsed_ms/1000).toFixed(1)}s` : '-';
+    const tidEsc = _escHtml(r.id || '');
+    return `<tr>
+      <td><b>${_escHtml(r.filename || '-')}</b></td>
+      <td style="font-family:monospace;font-size:12px">${_escHtml(r.rsn || '-')}</td>
+      <td>${stPill}</td>
+      <td>${placedHtml}</td>
+      <td>${skipHtml}</td>
+      <td class="muted" style="font-size:12px">${msTxt}</td>
+      <td><a class="pill g" href="/api/team_show/xml?id=${encodeURIComponent(r.id)}" title="โหลดไฟล์ .xml">⬇</a></td>
+      <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${tidEsc}" onclick="tmDeleteOne(this.dataset.id)">✕</button></td>
+    </tr>`;
+  }).join('') + (filt.length > shown.length
+    ? `<tr><td colspan="8" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (กด "โหลด ZIP (.xml)" จะได้ครบทุกไฟล์)</td></tr>`
+    : '');
+}
+
+(function wireTeamDrop(){
+  const z = document.getElementById('tm-drop');
+  const inp = document.getElementById('tm-file');
+  if (!z || !inp) return;
+  inp.addEventListener('change', () => {
+    const fs = Array.from(inp.files || []);
+    inp.value = '';
+    if (fs.length) tmHandleFiles(fs);
+  });
+  ['dragenter','dragover'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.add('drag');
+  }));
+  ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
+  }));
+  z.addEventListener('drop', e => {
+    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (fs.length) tmHandleFiles(fs);
+  });
+})();
+
 // ---------- live-reload (SSE auto-refresh when server HTML/JS/CSS or .py changes) ----------
 (function(){
   let es;
@@ -2181,6 +2668,7 @@ syncHydrate();
 settingsHydrate();
 settingsWire();
 renderChips(); renderPick();
+tmRenderLineups(); tmRenderSlots();
 if (BANNERS.length) renderBanners();
 loadAll();
 setInterval(loadAll, 3000);
