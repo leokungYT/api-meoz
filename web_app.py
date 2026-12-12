@@ -194,12 +194,28 @@ def _pick_next_location():
     candidates = [x for x in VPN_LOCATIONS if x not in recent_ban] or list(VPN_LOCATIONS)
     return _random.choice(candidates)
 
+def _vpn_harden_settings():
+    """Disable Network Lock & Lightway Turbo at startup to prevent ExpressVPN
+    v14.3 dual-tunnel / WFP firewall deadlocks during long rotation runs.
+    """
+    if not VPN_CLI:
+        return
+    for args in (["set", "networklock", "false"], ["set", "lightwayTurbo", "false"]):
+        try:
+            _vpn_run(args, timeout=15)
+        except Exception:
+            pass
+
 def _ensure_swap_bot_running():
+    _vpn_harden_settings()
     _vpn_fetch_locations()
 
 _ROTATE_COOLOFF = 45  # seconds between real reconnects
 _SVC_RESTART_COOLOFF = 60  # seconds between ExpressVPN Windows service restarts
 _last_svc_restart = [0.0]
+_vpn_consecutive_fails = [0]
+_VPN_PROTO_FALLBACK = ("lightwayudp", "openvpnudp", "openvpntcp", "wireguard", "auto")
+_vpn_proto_idx = [0]
 
 # Responses from expressvpnctl.exe that mean the *local* ExpressVPN background
 # service is hung/stopped (not that the remote VPN region is full). ExpressVPN
@@ -229,12 +245,20 @@ def _vpn_is_service_down(out: str) -> bool:
     low = (out or "").lower()
     return any(h in low for h in _SERVICE_DOWN_HINTS)
 
-def _vpn_restart_service(log=None) -> bool:
-    """Attempt to restart the hung ExpressVPN Windows background service.
+def _vpn_restart_service(log=None, force: bool = False) -> bool:
+    """Deep-reset ExpressVPN on Windows WITHOUT rebooting the PC.
 
-    Returns True once ``expressvpnctl status`` responds again (not service-down).
-    Requires Administrator privileges on Windows; logs a clear action hint if
-    access is denied.
+    A plain ``Restart-Service`` leaves behind orphan Lightway/OpenVPN/Unbound
+    child processes, stuck WFP Network Lock firewall rules, wedged virtual
+    network adapters, and stale DNS cache — which is why users previously had
+    to reboot Windows to recover. This performs all of those cleanup steps:
+      1. ``expressvpnctl disconnect`` + ``remove-firewall``
+      2. Stop ExpressVpnService / ExpressVpnWireguard
+      3. Kill orphan tunnel processes (lightway / openvpn / wireguard / unbound)
+      4. Disable & re-enable ExpressVPN/OpenVPN/Wintun virtual network adapters
+      5. Flush Windows DNS cache (``ipconfig /flushdns``)
+      6. Start ExpressVpnService & wait until ``expressvpnctl status`` responds
+      7. Re-apply ``networklock false`` & ``lightwayTurbo false``
     """
     def _say(msg: str):
         print(f"[vpn] {msg}")
@@ -247,47 +271,76 @@ def _vpn_restart_service(log=None) -> bool:
     import time as _t
     now = _t.time()
     gap = now - _last_svc_restart[0]
-    if gap < _SVC_RESTART_COOLOFF:
-        _say(f"ExpressVPN service ยังค้าง (เพิ่งรีสตาร์ทไป {gap:.0f}s ที่แล้ว) — กด Restart Service ในแอป ExpressVPN หรือรอสักครู่")
+    if not force and gap < _SVC_RESTART_COOLOFF:
+        _say(f"ExpressVPN ยังค้าง (เพิ่งรีเซ็ตไป {gap:.0f}s ที่แล้ว) — รอสักครู่หรือรัน FIX_VPN.bat")
         return False
     _last_svc_restart[0] = now
-    _say("ExpressVPN background service ค้าง/หลุด — กำลังลองรีสตาร์ท ExpressVpnService...")
+    _say("ExpressVPN ค้าง/เชื่อมไม่ติด — กำลังรีเซ็ตเต็มระบบ (firewall + ไดรเวอร์การ์ด VPN + service) โดยไม่ต้องรีเครื่อง...")
+
+    # Step 1: best-effort disconnect & WFP firewall cleanup before stopping daemon
+    if VPN_CLI:
+        _vpn_run(["disconnect"], timeout=10)
+        _vpn_run(["remove-firewall"], timeout=10)
+
     ps_cmd = (
-        "$svcs = @(Get-Service -Name '*ExpressVpn*' -ErrorAction SilentlyContinue "
-        "| Where-Object { $_.Name -eq 'ExpressVpnService' -or $_.Name -eq 'ExpressVPNService' "
-        "-or $_.DisplayName -like 'ExpressVPN Service*' }); "
-        "if ($svcs.Count -eq 0) { "
-        "$svcs = @(Get-Service -Name '*Express*' -ErrorAction SilentlyContinue "
-        "| Where-Object { $_.Name -notmatch 'Wireguard' }) }; "
+        "$ErrorActionPreference = 'SilentlyContinue'; "
+        "$svcs = @(Get-Service -Name '*ExpressVpn*' | Where-Object { $_.Name -eq 'ExpressVpnService' -or $_.Name -eq 'ExpressVPNService' -or $_.DisplayName -like 'ExpressVPN Service*' }); "
+        "if ($svcs.Count -eq 0) { $svcs = @(Get-Service -Name '*Express*' | Where-Object { $_.Name -notmatch 'Wireguard' }) }; "
         "if ($svcs.Count -eq 0) { Write-Error 'NO_SERVICE_FOUND'; exit 2 }; "
-        "foreach ($s in $svcs) { Restart-Service -Name $s.Name -Force -ErrorAction Stop; Write-Output $s.Name }"
+        "$wg = @(Get-Service -Name '*ExpressVpnWireguard*'); "
+        "foreach ($s in ($wg + $svcs)) { Stop-Service -Name $s.Name -Force -ErrorAction Stop }; "
+        "Start-Sleep -Seconds 1; "
+        "$procs = @('expressvpn-service','expressvpn-lightway','expressvpn-lightway-client','expressvpn-lightway-rs','expressvpn-openvpn','expressvpn-wireguard-client','expressvpn-unbound','wgservice'); "
+        "foreach ($pn in $procs) { Get-Process -Name $pn | Stop-Process -Force }; "
+        "$adapters = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'ExpressVPN|Wintun|Lightway|OpenVPN Data Channel Offload for ExpressVPN' -or $_.Name -match 'ExpressVPN' }); "
+        "foreach ($ad in $adapters) { Disable-NetAdapter -Name $ad.Name -Confirm:$false }; "
+        "if ($adapters.Count -gt 0) { Start-Sleep -Seconds 2; foreach ($ad in $adapters) { Enable-NetAdapter -Name $ad.Name -Confirm:$false } }; "
+        "ipconfig /flushdns | Out-Null; "
+        "Start-Sleep -Seconds 1; "
+        "foreach ($s in $svcs) { Start-Service -Name $s.Name -ErrorAction Stop; Write-Output $s.Name }"
     )
     try:
         r = _sp.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=45, creationflags=0x08000000,
+            timeout=60, creationflags=0x08000000,
         )
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
     except Exception as exc:
-        _say(f"รีสตาร์ท ExpressVpnService ล้มเหลว: {str(exc)[:120]}")
+        _say(f"รีเซ็ต ExpressVpnService ล้มเหลว: {str(exc)[:120]}")
         return False
     if r.returncode != 0:
         low = out.lower()
         if any(k in low for k in ("access is denied", "cannot open", "permission", "unauthorized")):
-            _say("ไม่มีสิทธิ์ Administrator รีสตาร์ท ExpressVpnService — กดปุ่ม 'Restart Service' ในหน้าต่าง ExpressVPN หรือรัน WEB.bat แบบ Run as Administrator")
+            _say("ไม่มีสิทธิ์ Administrator รีเซ็ต ExpressVPN อัตโนมัติ — รัน WEB.bat แบบ Run as Administrator หรือดับเบิลคลิก FIX_VPN.bat")
         else:
-            _say(f"รีสตาร์ท ExpressVpnService ไม่สำเร็จ: {out[:140]}")
+            _say(f"รีเซ็ต ExpressVpnService ไม่สำเร็จ: {out[:140]}")
         return False
     # Wait up to 15s for the restarted daemon to accept expressvpnctl IPC calls.
     for _ in range(15):
         _t.sleep(1)
         rc_s, out_s = _vpn_run(["status"], timeout=10)
         if rc_s == 0 or not _vpn_is_service_down(out_s):
-            _say("รีสตาร์ท ExpressVpnService สำเร็จ — พร้อมเชื่อม VPN ต่อ")
+            _vpn_run(["remove-firewall"], timeout=10)
+            _vpn_run(["set", "networklock", "false"], timeout=10)
+            _vpn_run(["set", "lightwayTurbo", "false"], timeout=10)
+            _say("รีเซ็ต ExpressVPN สำเร็จ (ไม่ต้องรีเครื่อง) — พร้อมเชื่อมต่อ")
             return True
-    _say("รีสตาร์ท ExpressVpnService แล้วแต่ยังไม่ตอบสนอง — ลองกด Restart Service ในแอป ExpressVPN")
+    _say("รีสตาร์ท ExpressVpnService แล้วแต่ยังไม่ตอบสนอง — ลองดับเบิลคลิก FIX_VPN.bat")
     return False
+
+def _vpn_cycle_protocol(log=None) -> str:
+    """Switch ExpressVPN protocol to the next fallback (e.g. openvpnudp/tcp, wireguard)."""
+    proto = _VPN_PROTO_FALLBACK[_vpn_proto_idx[0] % len(_VPN_PROTO_FALLBACK)]
+    _vpn_proto_idx[0] += 1
+    _vpn_run(["set", "lightwayTurbo", "false"], timeout=10)
+    rc, out = _vpn_run(["set", "protocol", proto], timeout=15)
+    msg = f"สลับ VPN protocol → {proto}" + ("" if rc == 0 else f" ({(out or '').strip()[:60]})")
+    print(f"[vpn] {msg}")
+    if log:
+        try: log(msg)
+        except Exception: pass
+    return proto
 
 def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
     """Reconnect to a different rare region via expressvpnctl, in-process.
@@ -336,6 +389,10 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
             if not _vpn_restart_service(log=_say):
                 _last_rotate[0] = _t.time() - max(0, _ROTATE_COOLOFF - 12)
                 return False
+        elif wait_sec > 0:
+            # Give ExpressVPN daemon 2s to cleanly tear down the old tunnel/adapter
+            # before starting a new connection (prevents v14.3 driver deadlock).
+            _t.sleep(2)
 
         # Ported from swap_bot.connect_vpn: a region that answers "server full"
         # or "connection limit" is dead for this cycle, so switch instead of
@@ -359,6 +416,8 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
                 _say(f"{loc} เต็ม/ปฏิเสธ ({attempt}/4) — สลับเป็น {nxt}")
                 loc = nxt
                 _vpn_run(["disconnect"], timeout=30)
+                if wait_sec > 0:
+                    _t.sleep(2)
                 continue
             # A fresh connect reports "Disconnected" for a second or two while the
             # tunnel comes up, so an early attempt is a retry, not a failure —
@@ -367,13 +426,29 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
                 _say(f"connect {loc} ยังไม่ติด ({attempt}/4) — ลองใหม่")
             else:
                 _say(f"connect {loc} FAILED: {(out or '').strip()[:120]}")
-            _t.sleep(2)
+            _t.sleep(2 if wait_sec > 0 else 0)
+
+        # If all 4 regions failed (classic wedged Wintun/OpenVPN adapter or protocol
+        # block), run a full no-reboot deep reset + protocol fallback and retry once.
+        if not ok and not svc_restarted:
+            _vpn_consecutive_fails[0] += 1
+            if _vpn_restart_service(log=_say):
+                _vpn_cycle_protocol(log=_say)
+                recovery_loc = "smart" if _vpn_consecutive_fails[0] >= 2 else (_pick_next_location() or loc)
+                _say(f"ลองเชื่อมใหม่หลังรีเซ็ต → {recovery_loc}")
+                rc2, out2 = _vpn_run(["connect", recovery_loc], timeout=120)
+                if rc2 == 0 and _vpn_is_connected():
+                    loc = recovery_loc
+                    ok = True
+                else:
+                    _say(f"เชื่อมหลังรีเซ็ตยังไม่ติด: {(out2 or '').strip()[:120]}")
 
         if not ok:
             # Short backoff on failed rotate instead of full 45s cool-off.
             _last_rotate[0] = _t.time() - max(0, _ROTATE_COOLOFF - 12)
             return False
 
+        _vpn_consecutive_fails[0] = 0
         _last_rotate[0] = _t.time()
         _recent_locs.append(loc)
         del _recent_locs[:-8]

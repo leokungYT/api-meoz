@@ -2648,6 +2648,30 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         connect_calls = [c for c in calls if c[0] == 'connect']
         self.assertEqual(connect_calls, [('connect', 'fiji'), ('connect', 'fiji')])
 
+        # Case 2: All 4 connect attempts fail with 'Unable to connect' -> auto deep reset + protocol cycle + retry
+        calls2, restarts2, protos2 = [], [], []
+        def fake_run2(args, timeout=60):
+            calls2.append(tuple(args))
+            if args[0] == 'set' and len(args) >= 3 and args[1] == 'protocol':
+                protos2.append(args[2])
+                return 0, ''
+            if args[0] == 'connect':
+                if not restarts2:
+                    return 1, 'Unable to connect.'
+                return 0, 'Connected'
+            return 0, ''
+
+        ns['_last_rotate'][0] = 0.0
+        ns['_vpn_consecutive_fails'][0] = 0
+        ns['_vpn_run'] = fake_run2
+        ns['_vpn_is_connected'] = lambda: bool(restarts2)
+        ns['_vpn_restart_service'] = lambda log=None, force=False: (restarts2.append(True) or True)
+        ok2 = ns['_rotate_ip']('wedged', wait_sec=0, log=logs.append)
+        self.assertTrue(ok2)
+        self.assertEqual(len(restarts2), 1)
+        self.assertEqual(len(protos2), 1)
+        self.assertEqual(ns['_vpn_consecutive_fails'][0], 0)
+
     def test_list_accounts_reads_renamed_hit_files_and_hero_history(self):
         import json, re
         src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
