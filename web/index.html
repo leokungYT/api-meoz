@@ -215,6 +215,10 @@
     <span class="ico">🎪</span>
     <span class="tt"><b>Auto Reroll</b><small>สุ่มกาชาวน + match เป้า</small></span>
   </button>
+  <button class="tab" data-tab="xmlgacha" onclick="showTab('xmlgacha')">
+    <span class="ico">🎰</span>
+    <span class="tt"><b>สุ่มจาก XML</b><small>โยน .xml สุ่ม แยก HIT/NORANDOM</small></span>
+  </button>
   <button class="tab" data-tab="login" onclick="showTab('login')">
     <span class="ico">🔑</span>
     <span class="tt"><b>Login เข้าเกม</b><small>login สะสม + รับของ .xml/.zip</small></span>
@@ -248,12 +252,12 @@
   .breadcrumbs .sep{color:#cbd5e1}
   .breadcrumbs .crumb-active{color:var(--acc);font-weight:600}
 
-  /* service picker as 6-col tile grid */
+  /* service picker responsive tile grid */
   nav#tabs{background:transparent;border:0 !important;padding:0;
-    position:static;display:grid;grid-template-columns:repeat(6,1fr);gap:10px;
+    position:static;display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:10px;
     max-width:1240px;margin:16px auto 20px;padding:0 28px}
   nav#tabs button.tab{background:#fff;border:1px solid var(--line);border-radius:14px;
-    padding:14px 12px;cursor:pointer;display:flex;gap:10px;align-items:center;
+    padding:12px 12px;cursor:pointer;display:flex;gap:10px;align-items:center;
     box-shadow:0 1px 2px rgba(15,23,42,.03);transition:.15s;
     text-align:left;font-size:13.5px;font-weight:500;color:#0f172a;
     border-bottom:1px solid var(--line);margin-bottom:0;transform:none;letter-spacing:.005em}
@@ -267,29 +271,28 @@
   nav#tabs .tt{display:flex;flex-direction:column;gap:2px;min-width:0}
   nav#tabs .tt b{font-size:13.5px;font-weight:700;color:#0f172a;letter-spacing:.005em}
   nav#tabs .tt small{font-size:11px;color:var(--mut);font-weight:400}
-  @media(max-width:1180px){nav#tabs{grid-template-columns:repeat(3,1fr)}}
-  @media(max-width:700px){nav#tabs{grid-template-columns:repeat(2,1fr)}}
-  @media(max-width:500px){nav#tabs{grid-template-columns:1fr}}
 
   /* let main+section breathe inside wrap */
   main,section{max-width:1240px;margin-left:auto;margin-right:auto}
   /* hide every card that isn't on the current tab */
   body[data-tab="create"]   [data-page]:not([data-page="create"])  {display:none !important}
   body[data-tab="reroll"]   [data-page]:not([data-page="reroll"])  {display:none !important}
+  body[data-tab="xmlgacha"] [data-page]:not([data-page="xmlgacha"]){display:none !important}
   body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
   body[data-tab="team"]     [data-page]:not([data-page="team"])    {display:none !important}
   body[data-tab="check"]    [data-page]:not([data-page="check"])   {display:none !important}
   body[data-tab="accounts"] [data-page]:not([data-page="accounts"]){display:none !important}
   body[data-tab="create"]   main{grid-template-columns:1fr}
+  body[data-tab="xmlgacha"] main{display:none}
   body[data-tab="login"]    main{display:none}
   body[data-tab="team"]     main{display:none}
   body[data-tab="check"]    main{display:none}
   body[data-tab="accounts"] main{grid-template-columns:1fr}
   .lg-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
   @media(max-width:920px){.lg-grid{grid-template-columns:1fr}}
-  #lg-drop:hover,#tm-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
-  #lg-drop.drag,#tm-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
-  #lg-drop.drag svg,#tm-drop.drag svg{stroke:#3b82f6}
+  #lg-drop:hover,#tm-drop:hover,#xg-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
+  #lg-drop.drag,#tm-drop.drag,#xg-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
+  #lg-drop.drag svg,#tm-drop.drag svg,#xg-drop.drag svg{stroke:#3b82f6}
   .lg-step{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;color:#334155}
   .lg-step b.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
     border-radius:50%;background:#eff6ff;color:#2563eb;font-size:12px;flex:0 0 22px}
@@ -903,6 +906,168 @@
             <th></th>
           </tr></thead>
           <tbody id="tm-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section style="padding:0 28px 28px">
+  <div data-page="xmlgacha">
+    <div style="margin-bottom:14px">
+      <h2 style="border:none;padding:0;margin:0;font-size:22px">🎰 สุ่มกาชาจากไฟล์ .xml (ไม่ต้องสร้างไอดีใหม่)</h2>
+      <div class="muted" style="font-size:13px;margin-top:3px">โยนไฟล์ .xml หรือ .zip ของไอดีที่มีอยู่แล้ว → สุ่มตามตู้และเป้าที่เลือก → แยกไฟล์เก็บและโหลดแยกเป็น <b>HIT</b> กับ <b>NORANDOM</b> อัตโนมัติ</div>
+    </div>
+
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:12px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">📂 อัปโหลดไฟล์ .xml / .zip เพื่อสุ่ม</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">ใช้ระบบสุ่มเดียวกับ Auto Reroll (รองรับตู้หลัก→ตู้รอง + ตั๋วอีเวนต์ All-in)</div>
+          </div>
+          <span class="pill b" id="xg-queue-badge">0 ไอดี</span>
+        </div>
+
+        <label id="xg-drop" for="xg-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:24px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 17l-5-5-5 5"/><path d="M12 12v9"/>
+            <path d="M20.4 14.5a5 5 0 0 0-3.4-8.5h-.7A7 7 0 1 0 4 15.3"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#1d4ed8">ลากไฟล์ .xml หรือ .zip มาวาง หรือกดเลือกไฟล์</div>
+          <div style="font-size:12px;color:#64748b">ไม่สร้างไอดีใหม่ · ใช้ไฟล์ XML เดิมสุ่มตรง ๆ แล้วคัดแยกเป็น HIT กับ NORANDOM</div>
+          <input id="xg-file" type="file" accept=".xml,.zip" multiple style="display:none">
+        </label>
+
+        <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+            <b style="font-size:13px;color:#0f172a">🎪 ตู้ที่จะสุ่ม (ซิงก์ร่วมกับ Auto Reroll)</b>
+            <button type="button" class="small ghost" style="margin:0;padding:4px 10px" onclick="showTab('reroll'); openBanners();">🎪 เลือก / แก้ตู้กาชา</button>
+          </div>
+          <div id="xg-picked-banners" class="muted" style="font-size:12px">(ยังไม่ได้เลือกตู้ — กดปุ่ม "เลือก / แก้ตู้กาชา")</div>
+        </div>
+
+        <div style="margin-top:12px">
+          <label>🎯 เป้าหมาย (เลือกจากรูป หรือพิมพ์ code/ชื่อ คั่นด้วย ,)</label>
+          <div class="flex" style="gap:6px;flex-wrap:wrap">
+            <input id="xg-targets" placeholder="u1651e-al,u1794e-iz หรือเว้นว่างเพื่อใช้เป้าของตู้" style="flex:1;min-width:200px" oninput="xgRenderChips()">
+            <button type="button" class="small" style="margin:0;background:#28406a;color:#fff" onclick="openXmlGachaPicker()">🎯 เลือกจากรูป</button>
+            <button type="button" class="small ghost" style="margin:0" onclick="xgCopyRerollTargets()" title="ดึงเป้าหมายจากหน้า Auto Reroll">📋 ดึงจาก Reroll</button>
+          </div>
+          <div id="xg-chips" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px"></div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:120px">
+            <label>รอบ/ไอดี (0 = All in)</label>
+            <input id="xg-per" type="number" min="0" max="300" value="0">
+          </div>
+          <div style="flex:1;min-width:140px">
+            <label>วิธีจ่าย</label>
+            <select id="xg-pay">
+              <option value="all">All in (ตั๋ว + รูบี้ + ตั๋วอีเวนต์)</option>
+              <option value="ticket">ตั๋วอย่างเดียว</option>
+              <option value="ruby">รูบี้อย่างเดียว</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:110px">
+            <label>Workers (1–128)</label>
+            <input id="xg-workers" type="number" min="1" max="128" value="10">
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px">
+          <label class="sw" title="เปิด = สุ่มต่อจนทรัพย์หมดแม้เจอ HIT แล้ว (หาตัวซ้ำ/คู่เทพ)">
+            <input type="checkbox" id="xg-keep-rolling"><i></i>
+            <span>สุ่มต่อจนหมดหลัง HIT</span>
+          </label>
+          <label class="sw" title="เปิด = รับ popup + 7day + giftbox ก่อนสุ่ม">
+            <input type="checkbox" id="xg-claim-first"><i></i>
+            <span>รับของก่อนสุ่ม</span>
+          </label>
+          <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN">
+            <input type="checkbox" id="xg-proxy-pool"><i></i>
+            <span>ใช้ Proxy Pool</span>
+          </label>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:170px;margin:0" onclick="xgStartRun(false)">▶ เริ่มสุ่มจาก XML</button>
+          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="xgStartRun(true)">🔁 สุ่มใหม่ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="xgClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="xg-status" class="muted" style="margin-top:8px;font-size:12.5px">เลือกตู้ + เป้าหมาย แล้วโยนไฟล์ .xml หรือ .zip ได้เลย</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <h2 style="border:none;padding:0 0 8px;margin:0">⬇ ดาวน์โหลดผลลัพธ์แยก HIT / NORANDOM</h2>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button class="btn-zip" style="margin:0" onclick="xgDownloadZip('hit')">
+              ⬇ โหลด ZIP ★ HIT (<span id="xg-dl-hit-n">0</span> ไฟล์)
+            </button>
+            <button class="small" style="margin:0;padding:10px;background:#334155;color:#f8fafc" onclick="xgDownloadZip('norandom')">
+              ⬇ โหลด ZIP NORANDOM (<span id="xg-dl-miss-n">0</span> ไฟล์)
+            </button>
+            <button class="small ghost" style="margin:0;padding:9px;border:1px solid var(--line)" onclick="xgDownloadZip('all')">
+              📦 โหลด ZIP ทั้งหมด (แยกโฟลเดอร์ HIT/ + NORANDOM/)
+            </button>
+            <div class="row" style="gap:8px;margin-top:2px">
+              <button class="small ghost" style="flex:1;margin:0;color:#15803d" onclick="openAccountsDir('XML_GACHA_HIT')">📂 เปิดโฟลเดอร์ HIT</button>
+              <button class="small ghost" style="flex:1;margin:0" onclick="openAccountsDir('XML_GACHA_NORANDOM')">📂 เปิดโฟลเดอร์ NORANDOM</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="margin-bottom:10px">
+            <div class="flex" style="justify-content:space-between;font-size:12.5px;margin-bottom:4px">
+              <b id="xg-prog-txt">0 / 0</b>
+              <span id="xg-prog-rate" class="muted"></span>
+            </div>
+            <div style="height:9px;background:#e2e8f0;border-radius:999px;overflow:hidden">
+              <div id="xg-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#16a34a);transition:.25s"></div>
+            </div>
+          </div>
+          <div class="stats" style="margin:0;grid-template-columns:repeat(4,1fr)">
+            <div class="stat"><div class="n" id="xg-st-total">0</div><div class="l">ทั้งหมด</div></div>
+            <div class="stat"><div class="n" id="xg-st-hit" style="color:#16a34a">0</div><div class="l">★ HIT</div></div>
+            <div class="stat"><div class="n" id="xg-st-miss" style="color:#475569">0</div><div class="l">NORANDOM</div></div>
+            <div class="stat"><div class="n" id="xg-st-fail" style="color:#dc2626">0</div><div class="l">ล้มเหลว</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <h2 style="border:none;padding:0;margin:0">📋 ผลการสุ่มจาก XML (<span id="xg-tbl-count">0</span>)</h2>
+        <div class="flex" style="gap:10px;align-items:center;flex-wrap:wrap">
+          <label class="sw" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (★ HIT)">
+            <input type="checkbox" id="xg-hit-only" onchange="settingsSave(); renderXmlGacha()"><i></i>
+            <span>แสดงเฉพาะ ★ HIT</span>
+          </label>
+          <input id="xg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / ฮีโร่..." style="width:230px" oninput="renderXmlGacha()">
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr>
+            <th>ไฟล์ / UID</th>
+            <th>สถานะ</th>
+            <th>รอบ</th>
+            <th>ruby ก่อน→หลัง</th>
+            <th>ตั๋ว ก่อน→หลัง</th>
+            <th>ตรงเป้า (HIT)</th>
+            <th>สุ่มได้</th>
+            <th>.xml</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="xg-tbody"></tbody>
         </table>
       </div>
     </div>
@@ -1624,6 +1789,7 @@ async function loadCatalog(){
     renderChips();
     if (ACCS && ACCS.length) renderAccounts();
     if (typeof tmRenderSlots === 'function') tmRenderSlots();
+    if (typeof xgRenderChips === 'function') xgRenderChips();
   }catch(e){}
 }
 function unitForHero(code, rawName){
@@ -1646,7 +1812,7 @@ function imgFor(code){
 
 // ---------- target picker modal ----------
 let TP_SEL = new Set();
-let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team'
+let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team' | 'xmlgacha'
 function openTargetPicker(){
   TP_MODE = 'reroll';
   TP_SEL = new Set(targetList().map(s=>s.toLowerCase()));
@@ -1669,6 +1835,14 @@ function openTeamPicker(){
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
 }
+function openXmlGachaPicker(){
+  TP_MODE = 'xmlgacha';
+  const cur = (document.getElementById('xg-targets')?.value||'')
+    .split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
+  TP_SEL = new Set(cur);
+  document.getElementById('tp-modal').classList.add('on');
+  renderPicker();
+}
 function closeTargetPicker(){ document.getElementById('tp-modal').classList.remove('on'); }
 function clearPickerSelection(){ TP_SEL = new Set(); renderPicker(); }
 function applyPicker(){
@@ -1682,6 +1856,14 @@ function applyPicker(){
   }
   if (TP_MODE === 'team'){
     if (typeof tmSetTargets === 'function') tmSetTargets(vals.slice(0, 5));
+    closeTargetPicker();
+    return;
+  }
+  if (TP_MODE === 'xmlgacha'){
+    const el = document.getElementById('xg-targets');
+    if (el) el.value = vals.join(',');
+    settingsSave();
+    if (typeof xgRenderChips === 'function') xgRenderChips();
     closeTargetPicker();
     return;
   }
@@ -1803,10 +1985,12 @@ const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
                  'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-codes'];
 const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
+const XG_IDS  = ['xg-targets','xg-per','xg-pay','xg-workers','xg-keep-rolling',
+                 'xg-claim-first','xg-proxy-pool','xg-hit-only'];
 function settingsSave(){
   try{
     const dump = {};
-    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS).forEach(id=>{
+    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS).forEach(id=>{
       const el = document.getElementById(id);
       if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
     });
@@ -1825,7 +2009,7 @@ function settingsHydrate(){
   }catch(e){}
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);
@@ -2018,6 +2202,7 @@ function renderPick(){
   el.querySelectorAll('input.rr-pick-targets').forEach(inp=>{
     inp.oninput = ()=>setPickTargets(+inp.dataset.i, inp.value);
   });
+  if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
 }
 
 function clearPick(){
@@ -2075,14 +2260,14 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); }
+function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); }
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
@@ -2647,6 +2832,307 @@ function renderTeamShow(){
   });
 })();
 
+// ---------- XML Gacha (สุ่มจากไฟล์ .xml/.zip — แยก HIT และ NORANDOM) ----------
+let XG_ROWS = [];
+let _xgSig = '';
+let _xgPollTimer = null;
+
+function xgGetTargets(){
+  const raw = document.getElementById('xg-targets')?.value || '';
+  return raw.split(',').map(s => s.trim()).filter(Boolean);
+}
+function xgRenderChips(){
+  const el = document.getElementById('xg-chips');
+  if (!el) return;
+  const codes = xgGetTargets();
+  if (!codes.length){
+    el.innerHTML = '<span class="muted" style="font-size:11.5px">ยังไม่ได้เลือกเป้า — กด "เลือกจากรูป" หรือ "ดึงจาก Reroll"</span>';
+    return;
+  }
+  el.innerHTML = codes.map((c, idx) => {
+    const u = unitForHero(c, c);
+    const im = (u && (u.img || u.image || u.icon)) || imgFor(c);
+    const nm = (u && (u.name || u.title)) || nameFor(c) || c;
+    return `<span class="chip" title="คลิกเพื่อลบ" onclick="xgRemoveTargetAt(${idx})">${im ? `<img src="${im}">` : ''}${_escHtml(nm)}</span>`;
+  }).join('');
+}
+function xgRemoveTargetAt(idx){
+  const list = xgGetTargets();
+  list.splice(idx, 1);
+  const el = document.getElementById('xg-targets');
+  if (el) el.value = list.join(',');
+  settingsSave();
+  xgRenderChips();
+}
+function xgCopyRerollTargets(){
+  const rr = document.getElementById('rr-targets')?.value || '';
+  const el = document.getElementById('xg-targets');
+  if (el) el.value = rr;
+  settingsSave();
+  xgRenderChips();
+}
+function xgRenderPickedBanners(){
+  const box = document.getElementById('xg-picked-banners');
+  if (!box) return;
+  const list = (window.PICKED_LIST && window.PICKED_LIST.length)
+    ? window.PICKED_LIST
+    : (PICKED_G ? [{g: PICKED_G, targets: []}] : []);
+  if (!list.length){
+    box.innerHTML = '<span class="muted">(ยังไม่ได้เลือกตู้ — กดปุ่ม "เลือก / แก้ตู้กาชา" ด้านขวา เพื่อเลือกตู้ที่จะสุ่ม)</span>';
+    return;
+  }
+  box.innerHTML = list.map((it, i) => {
+    const g = it.g || {};
+    const role = i === 0 ? 'ตู้หลัก' : `ตู้รอง ${i}`;
+    const bg = i === 0 ? '#2563eb' : '#64748b';
+    const cost = g.ticket ? `🎫 ${g.ticket}` : (g.ruby ? `💎 ${g.ruby}` : '');
+    return `<div style="display:flex;align-items:center;gap:6px;margin:4px 0">
+      <span class="pill" style="background:${bg};color:#fff;font-size:11px">${role}</span>
+      <b>${_escHtml(g.name || g.groupId || '?')}</b>
+      <span class="muted" style="font-size:11px">${_escHtml(g.groupId || '')} / ${_escHtml(g.gachaId || '')} · x${g.count || 1} · ${cost}</span>
+    </div>`;
+  }).join('');
+}
+
+async function xgHandleFiles(files){
+  const list = Array.from(files || []).filter(f => /\.(xml|zip)$/i.test(f.name));
+  if (!list.length){ alert('กรุณาเลือกไฟล์ .xml หรือ .zip'); return; }
+  const st = document.getElementById('xg-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/xml_gacha/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){
+          added += (r.added || 0);
+          failed += (r.failed ? r.failed.length : 0);
+        } else failed += 1;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/xml_gacha/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){ failed += 1; }
+  }
+  _xgSig = '';
+  await loadXmlGacha();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว ${added} ไอดี${failed ? ` (ไม่ผ่าน ${failed})` : ''} — กด "▶ เริ่มสุ่มจาก XML" ได้เลย`;
+}
+
+async function xgStartRun(rerunAll){
+  const list = (window.PICKED_LIST && window.PICKED_LIST.length)
+    ? window.PICKED_LIST
+    : (PICKED_G ? [{g: PICKED_G, targets: []}] : []);
+  if (!list.length){
+    alert('ยังไม่ได้เลือกตู้กาชา — กดปุ่ม "🎪 เลือก / แก้ตู้กาชา" ก่อนครับ');
+    return;
+  }
+  const targets = xgGetTargets();
+  const banners = list.map(it => ({
+    group: it.g.groupId,
+    gacha: it.g.gachaId,
+    index: it.g.index || 1,
+    targets: (it.targets && it.targets.length) ? it.targets : targets,
+    pay: document.getElementById('xg-pay')?.value || 'all',
+  }));
+  const hasBannerTargets = banners.some(b => b.targets && b.targets.length);
+  if (!targets.length && !hasBannerTargets){
+    alert('กรุณาเลือกเป้าหมายอย่างน้อย 1 ตัวก่อนเริ่มสุ่ม');
+    return;
+  }
+  const st = document.getElementById('xg-status');
+  const payload = {
+    group: banners[0].group,
+    gacha: banners[0].gacha,
+    index: banners[0].index,
+    banners,
+    targets: targets.join(','),
+    pay: document.getElementById('xg-pay')?.value || 'all',
+    per_guest: parseInt(document.getElementById('xg-per')?.value || '0', 10) || 0,
+    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('xg-workers')?.value || '10', 10) || 10)),
+    keep_rolling: !!document.getElementById('xg-keep-rolling')?.checked,
+    claim_first: !!document.getElementById('xg-claim-first')?.checked,
+    use_proxy_pool: !!document.getElementById('xg-proxy-pool')?.checked,
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = 'กำลังเริ่มสุ่มจากไฟล์ XML...';
+  const r = await API.post('/api/xml_gacha/run', payload);
+  if (!r.ok){
+    if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');
+    return;
+  }
+  if (!r.started){
+    if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องสุ่ม';
+    return;
+  }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `กำลังสุ่ม ${r.started} ไอดี (${payload.workers} workers${netNote})...`;
+  if (_xgPollTimer) clearInterval(_xgPollTimer);
+  _xgPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadXmlGacha();
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || r.started;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    const rate = (done / sec * 60).toFixed(1);
+    const pr = document.getElementById('xg-prog-rate');
+    if (pr) pr.textContent = `~${rate} ไอดี/นาที`;
+    if (st) st.textContent = `กำลังสุ่ม ${done}/${tot} · ★ HIT ${p.hits||0} · NORANDOM/พลาด ${p.misses||0} (~${rate}/นาที)`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_xgPollTimer);
+      _xgPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ สุ่มเสร็จแล้ว! ★ HIT ${res.hit||0} · NORANDOM ${res.miss||0} · ล้มเหลว ${res.fail||0} (โหลดแยก ZIP ได้ด้านขวา)`;
+      _xgSig = '';
+      await loadXmlGacha();
+    }
+  }, 1200);
+}
+
+function xgDownloadZip(src){
+  window.location = '/api/xml_gacha/zip?src=' + encodeURIComponent(src || 'hit');
+}
+async function xgClearAll(){
+  if (!confirm('ล้างรายการสุ่มจาก XML ทั้งหมด? (ลบไฟล์ชั่วคราวใน XML_GACHA ด้วย)')) return;
+  await API.post('/api/xml_gacha/clear', {});
+  _xgSig = '';
+  const st = document.getElementById('xg-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadXmlGacha();
+}
+async function xgDeleteOne(xid){
+  await API.post('/api/xml_gacha/delete', {id: xid});
+  _xgSig = '';
+  loadXmlGacha();
+}
+
+async function loadXmlGacha(){
+  try{
+    const d = await API.get('/api/xml_gacha/list');
+    const next = d.rows || [];
+    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.rounds}:${(r.matched||[]).length}`).slice(0, 60).join(',');
+    XG_ROWS = next;
+    if (sig !== _xgSig){
+      _xgSig = sig;
+      renderXmlGacha();
+    }
+  }catch(e){}
+}
+
+function renderXmlGacha(){
+  const rows = XG_ROWS || [];
+  const hitN = rows.filter(r => r.status === 'hit' || r.hit).length;
+  const missN = rows.filter(r => r.status === 'miss' && !r.hit).length;
+  const failN = rows.filter(r => r.status === 'error').length;
+  const doneN = hitN + missN + failN;
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('xg-queue-badge', `${rows.length} ไอดี`);
+  setTxt('xg-st-total', rows.length);
+  setTxt('xg-st-hit', hitN);
+  setTxt('xg-st-miss', missN);
+  setTxt('xg-st-fail', failN);
+  setTxt('xg-dl-hit-n', hitN);
+  setTxt('xg-dl-miss-n', missN);
+  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
+  setTxt('xg-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
+  const bar = document.getElementById('xg-prog-bar');
+  if (bar) bar.style.width = pct + '%';
+
+  const hitOnly = !!document.getElementById('xg-hit-only')?.checked;
+  const q = (document.getElementById('xg-q')?.value || '').toLowerCase().trim();
+  const filt = rows.filter(r => {
+    if (hitOnly && !(r.status === 'hit' || r.hit)) return false;
+    if (!q) return true;
+    const hay = [r.out_filename, r.filename, r.rsn, r.status, r.error,
+                 ...(r.matched||[]).map(m => (m.name||m.code||''))].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  setTxt('xg-tbl-count', filt.length);
+
+  const tb = document.getElementById('xg-tbody');
+  if (!tb) return;
+  if (!filt.length){
+    tb.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">${
+      hitOnly && rows.length ? 'ยังไม่มีตัว ★ HIT (ซ่อน NORANDOM อยู่)' : 'ยังไม่มีไฟล์ — โยนไฟล์ .xml หรือ .zip ด้านบนได้เลย'
+    }</td></tr>`;
+    return;
+  }
+  const shown = filt.slice(0, 200);
+  const fmtBal = (a, b) => (a == null && b == null) ? '-' : `${a == null ? '?' : a} → <b>${b == null ? '?' : b}</b>`;
+  tb.innerHTML = shown.map(r => {
+    const isHit = (r.status === 'hit' || !!r.hit);
+    const stPill = isHit
+      ? '<span class="pill g">★ HIT</span>'
+      : r.status === 'miss'
+        ? '<span class="pill">NORANDOM</span>'
+        : r.status === 'error'
+          ? `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0, 24))}</span>`
+          : '<span class="pill">⏳ รอสุ่ม</span>';
+    const mtHtml = (r.matched || []).map(m => {
+      const c = (typeof m === 'object' && m) ? (m.code || '') : String(m);
+      const u = unitForHero(c, (typeof m === 'object' && m) ? m.name : c);
+      const nm = (u && (u.name || u.title)) || ((typeof m === 'object' && m.name) ? m.name : nameFor(c));
+      const im = (u && (u.img || u.image || u.icon)) || imgFor(c);
+      return im
+        ? `<span class="pill g" style="padding:2px 8px 2px 2px;margin:2px"><img src="${im}" style="width:18px;height:18px;border-radius:50%;vertical-align:middle;margin-right:3px">${_escHtml(nm)}</span>`
+        : `<span class="pill g" style="margin:2px">${_escHtml(nm)}</span>`;
+    }).join('') || '<span class="muted">-</span>';
+
+    const allPulled = r.pulled || [];
+    let plHtml = '<span class="muted">-</span>';
+    if (isHit && (r.matched || []).length){
+      plHtml = mtHtml + (allPulled.length > (r.matched || []).length
+        ? ` <span class="muted" style="font-size:11px">(รวมสุ่ม ${allPulled.length} ตัว)</span>` : '');
+    } else if (allPulled.length){
+      plHtml = `<span class="muted" style="font-size:12px">สุ่มไป ${allPulled.length} ตัว (ไม่ตรงเป้า)</span>`;
+    }
+    const fnDisp = r.out_filename || r.filename || '-';
+    const subUid = r.rsn ? `<div class="muted" style="font-size:11px">UID: ${_escHtml(r.rsn)}</div>` : '';
+    const xidEsc = _escHtml(r.id || '');
+    return `<tr>
+      <td><b>${_escHtml(fnDisp)}</b>${subUid}</td>
+      <td>${stPill}</td>
+      <td>${r.rounds || 0}</td>
+      <td>${fmtBal(r.pre_ruby, r.ruby)}</td>
+      <td>${fmtBal(r.pre_tickets, r.tickets)}</td>
+      <td>${mtHtml}</td>
+      <td>${plHtml}</td>
+      <td><a class="pill ${isHit ? 'g' : ''}" href="/api/xml_gacha/xml?id=${encodeURIComponent(r.id)}" title="โหลด .xml">⬇</a></td>
+      <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${xidEsc}" onclick="xgDeleteOne(this.dataset.id)">✕</button></td>
+    </tr>`;
+  }).join('') + (filt.length > shown.length
+    ? `<tr><td colspan="9" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (ปุ่มโหลด ZIP จะได้ครบทุกไฟล์)</td></tr>`
+    : '');
+}
+
+(function wireXmlGachaDrop(){
+  const z = document.getElementById('xg-drop');
+  const inp = document.getElementById('xg-file');
+  if (!z || !inp) return;
+  inp.addEventListener('change', () => {
+    const fs = Array.from(inp.files || []);
+    inp.value = '';
+    if (fs.length) xgHandleFiles(fs);
+  });
+  ['dragenter','dragover'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.add('drag');
+  }));
+  ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
+  }));
+  z.addEventListener('drop', e => {
+    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (fs.length) xgHandleFiles(fs);
+  });
+})();
+
 // ---------- live-reload (SSE auto-refresh when server HTML/JS/CSS or .py changes) ----------
 (function(){
   let es;
@@ -2669,6 +3155,7 @@ settingsHydrate();
 settingsWire();
 renderChips(); renderPick();
 tmRenderLineups(); tmRenderSlots();
+xgRenderChips(); xgRenderPickedBanners();
 if (BANNERS.length) renderBanners();
 loadAll();
 setInterval(loadAll, 3000);

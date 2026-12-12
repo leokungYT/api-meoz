@@ -2798,6 +2798,116 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertEqual(placed0, [])
         self.assertEqual(skipped0, ['u9999e-missing'])
 
+    def test_xml_gacha_splits_hit_and_norandom_and_stops_on_hit(self):
+        import json, re, shutil, sys, tempfile, threading, time, types, uuid
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('# ---------- XML Gacha')
+        end = src.index('\n# ---------- HTTP ----------', start)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hit_dir = os.path.join(tmp, 'HIT')
+            norand_dir = os.path.join(tmp, 'NORANDOM')
+            db_path = os.path.join(tmp, '_xml_gacha.json')
+            pull_log = []
+
+            class _FakeApi:
+                def __init__(self, proxy=None):
+                    self.mode = 'hit'
+                def load_cookies(self, c):
+                    self.mode = 'hit' if c.get('LF_AC') == 'LF_HIT' else 'miss'
+                def call(self, method, path):
+                    return {'player': {'rsn': 'aa11bb22', 'mid': 'm1', 'level': 3},
+                            'rubyBalance': {'total': 600}}
+                def player_item(self, **kw):
+                    return {}
+                def gacha_info(self):
+                    return {'gachaGroupResponseList': [{
+                        'gachaGroup': {
+                            'groupId': 'G1', 'gachaName': 'Banner1',
+                            'gachaGroupInfos': [
+                                {'gachaId': 'ga1', 'gachaIndex': 1, 'gachaCount': 6, 'gachaType': 'RUBY', 'displayRubyPrice': 300},
+                            ],
+                        }
+                    }, {
+                        'gachaGroup': {
+                            'groupId': 'G2', 'gachaName': 'Banner2',
+                            'gachaGroupInfos': [
+                                {'gachaId': 'ga2', 'gachaIndex': 1, 'gachaCount': 6, 'gachaType': 'RUBY', 'displayRubyPrice': 300},
+                            ],
+                        }
+                    }]}
+                def gacha_pull(self, gacha_id, group_id, **kw):
+                    pull_log.append((self.mode, group_id, gacha_id))
+                    units = ['u1794e-iz'] if self.mode == 'hit' else ['u0001e-junk']
+                    return types.SimpleNamespace(units=units, used_tickets=0, used_rubies=300)
+
+            fake_api_mod = types.SimpleNamespace(LgrgsApi=_FakeApi, ApiError=RuntimeError)
+            fake_cat_mod = types.SimpleNamespace(
+                resolve_name=lambda c: {'en': 'Izuku' if c == 'u1794e-iz' else c},
+                match_items=lambda units, targets=None, presets=None, min_grade=0: {
+                    'checked': [{'code': u, 'name': 'Izuku' if u == 'u1794e-iz' else u} for u in units],
+                    'matched': [{'code': 'u1794e-iz', 'name': 'Izuku'}] if 'u1794e-iz' in units else [],
+                    'keep': 'u1794e-iz' in units,
+                },
+            )
+            fake_runner = types.SimpleNamespace(
+                FAST_POPUP_CODES=(),
+                _ticket_totals=lambda item: {'premium': 5, 'classic': 0, 'event': 0},
+                _gacha_info_prices=lambda info: {
+                    'gacha_type': info.get('gachaType', ''),
+                    'ruby': info.get('displayRubyPrice', 0),
+                    'ticket': 0, 'ticket_kind': '',
+                },
+            )
+
+            ns = {
+                'os': os, 're': re, 'json': json, 'shutil': shutil, 'time': time,
+                'uuid': uuid, 'threading': threading,
+                'XML_GACHA_DIR': tmp, 'XML_GACHA_HIT_DIR': hit_dir,
+                'XML_GACHA_NORAND_DIR': norand_dir, 'XML_GACHA_DB': db_path,
+                '_GACHA_OVERVIEW_CACHE': {'rows': None, 'at': 0.0}, '_GACHA_OVERVIEW_LOCK': threading.Lock(),
+                'runner': fake_runner,
+                '_parse_pref_xml': lambda txt: {'udid': 'u1', 'nation': 'TH', 'LF_AC': 'LF_HIT' if 'HIT_TOKEN' in txt else 'LF_MISS'},
+                '_extract_ruby_balance': lambda h: int((h.get('rubyBalance') or {}).get('total', 0)),
+                '_auto_event_banners': lambda *a, **k: [],
+                '_resolve_gacha_id': lambda *a, **k: None,
+                '_is_ipban': lambda e: False,
+                '_is_transient': lambda e: False,
+                '_rotate_ip': lambda r: None,
+            }
+            exec(src[start:end], ns)
+
+            with mock.patch.dict(sys.modules, {
+                'lgrgs_api.client.api': fake_api_mod,
+                'lgrgs_api.client.catalog': fake_cat_mod,
+                'lgrgs_api.client': types.SimpleNamespace(api=fake_api_mod, catalog=fake_cat_mod),
+            }):
+                r_hit_staged = ns['_xg_stage_xml']('<map>HIT_TOKEN</map>', 'acc_hit.xml')
+                r_miss_staged = ns['_xg_stage_xml']('<map>MISS_TOKEN</map>', 'acc_miss.xml')
+                opts = {
+                    'banners': [
+                        {'group': 'G1', 'gacha': 'ga1', 'index': 1, 'targets': ['u1794e-iz'], 'pay': 'all'},
+                        {'group': 'G2', 'gacha': 'ga2', 'index': 1, 'targets': ['u1794e-iz'], 'pay': 'all'},
+                    ],
+                    'targets': ['u1794e-iz'], 'presets': [], 'min_grade': 0,
+                    'pay': 'all', 'per_guest': 0, 'keep_rolling': False, 'claim_first': False,
+                }
+                res_hit = ns['_xg_run_one'](r_hit_staged['id'], opts)
+                res_miss = ns['_xg_run_one'](r_miss_staged['id'], opts)
+
+            # HIT stops immediately on Banner 1 (does not roll Banner 2) and files into HIT/
+            self.assertEqual([x for x in pull_log if x[0] == 'hit'], [('hit', 'G1', 'ga1')])
+            self.assertTrue(res_hit['hit'])
+            self.assertEqual(res_hit['bucket'], 'HIT')
+            self.assertIn('Izuku+[aa11bb22]+', res_hit['out_filename'])
+            self.assertTrue(os.path.isfile(os.path.join(hit_dir, res_hit['out_filename'])))
+
+            # MISS rolls until ruby runs out (2 pulls of 300 = 600) and files into NORANDOM/
+            self.assertFalse(res_miss['hit'])
+            self.assertEqual(res_miss['bucket'], 'NORANDOM')
+            self.assertEqual(res_miss['out_filename'], 'acc_miss.xml')
+            self.assertTrue(os.path.isfile(os.path.join(norand_dir, 'acc_miss.xml')))
+
 
 if __name__ == '__main__':
     unittest.main()

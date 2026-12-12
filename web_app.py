@@ -38,6 +38,10 @@ LOGIN_DIR = os.path.join(ACCOUNTS_DIR, "LOGIN_BATCH")
 LOGIN_DB = os.path.join(LOGIN_DIR, "_db.json")
 TEAM_DIR = os.path.join(ACCOUNTS_DIR, "TEAM_SHOW")
 TEAM_DB = os.path.join(TEAM_DIR, "_db.json")
+XML_GACHA_DIR = os.path.join(ACCOUNTS_DIR, "XML_GACHA")
+XML_GACHA_HIT_DIR = os.path.join(XML_GACHA_DIR, "HIT")
+XML_GACHA_NORAND_DIR = os.path.join(XML_GACHA_DIR, "NORANDOM")
+XML_GACHA_DB = os.path.join(XML_GACHA_DIR, "_db.json")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -2718,6 +2722,496 @@ def _team_run_one(tid: str, targets: list[str], proxy_fn=None) -> dict:
     raise RuntimeError(err_msg)
 
 
+# ---------- XML Gacha (สุ่มจากไฟล์ .xml/.zip — แยก HIT และ NORANDOM) ----------
+XML_GACHA_LOCK = threading.Lock()
+
+
+def _xg_db_load() -> dict:
+    with XML_GACHA_LOCK:
+        try:
+            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _xg_db_save(db: dict) -> None:
+    with XML_GACHA_LOCK:
+        os.makedirs(XML_GACHA_DIR, exist_ok=True)
+        tmp = XML_GACHA_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, XML_GACHA_DB)
+
+
+def _xg_db_update(xid: str, patch: dict) -> dict | None:
+    with XML_GACHA_LOCK:
+        try:
+            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        rec = db.get(xid)
+        if not rec:
+            return None
+        rec.update(patch)
+        db[xid] = rec
+        os.makedirs(XML_GACHA_DIR, exist_ok=True)
+        tmp = XML_GACHA_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, XML_GACHA_DB)
+        return dict(rec)
+
+
+def _xg_stage_xml(xml_text: str, filename: str) -> dict:
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    os.makedirs(XML_GACHA_DIR, exist_ok=True)
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    if not orig.lower().endswith(".xml"):
+        orig += ".xml"
+    xid = f"xg_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    xml_path = os.path.join(XML_GACHA_DIR, f"{xid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": xid,
+        "filename": orig,
+        "out_filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed["nation"],
+        "xml_path": xml_path,
+        "out_path": "",
+        "bucket": "",
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "hit": False,
+        "rsn": "",
+        "mid": "",
+        "level": 0,
+        "rounds": 0,
+        "pre_ruby": None,
+        "ruby": None,
+        "pre_tickets": None,
+        "tickets": None,
+        "matched": [],
+        "pulled": [],
+        "elapsed_ms": 0,
+        "error": "",
+    }
+    with XML_GACHA_LOCK:
+        try:
+            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        db[xid] = rec
+        tmp = XML_GACHA_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, XML_GACHA_DB)
+    return rec
+
+
+def _xg_overview_from_api(api, force: bool = False, ttl: float = 300.0) -> list[dict]:
+    """Fetch & flatten /gacha/info using an existing XML-authenticated LgrgsApi
+    with the shared 5-minute _GACHA_OVERVIEW_CACHE.
+    """
+    now = time.time()
+    if not force:
+        with _GACHA_OVERVIEW_LOCK:
+            cached = _GACHA_OVERVIEW_CACHE.get("rows")
+            if cached and (now - float(_GACHA_OVERVIEW_CACHE.get("at") or 0.0)) < ttl:
+                return list(cached)
+    payload = api.gacha_info()
+    rows: list[dict] = []
+    for entry in (payload or {}).get("gachaGroupResponseList") or []:
+        group = entry.get("gachaGroup") or {}
+        for info in group.get("gachaGroupInfos") or []:
+            cost = runner._gacha_info_prices(info)
+            rows.append({
+                "group": group.get("groupId"),
+                "name": group.get("gachaName"),
+                "display": group.get("gachaDisplayType"),
+                "title_rewards": group.get("titleRewardCodes") or [],
+                "gacha_id": info.get("gachaId"),
+                "index": info.get("gachaIndex"),
+                "count": info.get("gachaCount"),
+                "type": info.get("gachaType"),
+                "gacha_type": cost["gacha_type"],
+                "ruby": cost["ruby"],
+                "ticket": cost["ticket"],
+                "ticket_kind": cost["ticket_kind"],
+                "coin": info.get("displayCoinPrice") or info.get("needCoin") or 0,
+                "friendship": info.get("displayFriendshipPrice") or info.get("needFriendship") or 0,
+            })
+    if rows:
+        with _GACHA_OVERVIEW_LOCK:
+            _GACHA_OVERVIEW_CACHE["rows"] = list(rows)
+            _GACHA_OVERVIEW_CACHE["at"] = time.time()
+    return rows
+
+
+def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
+    """Pull gacha on one uploaded .xml account (no minting) and file the untouched
+    original XML into XML_GACHA/HIT or XML_GACHA/NORANDOM.
+    """
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+    from lgrgs_api.client import catalog as _cat
+
+    t0 = time.time()
+    db = _xg_db_load()
+    rec = db.get(xid)
+    if not rec:
+        raise ValueError("no such xml_gacha record")
+
+    xml_path = rec.get("xml_path") or ""
+    if not os.path.isfile(xml_path):
+        raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = _parse_pref_xml(fh.read())
+    if not parsed:
+        raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
+
+    lf = parsed["LF_AC"]
+    udid = parsed["udid"]
+
+    banners_chain = list(opts.get("banners") or [])
+    base_targets = list(opts.get("targets") or [])
+    presets = list(opts.get("presets") or [])
+    min_grade = int(opts.get("min_grade") or 0)
+    pay_mode = str(opts.get("pay") or "all").lower()
+    if pay_mode not in ("ticket", "ruby", "all"):
+        pay_mode = "all"
+    per_guest = int(opts.get("per_guest") or 0)  # 0 = all-in
+    keep_rolling = bool(opts.get("keep_rolling", False))
+    claim_first = bool(opts.get("claim_first", False))
+
+    def _safe_slug(s: str) -> str:
+        return re.sub(r"[^A-Za-z0-9ก-๙_\-]+", "", (s or "")).strip() or "_"
+
+    def _exec_once(px: str | None) -> dict:
+        api = LgrgsApi(proxy=px)
+        api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+
+        # Step 1: Verify session + read ruby & UID via /home
+        try:
+            home = api.call("GET", "/home")
+        except ApiError as exc:
+            if str(exc.code) == "401":
+                api.login()
+                home = api.call("GET", "/home")
+            else:
+                raise
+        if not isinstance(home, dict):
+            raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
+        player = home.get("player") or {}
+        rsn = str(player.get("rsn") or "").strip()
+        mid = str(player.get("mid") or "").strip()
+        level = int(player.get("level") or 0)
+        pre_ruby = _extract_ruby_balance(home)
+
+        # Optional pre-pull claim (popup + 7day + giftbox)
+        if claim_first:
+            for code in runner.FAST_POPUP_CODES:
+                try:
+                    api.popup_reward(code)
+                except Exception:
+                    pass
+            try:
+                raw_sd = api.sevendays_list()
+                events = raw_sd if isinstance(raw_sd, list) else ([raw_sd] if isinstance(raw_sd, dict) else [])
+                for ev in events:
+                    if not isinstance(ev, dict):
+                        continue
+                    seq = int(ev.get("seq") or 0)
+                    if seq <= 0:
+                        continue
+                    for att in (ev.get("playerAttendanceMissions") or []):
+                        if isinstance(att, dict) and att.get("missionComplete") and not att.get("receiveReward"):
+                            dn = int(att.get("missionCondition") or 0)
+                            if dn > 0:
+                                try:
+                                    api.sevendays_claim_attendance(seq, dn)
+                                except Exception:
+                                    pass
+            except Exception:
+                pass
+            try:
+                api.giftbox_receive_all("gift")
+            except Exception:
+                pass
+            try:
+                h2 = api.call("GET", "/home")
+                rb2 = _extract_ruby_balance(h2)
+                if rb2 is not None:
+                    pre_ruby = rb2
+            except Exception:
+                pass
+
+        # Step 2: Read tickets before pull
+        bal_tk_map = {"premium": 0, "classic": 0, "event": 0}
+        pre_tk = 0
+        try:
+            item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
+            tk_info = runner._ticket_totals(item) or {}
+            for k in ("premium", "classic", "event"):
+                bal_tk_map[k] = int(tk_info.get(k) or 0)
+            pre_tk = sum(bal_tk_map.values())
+        except Exception:
+            pass
+
+        bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
+        bal_tk = pre_tk
+
+        # Step 3: Load cached /gacha/info prices & auto-append EVENT_TICKET banners in All-in mode
+        overview_rows = _xg_overview_from_api(api)
+        prices = {
+            (row.get("group"), int(row.get("index") or 0)): {
+                "ruby": int(row.get("ruby") or 0),
+                "ticket": int(row.get("ticket") or 0),
+                "ticket_kind": str(row.get("ticket_kind") or ""),
+                "gacha_type": str(row.get("gacha_type") or row.get("type") or "").upper(),
+            }
+            for row in overview_rows
+        }
+
+        guest_chain = list(banners_chain)
+        extra_event = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, base_targets)
+        if extra_event:
+            guest_chain.extend(extra_event)
+
+        all_picked: list = []
+        all_matched: list = []
+        final_keep = False
+        pulls_done = 0
+        round_n = 0
+        stop_guest = False
+        final_error = ""
+
+        for b_idx, b_cfg in enumerate(guest_chain):
+            if stop_guest:
+                break
+            b_group = b_cfg["group"]
+            b_gacha = b_cfg["gacha"]
+            b_index = int(b_cfg.get("index") or 1)
+            b_targets = b_cfg.get("targets") or base_targets
+            b_pay = str(b_cfg.get("pay") or pay_mode).lower()
+            if b_pay not in ("ticket", "ruby", "all"):
+                b_pay = pay_mode
+
+            pinfo = prices.get((b_group, b_index)) or {}
+            price_rb = int(pinfo.get("ruby") or 0)
+            price_tk = int(pinfo.get("ticket") or 0)
+            tk_kind = str(pinfo.get("ticket_kind") or "")
+            g_type = str(pinfo.get("gacha_type") or "")
+            is_event_ticket = (g_type == "EVENT_TICKET") or (tk_kind == "event" and price_rb == 0)
+
+            ticket_exhausted = False
+            ticket_strikes = 0
+            banner_dead = 0
+
+            while True:
+                if round_n >= 300:
+                    stop_guest = True
+                    break
+                if per_guest and round_n >= per_guest:
+                    stop_guest = True
+                    break
+
+                kind_bal = bal_tk_map.get(tk_kind) if tk_kind in bal_tk_map else bal_tk
+                can_ticket = (
+                    (b_pay != "ruby")
+                    and (not ticket_exhausted)
+                    and (price_tk > 0 or b_pay == "ticket" or is_event_ticket)
+                    and (kind_bal is None or (kind_bal >= price_tk if price_tk else kind_bal > 0))
+                )
+                if b_pay == "ticket" and not can_ticket:
+                    break
+                if is_event_ticket and not can_ticket:
+                    break
+                if not can_ticket:
+                    if price_rb and bal_rb is not None and bal_rb < price_rb:
+                        break
+                    if price_rb == 0 and bal_rb is not None and bal_rb <= 0:
+                        break
+
+                want_ticket = can_ticket
+                api_use_ticket = False if is_event_ticket else want_ticket
+                round_n += 1
+
+                try:
+                    pull = api.gacha_pull(
+                        b_gacha, b_group, gacha_index=b_index,
+                        use_discount=False, use_ticket=api_use_ticket,
+                    )
+                except Exception as exc:
+                    msg = str(exc)
+                    if _is_ipban(exc) or _is_transient(exc):
+                        raise
+                    if "104207" in msg:
+                        if is_event_ticket or b_pay == "ticket":
+                            break
+                        ticket_strikes += 1
+                        if ticket_strikes >= 2 or not (price_rb and bal_rb is not None and bal_rb >= price_rb):
+                            ticket_exhausted = True
+                            break
+                        ticket_exhausted = True
+                        round_n -= 1
+                        continue
+                    if "104107" in msg:
+                        break
+                    if "104404" in msg:
+                        banner_dead += 1
+                        if banner_dead == 1:
+                            try:
+                                fresh_rows = _xg_overview_from_api(api, force=True)
+                                new_g = _resolve_gacha_id(fresh_rows, b_group, b_index)
+                                if new_g and new_g != b_gacha:
+                                    b_gacha = new_g
+                                    banner_dead = 0
+                                    round_n -= 1
+                                    continue
+                                if want_ticket and b_pay != "ticket" and not is_event_ticket:
+                                    ticket_exhausted = True
+                                    banner_dead = 0
+                                    round_n -= 1
+                                    continue
+                            except Exception:
+                                pass
+                        break
+                    final_error = msg[:180]
+                    stop_guest = True
+                    break
+
+                pulls_done += 1
+                ut = int(pull.used_tickets or 0)
+                ur = int(pull.used_rubies or 0)
+                delta_tk = ut if ut else (price_tk if want_ticket else 0)
+                delta_rb = ur if ur else (0 if want_ticket else price_rb)
+                if bal_tk is not None:
+                    bal_tk = max(0, bal_tk - delta_tk)
+                if tk_kind and tk_kind in bal_tk_map and delta_tk:
+                    bal_tk_map[tk_kind] = max(0, bal_tk_map[tk_kind] - delta_tk)
+                if bal_rb is not None:
+                    bal_rb = max(0, bal_rb - delta_rb)
+
+                verdict = _cat.match_items(
+                    pull.units, targets=b_targets or None,
+                    presets=presets or None, min_grade=min_grade,
+                )
+                picked = verdict.get("checked") or []
+                matched = verdict.get("matched") or []
+                all_picked.extend(picked)
+                for m in matched:
+                    if m not in all_matched:
+                        all_matched.append(m)
+                if verdict.get("keep"):
+                    final_keep = True
+                    if not keep_rolling:
+                        stop_guest = True
+                        break
+
+        # Step 4: Copy untouched original XML into HIT/ or NORANDOM/
+        os.makedirs(XML_GACHA_HIT_DIR, exist_ok=True)
+        os.makedirs(XML_GACHA_NORAND_DIR, exist_ok=True)
+
+        hero_names: list[str] = []
+        matched_clean: list[dict] = []
+        for m in all_matched:
+            code = str(m.get("code") or "") if isinstance(m, dict) else str(m)
+            nm = str(m.get("name") or "").strip() if isinstance(m, dict) else ""
+            if (not nm or nm == code) and code:
+                try:
+                    rn = _cat.resolve_name(code) or {}
+                    nm = str(rn.get("en") or rn.get("th") or code).strip()
+                except Exception:
+                    nm = code
+            if nm and nm not in hero_names:
+                hero_names.append(nm)
+            matched_clean.append({"code": code, "name": nm or code})
+
+        orig_fn = rec.get("filename") or f"{xid}.xml"
+        if final_keep:
+            hero_slug = "+".join(_safe_slug(h) for h in hero_names) or "HIT"
+            uid_part = _safe_slug(rsn or mid or xid[-6:])
+            out_fn = f"{hero_slug}+[{uid_part}]+_LINE_COCOS_PREF_KEY.xml"
+            out_dir = XML_GACHA_HIT_DIR
+            bucket = "HIT"
+        else:
+            out_fn = orig_fn
+            out_dir = XML_GACHA_NORAND_DIR
+            bucket = "NORANDOM"
+
+        # Clean old output file & place atomically under XML_GACHA_LOCK
+        with XML_GACHA_LOCK:
+            old_out = rec.get("out_path") or ""
+            if old_out and os.path.isfile(old_out):
+                try:
+                    os.remove(old_out)
+                except OSError:
+                    pass
+            dest_fp = os.path.join(out_dir, out_fn)
+            if os.path.exists(dest_fp):
+                base, ext = os.path.splitext(out_fn)
+                dest_fp = os.path.join(out_dir, f"{base}_{xid[-4:]}{ext}")
+                out_fn = os.path.basename(dest_fp)
+            shutil.copyfile(xml_path, dest_fp)
+
+        return {
+            "status": "hit" if final_keep else "miss",
+            "hit": bool(final_keep),
+            "bucket": bucket,
+            "out_filename": out_fn,
+            "out_path": dest_fp,
+            "rsn": rsn,
+            "mid": mid,
+            "level": level,
+            "rounds": pulls_done,
+            "pre_ruby": pre_ruby,
+            "ruby": bal_rb,
+            "pre_tickets": pre_tk,
+            "tickets": bal_tk,
+            "matched": matched_clean,
+            "pulled": all_picked,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": final_error if (final_error and not pulls_done) else "",
+        }
+
+    cur_proxy = proxy_fn() if proxy_fn else None
+    last_exc = None
+    for attempt in range(4):
+        try:
+            patch = _exec_once(cur_proxy)
+            return _xg_db_update(xid, patch) or {**rec, **patch}
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                if proxy_fn:
+                    cur_proxy = proxy_fn()
+                elif _is_ipban(exc):
+                    _rotate_ip(f"xml-gacha:{xid}")
+                else:
+                    time.sleep(2)
+                continue
+            break
+
+    err_msg = str(last_exc or "unknown error")[:240]
+    _xg_db_update(xid, {
+        "status": "error",
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "error": err_msg,
+    })
+    raise RuntimeError(err_msg)
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
@@ -3229,6 +3723,85 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="team_show_{ok_n}ok_{skip_n}skip.zip"'})
             return
 
+        if path == "/api/xml_gacha/list":
+            db = _xg_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({"rows": rows, "hit_dir": XML_GACHA_HIT_DIR, "norand_dir": XML_GACHA_NORAND_DIR}))
+            return
+
+        if path == "/api/xml_gacha/xml":
+            xid = q("id")
+            db = _xg_db_load()
+            rec = db.get(xid)
+            if not rec:
+                self._send(404, b"not found", "text/plain"); return
+            xp = rec.get("out_path") if (rec.get("out_path") and os.path.isfile(rec["out_path"])) else (rec.get("xml_path") or "")
+            if not os.path.isfile(xp):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("out_filename") or rec.get("filename") or f"{xid}.xml"
+            with open(xp, "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/xml_gacha/zip":
+            src = (q("src") or "hit").lower()
+            db = _xg_db_load()
+            buf = io.BytesIO()
+            hit_n, miss_n, fail_n = 0, 0, 0
+            used_names = set()
+            report_lines = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("out_path") if (rec.get("out_path") and os.path.isfile(rec["out_path"])) else (rec.get("xml_path") or "")
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    is_hit = (st == "hit" or bool(rec.get("hit")))
+                    is_miss = (st == "miss" and not is_hit)
+                    if src == "hit" and not is_hit:
+                        continue
+                    if src == "norandom" and not is_miss:
+                        continue
+                    fn = rec.get("out_filename") or rec.get("filename") or os.path.basename(xp)
+                    if src == "all":
+                        if is_hit:
+                            arc = "HIT/" + fn; hit_n += 1
+                        elif is_miss:
+                            arc = "NORANDOM/" + fn; miss_n += 1
+                        else:
+                            arc = "failed/" + (rec.get("filename") or fn); fail_n += 1
+                    else:
+                        arc = fn
+                        if is_hit: hit_n += 1
+                        elif is_miss: miss_n += 1
+                        else: fail_n += 1
+                    if arc in used_names:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used_names:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
+                    if is_hit:
+                        mh = ", ".join(m.get("name") or m.get("code") or "" for m in (rec.get("matched") or []) if isinstance(m, dict))
+                        report_lines.append(f"[HIT] {arc} | rsn={rec.get('rsn','')} | rounds={rec.get('rounds',0)} | {mh}")
+                    elif is_miss:
+                        report_lines.append(f"[NORANDOM] {arc} | rsn={rec.get('rsn','')} | rounds={rec.get('rounds',0)}")
+                    else:
+                        report_lines.append(f"[FAIL] {arc} | {rec.get('error','') or st}")
+                if report_lines:
+                    header = f"XML Gacha Report ({src}): HIT={hit_n}, NORANDOM={miss_n}, FAIL={fail_n}\n" + ("=" * 60) + "\n"
+                    zf.writestr("report.txt", (header + "\n".join(report_lines) + "\n").encode("utf-8"))
+            total_n = hit_n + miss_n + fail_n
+            if not total_n:
+                self._send(404, _json({"ok": False, "err": f"ยังไม่มีไฟล์ XML ในกลุ่ม {src.upper()}"})); return
+            label = "HIT" if src == "hit" else ("NORANDOM" if src == "norandom" else f"{hit_n}hit_{miss_n}norandom")
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="xml_gacha_{label}_{total_n}.zip"'})
+            return
+
         self._send(404, _json({"err": f"no route {path}"}))
 
     def _zip_xml(self, keys):
@@ -3522,6 +4095,193 @@ class Handler(BaseHTTPRequestHandler):
             _team_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
 
+        if path == "/api/xml_gacha/stage":
+            zip_b64 = str(body.get("zip_b64") or "").strip()
+            if zip_b64:
+                import base64 as _b64
+                try:
+                    raw = _b64.b64decode(zip_b64)
+                    items = _login_extract_zip(raw)
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"แตกไฟล์ ZIP ไม่ได้: {str(exc)[:180]}"})); return
+                added, failed = 0, []
+                for fn, txt in items:
+                    try:
+                        _xg_stage_xml(txt, fn)
+                        added += 1
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:120]})
+                self._send(200, _json({"ok": True, "added": added, "failed": failed, "total_in_zip": len(items)}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _xg_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/xml_gacha/run":
+            group = str(body.get("group") or "").strip()
+            gacha = str(body.get("gacha") or "").strip()
+            index = int(body.get("index") or 1)
+            pay_mode = str(body.get("pay") or "all").lower()
+            if pay_mode not in ("ticket", "ruby", "all"):
+                pay_mode = "all"
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                targets = [s.strip() for s in raw_t.split(",") if s.strip()]
+            elif isinstance(raw_t, list):
+                targets = [str(s).strip() for s in raw_t if str(s).strip()]
+            else:
+                targets = []
+            presets = [t.strip() for t in str(body.get("presets") or "").split(",") if t.strip()]
+            min_grade = int(body.get("min_grade") or 0)
+            banners_raw = body.get("banners") or []
+            banners_list = []
+            for b in (banners_raw if isinstance(banners_raw, list) else []):
+                if not isinstance(b, dict):
+                    continue
+                bg = str(b.get("group") or "").strip()
+                bgc = str(b.get("gacha") or "").strip()
+                if not (bg and bgc):
+                    continue
+                bt_raw = b.get("targets")
+                if isinstance(bt_raw, list):
+                    bt = [str(x).strip() for x in bt_raw if str(x).strip()] or targets
+                else:
+                    bt = [t.strip() for t in str(bt_raw or "").split(",") if t.strip()] or targets
+                bp = str(b.get("pay") or pay_mode).lower()
+                if bp not in ("ticket", "ruby", "all"):
+                    bp = pay_mode
+                banners_list.append({
+                    "group": bg, "gacha": bgc,
+                    "index": int(b.get("index") or 1),
+                    "targets": bt, "pay": bp,
+                })
+            if not banners_list and group and gacha:
+                banners_list.append({"group": group, "gacha": gacha, "index": index,
+                                     "targets": targets, "pay": pay_mode})
+            if not banners_list:
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกตู้อย่างน้อย 1 ตู้ก่อนเริ่มสุ่ม"})); return
+            has_banner_tgt = any(b["targets"] for b in banners_list)
+            if not (targets or presets or min_grade or has_banner_tgt):
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกเป้าหมาย (targets / presets / min_grade) อย่างน้อย 1 อย่าง"})); return
+
+            workers = max(1, min(128, int(body.get("workers") or 10)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            rerun_all = bool(body.get("rerun_all", False))
+            _pg = body.get("per_guest")
+            per_guest = int(_pg) if _pg is not None else 0
+            keep_rolling = bool(body.get("keep_rolling", False))
+            claim_first = bool(body.get("claim_first", False))
+
+            db = _xg_db_load()
+            if rerun_all:
+                target_ids = list(db.keys())
+                for xid in target_ids:
+                    _xg_db_update(xid, {"status": "pending", "error": ""})
+            else:
+                target_ids = [xid for xid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องสุ่ม"})); return
+
+            opts = {
+                "banners": banners_list,
+                "targets": targets,
+                "presets": presets,
+                "min_grade": min_grade,
+                "pay": pay_mode,
+                "per_guest": per_guest,
+                "keep_rolling": keep_rolling,
+                "claim_first": claim_first,
+            }
+            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            px_cur = [0]
+            px_lock = threading.Lock()
+            def _next_px():
+                if not proxy_pool:
+                    return None
+                with px_lock:
+                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
+                    px_cur[0] += 1
+                    return p
+
+            jid = _job_new("xml_gacha", {"count": len(target_ids), "workers": workers, "pay": pay_mode})
+            def _run_xg_batch():
+                import queue as _q
+                q = _q.Queue()
+                for xid in target_ids:
+                    q.put(xid)
+                done = {"n": 0, "hit": 0, "miss": 0, "fail": 0}
+                lk = threading.Lock()
+                def _w():
+                    while True:
+                        try:
+                            xid = q.get_nowait()
+                        except Exception:
+                            return
+                        try:
+                            rec = _xg_run_one(xid, opts, proxy_fn=_next_px if proxy_pool else None)
+                            with lk:
+                                done["n"] += 1
+                                if rec.get("hit"):
+                                    done["hit"] += 1
+                                else:
+                                    done["miss"] += 1
+                            _job_log(jid, f"  {'★ HIT' if rec.get('hit') else '· miss'} {rec.get('out_filename','?')} · r={rec.get('rounds',0)}")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1
+                                done["fail"] += 1
+                            _job_log(jid, f"  ✗ {xid}: {str(exc)[:120]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["hit"], "misses": done["miss"] + done["fail"]}
+                ts = []
+                for _ in range(min(workers, len(target_ids))):
+                    t = threading.Thread(target=_w, daemon=True)
+                    t.start()
+                    ts.append(t)
+                for t in ts:
+                    t.join()
+                _job_done(jid, result=done)
+            threading.Thread(target=_run_xg_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/xml_gacha/delete":
+            xid = str(body.get("id") or "").strip()
+            db = _xg_db_load()
+            rec = db.pop(xid, None)
+            if rec:
+                for p in (rec.get("xml_path", ""), rec.get("out_path", "")):
+                    if p and os.path.isfile(p):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
+                _xg_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/xml_gacha/clear":
+            db = _xg_db_load()
+            n = 0
+            for rec in db.values():
+                for p in (rec.get("xml_path", ""), rec.get("out_path", "")):
+                    if p and os.path.isfile(p):
+                        try:
+                            os.remove(p)
+                            n += 1
+                        except OSError:
+                            pass
+            _xg_db_save({})
+            self._send(200, _json({"ok": True, "removed": n})); return
+
         if path == "/api/check/stage":
             # just persist raw xml to db as pending (no login)
             xml_text = str(body.get("xml") or "")
@@ -3754,6 +4514,9 @@ class Handler(BaseHTTPRequestHandler):
                     "NORANDOM": NORAND_DIR,
                     "MISS": NORAND_DIR,
                     "CHECKED": CHECKED_DIR,
+                    "XML_GACHA": XML_GACHA_DIR,
+                    "XML_GACHA_HIT": XML_GACHA_HIT_DIR,
+                    "XML_GACHA_NORANDOM": XML_GACHA_NORAND_DIR,
                 }
                 target = bucket_map.get(bucket, ACCOUNTS_DIR)
                 os.makedirs(target, exist_ok=True)
