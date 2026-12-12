@@ -690,14 +690,17 @@
               <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
             </label>
           </div>
-          <div class="row" style="gap:8px;margin-top:10px">
+          <div class="row" style="gap:8px;margin-top:10px;align-items:end">
             <div style="flex:1">
               <label>Workers (พร้อมกัน 1–128)</label>
               <input id="lg-workers" type="number" min="1" max="128" value="10">
             </div>
             <div style="flex:2">
-              <label>Popup Codes (คั่นด้วย ,)</label>
-              <input id="lg-popup-codes" value="8240,8241,8242,8255,8256,8264,8297" placeholder="8240,8241,8297">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+                <label style="margin:0">Popup Codes</label>
+                <span id="lg-popup-badge" class="pill g" style="font-size:11px;padding:2px 8px">🔍 หาเองอัตโนมัติจากเกม</span>
+              </div>
+              <input id="lg-popup-extra" value="" placeholder="ว่าง = หาเองอัตโนมัติ (หรือใส่รหัสเสริมคั่นด้วย ,)">
             </div>
           </div>
         </div>
@@ -1983,7 +1986,7 @@ const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
 const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
-                 'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-codes'];
+                 'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-extra'];
 const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-per','xg-pay','xg-workers','xg-keep-rolling',
                  'xg-claim-first','xg-proxy-pool','xg-hit-only'];
@@ -2355,11 +2358,12 @@ async function lgStartRun(rerunAll){
     workers: Math.max(1, Math.min(128, parseInt(document.getElementById('lg-workers')?.value || '10', 10) || 10)),
     use_proxy_pool: !!document.getElementById('lg-proxy-pool')?.checked,
     claim_popup: !!document.getElementById('lg-claim-popup')?.checked,
+    auto_popups: true,
     claim_7day: !!document.getElementById('lg-claim-7day')?.checked,
     claim_missions: !!document.getElementById('lg-claim-missions')?.checked,
     claim_giftbox: !!document.getElementById('lg-claim-giftbox')?.checked,
     check_balance: !!document.getElementById('lg-check-balance')?.checked,
-    popup_codes: (document.getElementById('lg-popup-codes')?.value || '').trim(),
+    popup_codes: (document.getElementById('lg-popup-extra')?.value || '').trim(),
     rerun_all: !!rerunAll,
   };
   if (st) st.textContent = 'กำลังเริ่มรัน Login เข้าเกม...';
@@ -2423,6 +2427,13 @@ async function loadLoginBatch(){
   try{
     const d = await API.get('/api/login_batch/list');
     const next = d.rows || [];
+    const det = Array.isArray(d.detected_popups) ? d.detected_popups : [];
+    const pb = document.getElementById('lg-popup-badge');
+    if (pb){
+      pb.textContent = det.length
+        ? `🔍 อัตโนมัติ (พบ: ${det.join(', ')})`
+        : '🔍 หาเองอัตโนมัติจากเกม';
+    }
     const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.tickets}:${r.ruby}:${r.popups_ok}`).slice(0, 60).join(',');
     LG_ROWS = next;
     if (sig !== _lgSig){
@@ -2472,11 +2483,14 @@ function renderLoginBatch(){
         ? `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0, 28))}</span>`
         : '<span class="pill">⏳ รอคิว</span>';
     const claims = [];
-    if (r.popups_ok) claims.push(`popup:${r.popups_ok}`);
-    if (r.sevendays_ok) claims.push(`7d:${r.sevendays_ok}`);
-    if (r.missions_ok) claims.push(`mission:${r.missions_ok}`);
-    if (r.giftbox_ok) claims.push(`box:${r.giftbox_ok}`);
-    const claimTxt = claims.length ? claims.map(c => `<span class="pill b" style="margin-right:3px">${c}</span>`).join('') : '<span class="muted">-</span>';
+    if (r.popups_ok){
+      const pc = Array.isArray(r.popups_claimed) && r.popups_claimed.length ? ` (${r.popups_claimed.join(',')})` : '';
+      claims.push({txt: `popup:${r.popups_ok}`, tip: `รับ Popup${pc}`});
+    }
+    if (r.sevendays_ok) claims.push({txt: `7d:${r.sevendays_ok}`, tip: 'รับของ 7 วัน'});
+    if (r.missions_ok) claims.push({txt: `mission:${r.missions_ok}`, tip: 'รับภารกิจ'});
+    if (r.giftbox_ok) claims.push({txt: `box:${r.giftbox_ok}`, tip: 'รับกล่องจดหมาย'});
+    const claimTxt = claims.length ? claims.map(c => `<span class="pill b" style="margin-right:3px" title="${_escHtml(c.tip)}">${c.txt}</span>`).join('') : '<span class="muted">-</span>';
     const fnDisp = r.out_filename || r.filename || '-';
     const fnSub = (r.out_filename && r.filename && r.out_filename !== r.filename)
       ? `<div class="muted" style="font-size:11px">เดิม: ${_escHtml(r.filename)}</div>`

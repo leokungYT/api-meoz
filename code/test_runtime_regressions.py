@@ -2908,6 +2908,37 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             self.assertEqual(res_miss['out_filename'], 'acc_miss.xml')
             self.assertTrue(os.path.isfile(os.path.join(norand_dir, 'acc_miss.xml')))
 
+    def test_auto_discover_rewardable_popup_codes(self):
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from lgrgs_api.flows import runner as _rn
+
+        # Live-like /home/raw payload containing mix of rewardable and non-rewardable popups
+        codes, has_list = _rn.extract_rewardable_popup_codes({
+            'popupsWOSales': [
+                {'seq': 8297, 'rewardable': True, 'ableToReceive': False},
+                {'seq': 8260, 'rewardable': False, 'ableToReceive': False},
+                {'seq': 8243, 'rewardable': True, 'ableToReceive': False},
+                {'seq': 8310, 'rewardable': False, 'ableToReceive': True},
+                {'seq': 8297, 'rewardable': True},  # duplicate ignored
+            ]
+        })
+        self.assertTrue(has_list)
+        self.assertEqual(codes, [8297, 8243, 8310])
+
+        # Already-claimed account returns empty list with has_list=True (no wasted fallback calls)
+        codes_empty, has_list2 = _rn.extract_rewardable_popup_codes({'popupsWOSales': [
+            {'seq': 8260, 'rewardable': False},
+        ]})
+        self.assertTrue(has_list2)
+        self.assertEqual(codes_empty, [])
+
+        # LV1 tutorial-incomplete payload omits popupsWOSales -> has_list=False
+        codes_lv1, has_list3 = _rn.extract_rewardable_popup_codes({'player': {'level': 1}})
+        self.assertFalse(has_list3)
+        self.assertEqual(codes_lv1, [])
+
 
 if __name__ == '__main__':
     unittest.main()

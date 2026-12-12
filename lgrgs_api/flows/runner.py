@@ -8,7 +8,7 @@ bodies are not recovered yet - see README "Open items".
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import threading
 import time
 
@@ -901,8 +901,90 @@ def claim_giftbox(
     return _run(name, _inner, directory, proxy=proxy)
 
 
-#: Active ticket-granting popup codes used by fast reroll mode.
-FAST_POPUP_CODES = (8240, 8241, 8297)
+#: Fallback active ticket-granting popup codes when live /home/raw discovery has not run yet.
+FAST_POPUP_CODES = (8240, 8241, 8243, 8297)
+
+_LIVE_POPUP_LOCK = threading.Lock()
+_LIVE_POPUP_CACHE: Dict[str, Any] = {"codes": [], "at": 0.0}
+_LIVE_POPUP_TTL = 600.0
+
+
+def extract_rewardable_popup_codes(home_raw: Any) -> Tuple[List[int], bool]:
+    """Extract live rewardable popup ``seq`` codes from a ``/home/raw`` payload.
+
+    LINE Rangers returns the account's active front-page popups in
+    ``home_raw["popupsWOSales"]`` where every reward-granting popup carries
+    ``"rewardable": true`` (or ``ableToReceive`` / ``ableToReceiveBonus``).
+
+    Returns ``(codes, has_popup_list)`` where ``has_popup_list`` is ``True`` if
+    the server actually included ``popupsWOSales`` in the response (tutorial-
+    incomplete LV1 guests omit the key).
+    """
+    if not isinstance(home_raw, Mapping):
+        return [], False
+    has_list = "popupsWOSales" in home_raw
+    candidates: List[Any] = []
+    wo = home_raw.get("popupsWOSales")
+    if isinstance(wo, list):
+        candidates.extend(wo)
+    sp = home_raw.get("salesPopupResponse")
+    if isinstance(sp, Mapping) and isinstance(sp.get("salesPopups"), list):
+        candidates.extend(sp["salesPopups"])
+    extra = home_raw.get("popups")
+    if isinstance(extra, list):
+        candidates.extend(extra)
+
+    codes: List[int] = []
+    seen = set()
+    for item in candidates:
+        if not isinstance(item, Mapping):
+            continue
+        if not (item.get("rewardable") or item.get("ableToReceive") or item.get("ableToReceiveBonus")):
+            continue
+        raw_seq = item.get("seq")
+        try:
+            seq = int(raw_seq)
+        except Exception:
+            continue
+        if seq > 0 and seq not in seen:
+            seen.add(seq)
+            codes.append(seq)
+    return codes, has_list
+
+
+def record_live_popup_codes(codes: Sequence[int]) -> List[int]:
+    """Merge newly discovered live popup codes into the 10-minute shared cache."""
+    clean = []
+    for c in codes or ():
+        try:
+            ci = int(c)
+            if ci > 0 and ci not in clean:
+                clean.append(ci)
+        except Exception:
+            pass
+    if not clean:
+        return get_cached_popup_codes()
+    with _LIVE_POPUP_LOCK:
+        merged = list(clean)
+        for c in _LIVE_POPUP_CACHE.get("codes") or ():
+            if c not in merged:
+                merged.append(c)
+        _LIVE_POPUP_CACHE["codes"] = merged
+        _LIVE_POPUP_CACHE["at"] = time.time()
+        return list(merged)
+
+
+def get_cached_popup_codes(include_fallback: bool = True) -> List[int]:
+    """Return recently auto-discovered live popup codes (optionally merged with fallbacks)."""
+    with _LIVE_POPUP_LOCK:
+        cached = list(_LIVE_POPUP_CACHE.get("codes") or ())
+    if not include_fallback:
+        return cached
+    out = list(cached)
+    for c in FAST_POPUP_CODES:
+        if c not in out:
+            out.append(c)
+    return out
 
 
 def trigger_first_login(
@@ -916,8 +998,13 @@ def trigger_first_login(
     FTLE / maintenance / bug-compensation gifts into the giftbox, then optionally
     claim all.
 
-    When ``fast=True`` (used by reroll workers), skips the 7 slow home/notice
-    priming calls and dead popup codes and only fires the active ticket popups.
+    Auto-discovers active rewardable popup codes from ``/home/raw``
+    (``popupsWOSales`` where ``rewardable=True``) so new game updates are picked
+    up automatically without hardcoded code lists.
+
+    When ``fast=True`` (used by reroll workers), refreshes the live popup cache
+    at most once every 10 minutes and skips the slow priming calls on all
+    subsequent guests.
     """
     import time as _time
 
@@ -925,30 +1012,55 @@ def trigger_first_login(
         if getattr(api, "login_result", None) is None:
             api.login()
         steps: List[Dict[str, Any]] = []
+        home_raw: Any = None
 
         if not fast:
-            def _do(method: str, path: str, **kw: Any) -> None:
+            def _do(method: str, path: str, **kw: Any) -> Any:
                 try:
-                    api.call(method, path, **kw)
+                    res = api.call(method, path, **kw)
                     steps.append({"path": path, "ok": True})
+                    return res
                 except Exception as exc:  # pragma: no cover - best effort
                     steps.append({"path": path, "ok": False, "error": str(exc)[:120]})
+                    return None
 
             _do("POST", "/push/register", json_body={
                 "deviceType": "ANDROID", "language": "en", "deviceToken": ""})
             _do("GET", "/new/resources/all")
             ts = int(_time.time() * 1000)
-            _do("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
+            home_raw = _do("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
             _do("GET", "/notice/news")
             _do("GET", "/attendance/cbu")
             _do("GET", "/package/reward/history")
             _do("GET", "/home")
+        else:
+            # Refresh live popup list from /home/raw at most once per _LIVE_POPUP_TTL
+            with _LIVE_POPUP_LOCK:
+                stale = (not _LIVE_POPUP_CACHE.get("codes")) or (
+                    (_time.time() - float(_LIVE_POPUP_CACHE.get("at") or 0.0)) >= _LIVE_POPUP_TTL
+                )
+            if stale:
+                try:
+                    ts = int(_time.time() * 1000)
+                    home_raw = api.call("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale=TH")
+                except Exception:
+                    home_raw = None
 
-        # Brute-force popup sourceCodes we have actually observed firing on
-        # live guests (FTLE / daily / maintenance / bug-comp / surprise). Each
-        # successful POST drops its gift into the giftbox; server returns
-        # error for codes that do not apply to this account.
-        popup_codes = list(FAST_POPUP_CODES) if fast else [8240, 8241, 8242, 8255, 8256, 8264, 8297]
+        auto_codes, has_popup_list = extract_rewardable_popup_codes(home_raw)
+        if auto_codes:
+            record_live_popup_codes(auto_codes)
+
+        if has_popup_list and not fast:
+            popup_codes = list(auto_codes)
+        elif has_popup_list and auto_codes:
+            popup_codes = list(auto_codes)
+        else:
+            popup_codes = get_cached_popup_codes(include_fallback=True)
+            if not fast:
+                for c in (8240, 8241, 8242, 8243, 8255, 8256, 8264, 8297):
+                    if c not in popup_codes:
+                        popup_codes.append(c)
+
         popups_ok = 0
         for code in popup_codes:
             try:
@@ -957,7 +1069,8 @@ def trigger_first_login(
             except Exception:
                 pass
         steps.append({"popup_rewards_fired": popups_ok,
-                      "popup_rewards_attempted": len(popup_codes)})
+                      "popup_rewards_attempted": len(popup_codes),
+                      "popup_codes": list(popup_codes)})
 
         before_n = 0
         if not fast or claim_box:

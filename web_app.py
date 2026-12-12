@@ -2021,7 +2021,7 @@ def _checked_delete(cid: str):
 
 # ---------- Login Batch (fast XML/ZIP login + popup + optional full claim) ----------
 LOGIN_LOCK = threading.Lock()
-DEFAULT_LOGIN_POPUP_CODES = (8240, 8241, 8242, 8255, 8256, 8264, 8297)
+DEFAULT_LOGIN_POPUP_CODES = (8240, 8241, 8242, 8243, 8255, 8256, 8264, 8297)
 _TK_RB_PREFIX_RE = re.compile(r"^\d+Tk_\d+Rb_", re.IGNORECASE)
 
 
@@ -2225,21 +2225,20 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
     nation = parsed.get("nation") or "TH"
 
     claim_popup = bool(opts.get("claim_popup", True))
+    auto_popups = bool(opts.get("auto_popups", True))
     claim_7day = bool(opts.get("claim_7day", False))
     claim_missions = bool(opts.get("claim_missions", False))
     claim_giftbox = bool(opts.get("claim_giftbox", False))
     check_balance = bool(opts.get("check_balance", True))
-    raw_codes = opts.get("popup_codes") or DEFAULT_LOGIN_POPUP_CODES
-    popup_codes: list[int] = []
+    raw_codes = opts.get("popup_codes") or []
+    extra_codes: list[int] = []
     for c in raw_codes:
         try:
             ci = int(str(c).strip())
-            if ci > 0 and ci not in popup_codes:
-                popup_codes.append(ci)
+            if ci > 0 and ci not in extra_codes:
+                extra_codes.append(ci)
         except Exception:
             pass
-    if not popup_codes:
-        popup_codes = list(DEFAULT_LOGIN_POPUP_CODES)
 
     def _exec_once(px: str | None) -> dict:
         api = LgrgsApi(proxy=px)
@@ -2285,15 +2284,35 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         if ruby is None:
             ruby = _extract_ruby_balance(home_raw)
 
-        # Step 2: Popup rewards (triggers all front-page login popups)
-        popups_ok = 0
+        # Step 2: Popup rewards — auto-discover live rewardable popups from
+        # home_raw["popupsWOSales"] (zero manual maintenance on game updates!)
+        auto_codes, has_pop_field = runner.extract_rewardable_popup_codes(home_raw)
+        if auto_codes:
+            runner.record_live_popup_codes(auto_codes)
+
+        codes_to_claim: list[int] = []
         if claim_popup:
-            for code in popup_codes:
+            if auto_popups:
+                if has_pop_field:
+                    codes_to_claim = list(auto_codes)
+                else:
+                    # LV1 / tutorial-incomplete account where server omitted popupsWOSales
+                    codes_to_claim = runner.get_cached_popup_codes(include_fallback=True)
+                for c in extra_codes:
+                    if c not in codes_to_claim:
+                        codes_to_claim.append(c)
+            else:
+                codes_to_claim = list(extra_codes) if extra_codes else runner.get_cached_popup_codes(include_fallback=True)
+
+        popups_claimed: list[int] = []
+        if claim_popup:
+            for code in codes_to_claim:
                 try:
                     api.popup_reward(code)
-                    popups_ok += 1
+                    popups_claimed.append(code)
                 except Exception:
                     pass
+        popups_ok = len(popups_claimed)
 
         # Step 3: Optional 7-day rewards (attendance + daily + final)
         sevendays_ok = 0
@@ -2384,8 +2403,8 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         if check_balance:
             try:
                 item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
-                tickets_detail = runner._ticket_totals(item)
-                tickets_total = int(tickets_detail.get("total") or 0)
+                tickets_detail = runner._ticket_totals(item) or {}
+                tickets_total = sum(int(tickets_detail.get(k) or 0) for k in ("premium", "classic", "event"))
             except Exception:
                 pass
 
@@ -2405,6 +2424,8 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
             "tickets": tickets_total,
             "tickets_detail": tickets_detail,
             "popups_ok": popups_ok,
+            "popups_found": codes_to_claim,
+            "popups_claimed": popups_claimed,
             "sevendays_ok": sevendays_ok,
             "missions_ok": missions_ok,
             "giftbox_ok": giftbox_ok,
@@ -2901,13 +2922,16 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         api = LgrgsApi(proxy=px)
         api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
 
-        # Step 1: Verify session + read ruby & UID via /home
+        # Step 1: Verify session + read ruby & UID (use /home/raw when claim_first
+        # so we auto-discover live rewardable popups in the same round-trip)
+        nation = parsed.get("nation") or "TH"
+        home_ep = f"/home/raw?isFirst=true&Timestamp={int(time.time()*1000)}&marketLocale={nation}" if claim_first else "/home"
         try:
-            home = api.call("GET", "/home")
+            home = api.call("GET", home_ep)
         except ApiError as exc:
             if str(exc.code) == "401":
                 api.login()
-                home = api.call("GET", "/home")
+                home = api.call("GET", home_ep)
             else:
                 raise
         if not isinstance(home, dict):
@@ -2918,9 +2942,13 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         level = int(player.get("level") or 0)
         pre_ruby = _extract_ruby_balance(home)
 
-        # Optional pre-pull claim (popup + 7day + giftbox)
+        # Optional pre-pull claim (auto-discovered popup + 7day + giftbox)
         if claim_first:
-            for code in runner.FAST_POPUP_CODES:
+            auto_codes, has_pop_field = runner.extract_rewardable_popup_codes(home)
+            if auto_codes:
+                runner.record_live_popup_codes(auto_codes)
+            pop_list = list(auto_codes) if has_pop_field else runner.get_cached_popup_codes(include_fallback=True)
+            for code in pop_list:
                 try:
                     api.popup_reward(code)
                 except Exception:
@@ -3602,7 +3630,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login_batch/list":
             db = _login_db_load()
             rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
-            self._send(200, _json({"rows": rows})); return
+            self._send(200, _json({
+                "rows": rows,
+                "detected_popups": runner.get_cached_popup_codes(include_fallback=False),
+            })); return
 
         if path == "/api/login_batch/xml":
             lid = q("id")
@@ -3856,15 +3887,17 @@ class Handler(BaseHTTPRequestHandler):
             workers = max(1, min(128, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
+            auto_popups = bool(body.get("auto_popups", True))
             raw_codes = body.get("popup_codes")
             if isinstance(raw_codes, str):
                 popup_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
             elif isinstance(raw_codes, list):
                 popup_codes = raw_codes
             else:
-                popup_codes = list(DEFAULT_LOGIN_POPUP_CODES)
+                popup_codes = []
             opts = {
                 "claim_popup": bool(body.get("claim_popup", True)),
+                "auto_popups": auto_popups,
                 "claim_7day": bool(body.get("claim_7day", False)),
                 "claim_missions": bool(body.get("claim_missions", False)),
                 "claim_giftbox": bool(body.get("claim_giftbox", False)),
