@@ -440,9 +440,24 @@
           ⬇ โหลด HIT ทั้งหมด (<span id="acc-dl-hit-n">0</span>)
         </button>
       </div>
+      <div class="flex" style="gap:8px;margin-bottom:10px;padding:7px 11px;background:#f8fafc;border:1px solid var(--line);border-radius:10px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:12px;color:var(--mut)">📂 ที่เก็บไฟล์:</span>
+        <a href="javascript:void(0)" id="acc-dir-path" onclick="openAccountsDir('all')"
+           title="คลิกเพื่อเปิดโฟลเดอร์บัญชีใน Windows Explorer"
+           style="font-family:monospace;font-size:12px;color:#1d4ed8;text-decoration:underline;cursor:pointer;word-break:break-all;flex:1;min-width:180px">...</a>
+        <button class="small ghost" style="margin:0;padding:4px 9px" onclick="openAccountsDir('all')" title="เปิดโฟลเดอร์ accounts">📂 ทั้งหมด</button>
+        <button class="small ghost" style="margin:0;padding:4px 9px;color:#15803d" onclick="openAccountsDir('HIT')" title="เปิดโฟลเดอร์ HIT">📂 HIT</button>
+        <button class="small ghost" style="margin:0;padding:4px 9px" onclick="openAccountsDir('NORANDOM')" title="เปิดโฟลเดอร์ NORANDOM (ตัวไม่เจอ)">📂 NORANDOM</button>
+      </div>
       <div class="stats" style="margin-bottom:12px">
-        <div class="stat"><div class="n" id="st-total">0</div><div class="l">ทั้งหมด</div></div>
-        <div class="stat"><div class="n" id="st-hit">0</div><div class="l">เจอเป้า (HIT)</div></div>
+        <div class="stat" style="cursor:pointer" onclick="openAccountsDir('all')" title="คลิกเพื่อเปิดโฟลเดอร์บัญชีทั้งหมดใน Explorer">
+          <div class="n" id="st-total">0</div>
+          <div class="l">ทั้งหมด · 📂 เปิดโฟลเดอร์</div>
+        </div>
+        <div class="stat" style="cursor:pointer" onclick="openAccountsDir('HIT')" title="คลิกเพื่อเปิดโฟลเดอร์ HIT ใน Explorer">
+          <div class="n" id="st-hit">0</div>
+          <div class="l">เจอเป้า (HIT) · 📂 เปิด</div>
+        </div>
         <div class="stat"><div class="n" id="st-hit2">0</div><div class="l">HIT ≥ 2 ตัว</div></div>
         <div class="stat"><div class="n" id="st-xml">0</div><div class="l">มี XML</div></div>
       </div>
@@ -626,6 +641,8 @@ async function loadAccounts(){
   if (!d) return;
   const dirEl = document.getElementById('dir');
   if (dirEl) dirEl.textContent = d.dir || '';
+  const pathEl = document.getElementById('acc-dir-path');
+  if (pathEl && d.dir) pathEl.textContent = d.dir;
   const next = d.accounts || [];
   // loadAll() polls every 3s. Rebuilding the table for identical data was pure
   // work, so only redraw when the list actually changed.
@@ -634,6 +651,14 @@ async function loadAccounts(){
               next.reduce((a, r) => a + (r.xml_exists || r.has_xml ? 1 : 0) + (r.hit ? 100000 : 0) + (r.hit_count || 0), 0);
   ACCS = next;
   if (sig !== _accSig){ _accSig = sig; renderAccounts(); }
+}
+async function openAccountsDir(bucket, xmlRel){
+  try{
+    const r = await API.post('/api/open_dir', {bucket: bucket || '', xml_rel: xmlRel || ''});
+    if (!r.ok && r.err) alert('เปิดโฟลเดอร์ไม่ได้: ' + r.err);
+  }catch(e){
+    alert('เปิดโฟลเดอร์ไม่ได้: ' + e);
+  }
 }
 const ACC_RENDER_LIMIT = 200;   // rows drawn at once; the rest is search-only
 let ACC_FILT = [];
@@ -813,8 +838,13 @@ function renderAccounts(){
     const dlUrl = r.xml_rel
       ? `/api/xml?path=${encodeURIComponent(r.xml_rel)}`
       : `/api/xml?name=${encodeURIComponent(r.file_stem || r.name)}`;
+    const xrelEsc = _escHtml(r.xml_rel || '');
+    const bktEsc = _escHtml(r.bucket || '');
+    const openBtn = r.xml_rel
+      ? ` <button class="small ghost" style="margin:0;padding:2px 6px" data-bkt="${bktEsc}" data-xrel="${xrelEsc}" onclick="openAccountsDir(this.dataset.bkt, this.dataset.xrel)" title="เปิดโฟลเดอร์ที่เก็บไฟล์นี้ใน Explorer">📂</button>`
+      : '';
     const xmlCell = (r.xml_exists || r.has_xml)
-      ? `<a href="${dlUrl}" class="pill g" title="ดาวน์โหลดไฟล์ XML">⬇ XML</a>`
+      ? `<a href="${dlUrl}" class="pill g" title="ดาวน์โหลดไฟล์ XML">⬇ XML</a>${openBtn}`
       : '<span class="pill r">none</span>';
 
     const rkAttr = _escHtml(rk);

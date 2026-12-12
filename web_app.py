@@ -2080,7 +2080,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/accounts":
             self._send(200, _json({"accounts": _list_accounts(),
-                                   "dir": ACCOUNTS_DIR})); return
+                                   "dir": ACCOUNTS_DIR,
+                                   "hit_dir": HIT_DIR,
+                                   "norand_dir": NORAND_DIR})); return
 
         if path == "/api/catalog":
             fp = os.path.join(WEB_DIR, "_catalog.json")
@@ -2631,6 +2633,41 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, _json({"ok": False, "err": "ไม่พบไฟล์ XML ในรายการที่เลือก"})); return
             self._send(200, buf.getvalue(), "application/zip", headers={
                 "content-disposition": f'attachment; filename="{safe_fn}"'})
+            return
+
+        if path == "/api/open_dir":
+            bucket = str(body.get("bucket") or "").strip().upper()
+            xrel = str(body.get("xml_rel") or "").strip()
+            acc_root = os.path.realpath(ACCOUNTS_DIR)
+            select_file = ""
+            if xrel:
+                cand = os.path.realpath(os.path.join(ACCOUNTS_DIR, xrel))
+                if cand.startswith(acc_root + os.sep) and os.path.exists(cand):
+                    select_file = cand
+            if select_file:
+                target = select_file
+            else:
+                bucket_map = {
+                    "HIT": HIT_DIR,
+                    "NORANDOM": NORAND_DIR,
+                    "MISS": NORAND_DIR,
+                    "CHECKED": CHECKED_DIR,
+                }
+                target = bucket_map.get(bucket, ACCOUNTS_DIR)
+                os.makedirs(target, exist_ok=True)
+            try:
+                if os.name == "nt":
+                    if select_file:
+                        _sp.Popen(["explorer.exe", f"/select,{select_file}"])
+                    else:
+                        os.startfile(target)
+                elif sys.platform == "darwin":
+                    _sp.Popen(["open", "-R", select_file] if select_file else ["open", target])
+                else:
+                    _sp.Popen(["xdg-open", os.path.dirname(select_file) if select_file else target])
+                self._send(200, _json({"ok": True, "path": target}))
+            except Exception as exc:
+                self._send(500, _json({"ok": False, "err": str(exc), "path": target}))
             return
 
         if path == "/api/create":
