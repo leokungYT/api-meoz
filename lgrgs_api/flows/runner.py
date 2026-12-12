@@ -365,7 +365,14 @@ def export_xml(
 
 
 def load_proxy_pool(path: str) -> List[str]:
-    """Read non-empty, non-comment proxy lines and normalise to ``http://``."""
+    """Read non-empty, non-comment proxy lines and normalise to ``http://``.
+
+    Accepts:
+      - ``http://user:pass@ip:port`` / ``socks5://...``
+      - ``user:pass@ip:port``
+      - ``ip:port:user:pass`` (Webshare default download format)
+      - ``ip:port``
+    """
     try:
         with open(path, "r", encoding="utf-8") as fh:
             lines = [ln.strip() for ln in fh]
@@ -375,7 +382,15 @@ def load_proxy_pool(path: str) -> List[str]:
     for ln in lines:
         if not ln or ln.startswith(("#", ";")):
             continue
-        out.append(ln if "://" in ln else "http://" + ln)
+        if "://" in ln:
+            out.append(ln)
+            continue
+        parts = ln.split(":")
+        if "@" not in ln and len(parts) == 4 and parts[1].isdigit():
+            host, port, user, pwd = parts
+            out.append(f"http://{user}:{pwd}@{host}:{port}")
+        else:
+            out.append("http://" + ln)
     return out
 
 
