@@ -3033,6 +3033,63 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertEqual(ns['_format_farm_xml_name']('acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
         self.assertEqual(ns['_format_farm_xml_name']('10Lv_50Rb_acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
 
+        # 3) If lastStageCode='st19' was only ENTERED (interrupted before save),
+        #    entering st20 raises 102201 -> _farm_run_one must step back to st19,
+        #    clear st19, then continue through st20..st21 cleanly.
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from lgrgs_api.client import api as _api_mod
+        from lgrgs_api.flows import runner as _rn
+
+        played = []
+        unlocked = {'st19'}
+        latest_stage = ['st19']
+
+        class _FakeFarmApi:
+            def __init__(self, proxy=None):
+                pass
+            def load_cookies(self, c):
+                pass
+            def call(self, method, path, **kw):
+                if path == '/home':
+                    return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 26, 'ruby': 95,
+                                       'lastStageCode': latest_stage[0], 'hearts': {'total': 160}}}
+                return {}
+            def player_units_equip(self, **kw):
+                return {'playerUnits': owned, 'playerUnitTeamGroupMap': {}}
+            def save_unit_team(self, deck_slots, **kw):
+                return {'ok': True}
+            def giftbox_receive_all(self, box):
+                return {'ok': True}
+            def stage_win(self, code, **kw):
+                played.append(code)
+                if code not in unlocked:
+                    raise _api_mod.ApiError(102201, {'errorCode': 102201, 'extras': {'stageCode': code}}, f'/stage/enter/{code}')
+                num = int(code[2:])
+                latest_stage[0] = code
+                unlocked.add(f'st{num + 1:02d}')
+                return {'save': {'afterRewardPlayer': {'level': 26 + len(unlocked) - 1, 'lastStageCode': code}}}
+
+        with tempfile.TemporaryDirectory() as td:
+            ns['FARM_DIR'] = td
+            ns['FARM_DB'] = os.path.join(td, '_db.json')
+            ns['_FARM_DB_MEM'] = None
+            ns['_FARM_DB_PATH_CACHE'] = ['']
+            ns['_parse_pref_xml'] = lambda s: {'udid': 'u1', 'LF_AC': 'tok', 'nation': 'TH'}
+            ns['_extract_ruby_balance'] = lambda h: (h.get('player') or {}).get('ruby', 95)
+            ns['runner'] = _rn
+            rec = ns['_farm_stage_xml']('<map/>', 'interrupted.xml')
+            with mock.patch.object(_api_mod, 'LgrgsApi', _FakeFarmApi):
+                out = ns['_farm_run_one'](rec['id'], {
+                    'start_stage': 1, 'end_stage': 21, 'skip_cleared': True,
+                    'fill_team5': True, 'auto_giftbox': False, 'rename_xml': True, 'wait_sec': 0,
+                })
+            self.assertEqual(out['status'], 'done')
+            self.assertEqual(played, ['st20', 'st19', 'st20', 'st21'])
+            self.assertEqual(out['last_stage'], 'st21')
+            self.assertEqual(out['stages_done'], 3)
+
 
 if __name__ == '__main__':
     unittest.main()

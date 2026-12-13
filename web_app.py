@@ -3635,6 +3635,8 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         # Step 3: Farm stages sequentially up to end_stage
         n = cur_n
         giftbox_refilled = False
+        cleared_this_run: set[int] = set()
+        stepped_back: set[int] = set()
         while n <= end_stage:
             if stop_ev is not None and stop_ev.is_set():
                 stop_reason = "stopped"
@@ -3660,10 +3662,18 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                         )
                     except Exception as exc2:
                         raise exc2
-                elif ecode == "102201" and n > 1 and (effective_cleared + 1) < n:
-                    # Stage locked because earlier stages weren't cleared yet -> jump back to next unlocked stage
-                    n = max(1, effective_cleared + 1)
+                elif ecode == "102201" and n > 1 and (n - 1) not in cleared_this_run and n not in stepped_back:
+                    # Server's lastStageCode records the last ENTERED stage, not necessarily CLEARED.
+                    # If an earlier run was interrupted between /stage/enter/stN and /stage/save/stN,
+                    # st(N+1) returns 102201 until stN is actually won -> step back and clear it!
+                    stepped_back.add(n)
+                    if (effective_cleared + 1) < n:
+                        n = max(1, effective_cleared + 1)
+                    else:
+                        n = n - 1
+                        effective_cleared = min(effective_cleared, n - 1)
                     total_to_run = max(stages_done, stages_done + (end_stage - n + 1))
+                    _farm_log(f"↩ [{short_tag}] {sc} ยังไม่ปลดล็อก (102201) — ถอยไปเคลียร์ st{n:02d} ก่อน")
                     continue
                 elif ecode in ("102101", "102102", "102003", "100501") or "heart" in str(exc).lower():
                     # Out of feathers/hearts -> try claiming giftbox once then retry stage
@@ -3683,6 +3693,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     raise
 
             sm = runner._summarize_stage_win(out)
+            cleared_this_run.add(n)
             stages_done += 1
             if isinstance(sm.get("level"), int):
                 cur_level = sm["level"]
@@ -5457,7 +5468,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.1.1)")
+    print(f"[web_app] serving {url} (panel v1.1.2)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
