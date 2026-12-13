@@ -3601,20 +3601,40 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             except Exception:
                 pass
 
-        # Step 2: Determine starting stage (resume past already-cleared stages if enabled)
+        # Step 2: Auto-detect exact latest stage via GET /stage/last (clearCount tells us
+        # whether lastStage was actually cleared or only entered before an interruption)
         last_num = _farm_stage_num(cur_last)
-        # Note: brand-new account has lastStageCode='st01' even before clearing st01 (level <= 1)
         if last_num == 1 and cur_level <= 1:
             effective_cleared = 0
         else:
             effective_cleared = last_num
+        try:
+            sl = _call_with_retry(lambda: api.stage_last(), "stage_last")
+            ls = (sl or {}).get("lastStage") if isinstance(sl, dict) else None
+            if isinstance(ls, dict):
+                ls_code = str(ls.get("stageCode") or "").strip()
+                ls_num = _farm_stage_num(ls_code)
+                ls_clear_cnt = int(ls.get("clearCount") or 0)
+                if ls_num > 0:
+                    cur_last = ls_code
+                    if ls_clear_cnt > 0:
+                        effective_cleared = ls_num
+                    else:
+                        # Entered but not yet cleared -> resume RIGHT on ls_num!
+                        effective_cleared = max(0, ls_num - 1)
+        except Exception:
+            pass
+
         cur_n = max(start_stage, effective_cleared + 1) if skip_cleared else start_stage
         total_to_run = max(0, end_stage - cur_n + 1)
         stages_done = 0
         stop_reason = ""
 
         short_tag = rsn or (rec.get("filename") or fid)[:18]
-        _farm_log(f"▶ [{short_tag}] เริ่มไก่บี้ st{cur_n:02d}→st{end_stage:02d} (ทีม {len(team_codes)} ตัว · LV {pre_level} · {pre_ruby if pre_ruby is not None else '?'} Rb)")
+        if total_to_run == 0:
+            _farm_log(f"🎯 [{short_tag}] ผ่านถึง {cur_last or f'st{effective_cleared:02d}'} (≥ st{end_stage:02d}) แล้ว — ข้ามลงด่านไปรับของเลย")
+        else:
+            _farm_log(f"▶ [{short_tag}] ดักจับด่านล่าสุด: {cur_last or 'เริ่มต้น'} → วิ่ง st{cur_n:02d}→st{end_stage:02d} (ทีม {len(team_codes)} ตัว · LV {pre_level} · {pre_ruby if pre_ruby is not None else '?'} Rb)")
 
         _farm_db_update(fid, {
             "status": "running",
@@ -3663,9 +3683,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     except Exception as exc2:
                         raise exc2
                 elif ecode == "102201" and n > 1 and (n - 1) not in cleared_this_run and n not in stepped_back:
-                    # Server's lastStageCode records the last ENTERED stage, not necessarily CLEARED.
-                    # If an earlier run was interrupted between /stage/enter/stN and /stage/save/stN,
-                    # st(N+1) returns 102201 until stN is actually won -> step back and clear it!
+                    # Fallback safety net: if stage is still locked, step back and clear the prior stage first
                     stepped_back.add(n)
                     if (effective_cleared + 1) < n:
                         n = max(1, effective_cleared + 1)
@@ -3720,13 +3738,101 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             })
             n += 1
 
-        # Step 4: Claim giftbox rewards (stage clear / level-up / feathers) & read final snapshot
+        # Step 4: Claim ALL rewards after reaching target stage
+        # (Popup -> Missions [up to 3 chained passes] -> 7-Day -> Giftbox)
+        claims = {"missions": 0, "sevendays": 0, "popups": 0, "giftbox": 0}
         if auto_giftbox and stop_reason != "stopped":
+            _farm_log(f"🎁 [{short_tag}] ถึง {cur_last or f'st{end_stage:02d}'} — กำลังรับของครบ (ภารกิจ + 7วัน + Popup + กล่อง)...")
+            # (a) Auto-discovered Popup rewards
+            try:
+                nation = parsed.get("nation") or "TH"
+                h_raw = api.call("GET", f"/home/raw?isFirst=true&Timestamp={int(time.time()*1000)}&marketLocale={nation}")
+                auto_codes, has_pop_field = runner.extract_rewardable_popup_codes(h_raw)
+                if auto_codes:
+                    runner.record_live_popup_codes(auto_codes)
+                pop_list = list(auto_codes) if has_pop_field else runner.get_cached_popup_codes(include_fallback=True)
+                for pcode in pop_list:
+                    try:
+                        api.popup_reward(pcode)
+                        claims["popups"] += 1
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+            # (b) Missions (up to 3 passes so chained stage/level-up tiers are also collected)
+            for _mpass in range(3):
+                try:
+                    ml = api.mission_list()
+                    mnos = _collect_claimable_missions(ml)
+                    if not mnos:
+                        break
+                    claimed_pass = 0
+                    for mno in mnos:
+                        try:
+                            api.mission_receive(mno)
+                            claims["missions"] += 1
+                            claimed_pass += 1
+                        except Exception:
+                            pass
+                    if claimed_pass == 0:
+                        break
+                except Exception:
+                    break
+
+            # (c) 7-day rewards (attendance + daily + final)
+            try:
+                raw_sd = api.sevendays_list()
+                events = raw_sd if isinstance(raw_sd, list) else ([raw_sd] if isinstance(raw_sd, dict) else [])
+                for ev in events:
+                    if not isinstance(ev, dict):
+                        continue
+                    seq = int(ev.get("seq") or 0)
+                    if seq <= 0:
+                        continue
+                    for att in (ev.get("playerAttendanceMissions") or []):
+                        if isinstance(att, dict) and att.get("missionComplete") and not att.get("receiveReward"):
+                            day_no = int(att.get("missionCondition") or 0)
+                            if day_no > 0:
+                                try:
+                                    api.sevendays_claim_attendance(seq, day_no)
+                                    claims["sevendays"] += 1
+                                except Exception:
+                                    pass
+                    for daily in (ev.get("playerDailyMissions") or []):
+                        if not isinstance(daily, dict):
+                            continue
+                        mday = int(daily.get("day") or 0)
+                        for det in (daily.get("detail") or []):
+                            if isinstance(det, dict) and det.get("missionComplete") and not det.get("receiveReward"):
+                                mtype = str(det.get("missionType") or "")
+                                sn = str(det.get("missionObject") or "0")
+                                if mtype:
+                                    try:
+                                        api.sevendays_claim_daily(seq, mday, mtype, sn)
+                                        claims["sevendays"] += 1
+                                    except Exception:
+                                        pass
+                    if ev.get("finalMissionComplete") and not ev.get("receiveFinalReward"):
+                        try:
+                            api.sevendays_claim_final(seq)
+                            claims["sevendays"] += 1
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+            # (d) Giftbox receive all LAST so rewards dropped by missions/7-day/popup are claimed too
             for box in ("gift", "friendship"):
                 try:
-                    api.giftbox_receive_all(box)
+                    gres = api.giftbox_receive_all(box)
+                    claims["giftbox"] += len((gres or {}).get("received") or {})
                 except Exception:
                     pass
+
+            _farm_log(
+                f"🎁 [{short_tag}] รับของครบ: ภารกิจ {claims['missions']} · 7วัน {claims['sevendays']} · Popup {claims['popups']} · กล่อง {claims['giftbox']}"
+            )
 
         try:
             h_end = _call_with_retry(lambda: api.call("GET", "/home"), "home_end")
@@ -3764,6 +3870,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             "stages_done": stages_done,
             "stages_total": total_to_run,
             "team_codes": team_codes,
+            "claims": claims,
             "out_filename": out_fn,
             "elapsed_ms": int((time.time() - t0) * 1000),
             "error": "" if final_status == "done" else stop_reason,
@@ -5468,7 +5575,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.1.2)")
+    print(f"[web_app] serving {url} (panel v1.1.3)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")

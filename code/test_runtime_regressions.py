@@ -3033,43 +3033,76 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertEqual(ns['_format_farm_xml_name']('acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
         self.assertEqual(ns['_format_farm_xml_name']('10Lv_50Rb_acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
 
-        # 3) If lastStageCode='st19' was only ENTERED (interrupted before save),
-        #    entering st20 raises 102201 -> _farm_run_one must step back to st19,
-        #    clear st19, then continue through st20..st21 cleanly.
+        # 3) Test /stage/last auto-detection (clearCount=0 -> starts directly on st19 with
+        #    zero 102201 errors!) AND full reward claiming after reaching target stage
+        #    (missions + 7-day + popup + giftbox), PLUS fallback 102201 step-back when /stage/last is absent.
         import sys
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         from lgrgs_api.client import api as _api_mod
         from lgrgs_api.flows import runner as _rn
 
-        played = []
-        unlocked = {'st19'}
-        latest_stage = ['st19']
+        # Load _collect_claimable_missions from web_app.py so Step 4 can use it in ns
+        mc_start = src.index('def _collect_claimable_missions(')
+        mc_end = src.index('\ndef _login_run_one(', mc_start)
+        exec(src[mc_start:mc_end], ns)
 
-        class _FakeFarmApi:
-            def __init__(self, proxy=None):
-                pass
-            def load_cookies(self, c):
-                pass
-            def call(self, method, path, **kw):
-                if path == '/home':
-                    return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 26, 'ruby': 95,
-                                       'lastStageCode': latest_stage[0], 'hearts': {'total': 160}}}
-                return {}
-            def player_units_equip(self, **kw):
-                return {'playerUnits': owned, 'playerUnitTeamGroupMap': {}}
-            def save_unit_team(self, deck_slots, **kw):
-                return {'ok': True}
-            def giftbox_receive_all(self, box):
-                return {'ok': True}
-            def stage_win(self, code, **kw):
-                played.append(code)
-                if code not in unlocked:
-                    raise _api_mod.ApiError(102201, {'errorCode': 102201, 'extras': {'stageCode': code}}, f'/stage/enter/{code}')
-                num = int(code[2:])
-                latest_stage[0] = code
-                unlocked.add(f'st{num + 1:02d}')
-                return {'save': {'afterRewardPlayer': {'level': 26 + len(unlocked) - 1, 'lastStageCode': code}}}
+        def _make_fake_cls(use_stage_last: bool):
+            played = []
+            unlocked = {'st19'}
+            latest_stage = ['st19']
+            claimed = {'missions': [], 'sevendays': 0, 'popups': [], 'giftbox': []}
+            mission_pass = [0]
+
+            class _FakeFarmApi:
+                def __init__(self, proxy=None):
+                    pass
+                def load_cookies(self, c):
+                    pass
+                def call(self, method, path, **kw):
+                    if path == '/home':
+                        return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 26, 'ruby': 95 + len(claimed['missions']) * 10,
+                                           'lastStageCode': latest_stage[0], 'hearts': {'total': 160}}}
+                    if path.startswith('/home/raw'):
+                        return {'popupsWOSales': [{'seq': 8297, 'rewardable': True}]}
+                    return {}
+                def stage_last(self):
+                    if not use_stage_last:
+                        return {}
+                    return {'lastStage': {'stageCode': 'st19', 'clearCount': 0}}
+                def player_units_equip(self, **kw):
+                    return {'playerUnits': owned, 'playerUnitTeamGroupMap': {}}
+                def save_unit_team(self, deck_slots, **kw):
+                    return {'ok': True}
+                def popup_reward(self, code):
+                    claimed['popups'].append(code)
+                    return {'ok': True}
+                def mission_list(self):
+                    mission_pass[0] += 1
+                    if mission_pass[0] == 1:
+                        return {'normal': [{'missionNo': 'm101', 'missionComplete': True, 'receiveReward': False}]}
+                    return {'normal': []}
+                def mission_receive(self, mno):
+                    claimed['missions'].append(mno)
+                    return {'ok': True}
+                def sevendays_list(self):
+                    return [{'seq': 1, 'playerAttendanceMissions': [{'missionCondition': 1, 'missionComplete': True, 'receiveReward': False}]}]
+                def sevendays_claim_attendance(self, seq, day):
+                    claimed['sevendays'] += 1
+                    return {'ok': True}
+                def giftbox_receive_all(self, box):
+                    claimed['giftbox'].append(box)
+                    return {'received': {'g1': {}}}
+                def stage_win(self, code, **kw):
+                    played.append(code)
+                    if code not in unlocked:
+                        raise _api_mod.ApiError(102201, {'errorCode': 102201, 'extras': {'stageCode': code}}, f'/stage/enter/{code}')
+                    num = int(code[2:])
+                    latest_stage[0] = code
+                    unlocked.add(f'st{num + 1:02d}')
+                    return {'save': {'afterRewardPlayer': {'level': 26 + len(unlocked) - 1, 'lastStageCode': code}}}
+
+            return _FakeFarmApi, played, claimed
 
         with tempfile.TemporaryDirectory() as td:
             ns['FARM_DIR'] = td
@@ -3079,16 +3112,36 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             ns['_parse_pref_xml'] = lambda s: {'udid': 'u1', 'LF_AC': 'tok', 'nation': 'TH'}
             ns['_extract_ruby_balance'] = lambda h: (h.get('player') or {}).get('ruby', 95)
             ns['runner'] = _rn
-            rec = ns['_farm_stage_xml']('<map/>', 'interrupted.xml')
-            with mock.patch.object(_api_mod, 'LgrgsApi', _FakeFarmApi):
-                out = ns['_farm_run_one'](rec['id'], {
+
+            # Case A: /stage/last returns clearCount=0 -> starts directly at st19 + claims all rewards!
+            FakeA, played_a, claimed_a = _make_fake_cls(use_stage_last=True)
+            rec_a = ns['_farm_stage_xml']('<map/>', 'auto_detect.xml')
+            with mock.patch.object(_api_mod, 'LgrgsApi', FakeA):
+                out_a = ns['_farm_run_one'](rec_a['id'], {
+                    'start_stage': 1, 'end_stage': 21, 'skip_cleared': True,
+                    'fill_team5': True, 'auto_giftbox': True, 'rename_xml': True, 'wait_sec': 0,
+                })
+            self.assertEqual(out_a['status'], 'done')
+            self.assertEqual(played_a, ['st19', 'st20', 'st21'])
+            self.assertEqual(out_a['last_stage'], 'st21')
+            self.assertEqual(out_a['stages_done'], 3)
+            self.assertEqual(claimed_a['missions'], ['m101'])
+            self.assertEqual(claimed_a['sevendays'], 1)
+            self.assertEqual(claimed_a['popups'], [8297])
+            self.assertEqual(claimed_a['giftbox'], ['gift', 'friendship'])
+            self.assertEqual(out_a['claims'], {'missions': 1, 'sevendays': 1, 'popups': 1, 'giftbox': 2})
+
+            # Case B: /stage/last empty -> 102201 step-back recovers cleanly st20->st19->st20->st21
+            FakeB, played_b, _ = _make_fake_cls(use_stage_last=False)
+            rec_b = ns['_farm_stage_xml']('<map/>', 'fallback.xml')
+            with mock.patch.object(_api_mod, 'LgrgsApi', FakeB):
+                out_b = ns['_farm_run_one'](rec_b['id'], {
                     'start_stage': 1, 'end_stage': 21, 'skip_cleared': True,
                     'fill_team5': True, 'auto_giftbox': False, 'rename_xml': True, 'wait_sec': 0,
                 })
-            self.assertEqual(out['status'], 'done')
-            self.assertEqual(played, ['st20', 'st19', 'st20', 'st21'])
-            self.assertEqual(out['last_stage'], 'st21')
-            self.assertEqual(out['stages_done'], 3)
+            self.assertEqual(out_b['status'], 'done')
+            self.assertEqual(played_b, ['st20', 'st19', 'st20', 'st21'])
+            self.assertEqual(out_b['last_stage'], 'st21')
 
 
 if __name__ == '__main__':

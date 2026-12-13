@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Leo API v1.1.2 — guest factory</title>
+<title>Leo API v1.1.3 — guest factory</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -193,7 +193,7 @@
 <header>
   <h1>LEO&nbsp;API</h1>
   <span class="brandsub">guest factory</span>
-  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.1.2</span>
+  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.1.3</span>
   <span style="flex:1"></span>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
@@ -672,21 +672,18 @@
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
-            <span style="font-weight:600;font-size:12.5px;color:#334155">ตั้งค่าด่าน & Workers</span>
+            <span style="font-weight:600;font-size:12.5px;color:#334155">🎯 ดักจับด่านล่าสุดอัตโนมัติ → เล่นถึงเป้าแล้วรับของเลย</span>
             <div class="flex" style="gap:4px;flex-wrap:wrap">
-              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,50)">st01–st50</button>
-              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,100)">st01–st100</button>
-              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="fmSetRange(1,150)">st01–st150</button>
-              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,200)">st01–st200</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,50)">ถึง st50</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,100)">ถึง st100</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="fmSetRange(1,150)">ถึง st150</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,200)">ถึง st200</button>
             </div>
           </div>
+          <input id="fm-start" type="hidden" value="1">
           <div class="row" style="gap:8px">
             <div style="flex:1">
-              <label>ด่านเริ่ม (1 = st01)</label>
-              <input id="fm-start" type="number" min="1" max="444" value="1">
-            </div>
-            <div style="flex:1">
-              <label>ด่านจบ (150 = st150)</label>
+              <label>ด่านเป้าหมาย (150 = st150)</label>
               <input id="fm-end" type="number" min="1" max="444" value="150">
             </div>
             <div style="flex:1">
@@ -699,13 +696,13 @@
               <input type="checkbox" id="fm-fill-team5" checked><i></i>
               <span>ตั้งหน้าทีมครบ 5 ตัวก่อนลงด่าน</span>
             </label>
-            <label class="sw" title="ถ้าไอดีเคยผ่านถึงด่านไหนแล้ว จะเล่นต่อจากด่านถัดไปทันที ไม่เสียเวลาเล่นซ้ำ">
+            <label class="sw" title="เช็ค /stage/last อัตโนมัติ ดักจับด่านล่าสุดของแต่ละไอดีแล้ววิ่งต่อไปจนถึงด่านเป้าหมายทันที">
               <input type="checkbox" id="fm-skip-cleared" checked><i></i>
-              <span>ข้ามด่านที่ผ่านแล้ว (เล่นต่ออัตโนมัติ)</span>
+              <span>ดักจับด่านล่าสุดอัตโนมัติ (วิ่งต่อถึงเป้า)</span>
             </label>
-            <label class="sw" title="กดรับของในกล่องจดหมายอัตโนมัติเมื่อขนนกหมดและหลังฟาร์มครบด่าน">
+            <label class="sw" title="รับของครบทุกหน้าเมื่อถึงด่านเป้าหมาย (ภารกิจทั้งหมด + 7 วัน + Popup + กล่องจดหมาย) และเติมขนนกอัตโนมัติระหว่างวิ่ง">
               <input type="checkbox" id="fm-auto-giftbox" checked><i></i>
-              <span>รับกล่องจดหมาย (ขนนก/บี้) อัตโนมัติ</span>
+              <span>รับของครบหลังถึงเป้า (ภารกิจ+7วัน+Popup+กล่อง)</span>
             </label>
             <label class="sw" title="ตั้งชื่อไฟล์ตอนโหลดเป็น {Lv}Lv_{Rb}Rb_ชื่อเดิม.xml">
               <input type="checkbox" id="fm-rename" checked><i></i>
@@ -733,9 +730,9 @@
           <div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;color:var(--acc);text-transform:uppercase;margin-bottom:4px">HOW IT WORKS</div>
           <h2 style="border:none;padding:0;margin:0 0 10px">ไก่บี้ทำอะไรให้บ้าง</h2>
           <div class="lg-step"><b class="num">1</b><div><b>จัดหน้าทีม 1 ครบ 5 ตัวอัตโนมัติ</b> — คัดตัวแร่น้อย / ตัวเริ่มต้น / 5–6★ หรือดาวผสมที่ไม่ซ้ำกันมาตั้งทีม 1 ให้ครบ 5 ช่องก่อนลงด่าน</div></div>
-          <div class="lg-step"><b class="num">2</b><div><b>ลงด่านต่อเนื่อง st01 → st150</b> — วิ่งไล่ด่านทีละด่านอัตโนมัติ อัปเลเวลขึ้นเรื่อย ๆ ได้ทั้งบี้อัปเลเวล (+3 บี้/LV) และบี้ผ่านด่าน</div></div>
-          <div class="lg-step"><b class="num">3</b><div><b>ขนนกหมดเติมจากกล่องอัตโนมัติ</b> — ถ้าระหว่างวิ่งขนนกหมด ระบบรับกล่องจดหมายให้อัตโนมัติแล้ววิ่งต่อจนครบด่านที่ตั้งไว้</div></div>
-          <div class="lg-step"><b class="num">4</b><div><b>โหลดกลับเป็น ZIP พร้อมยอด LV/รูบี้</b> — คงเนื้อหา `.xml` เดิม 100% ตั้งชื่อ `{Lv}Lv_{Rb}Rb_ชื่อเดิม.xml` พร้อม `report.txt`</div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>ดักจับด่านล่าสุดเองจากเกม (`/stage/last`)</b> — ตรวจให้เป๊ะว่าไอดีอยู่ด่านไหน ผ่านหรือค้างอยู่ แล้ววิ่งต่อไปจนถึงด่านเป้าหมาย (เช่น `st150`) อัตโนมัติ</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>ถึงเป้าปุ๊บรับของครบทุกหน้าเลย</b> — กดรับ <b>ภารกิจทั้งหมด (Missions) + 7 วัน + Popup + กล่องจดหมาย</b> ให้ครบจบในตัว + เติมขนนกอัตโนมัติระหว่างทาง</div></div>
+          <div class="lg-step"><b class="num">4</b><div><b>โหลดกลับเป็น ZIP พร้อมยอด LV/รูบี้หลังรับของ</b> — คงเนื้อหา `.xml` เดิม 100% ตั้งชื่อ `{Lv}Lv_{Rb}Rb_ชื่อเดิม.xml` พร้อม `report.txt`</div></div>
         </div>
 
         <div class="card">
@@ -3606,7 +3603,10 @@ function renderFarm(){
       : '';
     let stPill = '<span class="pill">⏳ รอคิว</span>';
     if (st === 'done'){
-      stPill = `<span class="pill g">✔ ครบ ${_escHtml(r.last_stage||'-')}${progSub}</span>`;
+      const cl = r.claims || {};
+      const clSum = (cl.missions||0) + (cl.sevendays||0) + (cl.popups||0) + (cl.giftbox||0);
+      const clTip = clSum ? `รับของแล้ว: ภารกิจ ${cl.missions||0} · 7วัน ${cl.sevendays||0} · Popup ${cl.popups||0} · กล่อง ${cl.giftbox||0}` : '';
+      stPill = `<span class="pill g" title="${_escHtml(clTip)}">✔ ครบ ${_escHtml(r.last_stage||'-')}${clSum ? ' · 🎁รับแล้ว' : progSub}</span>`;
     } else if (st === 'running'){
       stPill = rowLive
         ? `<span class="pill b">🐔 กำลังวิ่ง ${_escHtml(r.current_stage||r.last_stage||'...')}${progSub}</span>${miniBar}`
