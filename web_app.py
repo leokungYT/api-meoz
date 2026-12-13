@@ -42,6 +42,8 @@ XML_GACHA_DIR = os.path.join(ACCOUNTS_DIR, "XML_GACHA")
 XML_GACHA_HIT_DIR = os.path.join(XML_GACHA_DIR, "HIT")
 XML_GACHA_NORAND_DIR = os.path.join(XML_GACHA_DIR, "NORANDOM")
 XML_GACHA_DB = os.path.join(XML_GACHA_DIR, "_db.json")
+FARM_DIR = os.path.join(ACCOUNTS_DIR, "FARM_RUBY")
+FARM_DB = os.path.join(FARM_DIR, "_db.json")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -3295,6 +3297,439 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
     raise RuntimeError(err_msg)
 
 
+# ---------- Farm Ruby / ไก่บี้ (เล่นด่าน st01-st150 ปั๊มบี้จากไฟล์ .xml/.zip) ----------
+FARM_LOCK = threading.Lock()
+_FARM_STOP_EV = threading.Event()
+_LV_RB_PREFIX_RE = re.compile(r"^\d+Lv_\d+Rb_", re.IGNORECASE)
+_ST_NUM_RE = re.compile(r"^st(\d+)$", re.IGNORECASE)
+_UNIT_NUM_RE = re.compile(r"^u(\d+)", re.IGNORECASE)
+
+
+def _farm_db_load() -> dict:
+    with FARM_LOCK:
+        try:
+            with open(FARM_DB, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _farm_db_save(db: dict) -> None:
+    with FARM_LOCK:
+        os.makedirs(FARM_DIR, exist_ok=True)
+        tmp = FARM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, FARM_DB)
+
+
+def _farm_db_update(fid: str, patch: dict) -> dict | None:
+    with FARM_LOCK:
+        try:
+            with open(FARM_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        rec = db.get(fid)
+        if not rec:
+            return None
+        rec.update(patch)
+        db[fid] = rec
+        os.makedirs(FARM_DIR, exist_ok=True)
+        tmp = FARM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, FARM_DB)
+        return dict(rec)
+
+
+def _farm_stage_num(stage_code: str) -> int:
+    m = _ST_NUM_RE.match(str(stage_code or "").strip())
+    return int(m.group(1)) if m else 0
+
+
+def _format_farm_xml_name(orig_name: str, level: int | None, ruby: int | None,
+                          rename: bool = True) -> str:
+    base = os.path.basename((orig_name or "account.xml").replace("\\", "/")).strip() or "account.xml"
+    if not base.lower().endswith(".xml"):
+        base += ".xml"
+    if not rename or (level is None and ruby is None):
+        return base
+    clean = _LV_RB_PREFIX_RE.sub("", base)
+    lv = max(0, int(level or 0))
+    rb = max(0, int(ruby or 0))
+    return f"{lv}Lv_{rb}Rb_{clean}"
+
+
+def _farm_pick_team5(owned_units: list[dict]) -> tuple[dict[int, str], list[str]]:
+    """Select up to 5 unique-unitCode units from inventory to fill Team 1 (slots 0..4),
+    prioritizing low-mineral / starter / non-evolved / lower-grade units (5-6* or mixed)
+    so fast stage farming always starts with a full 5-unit team.
+    """
+    by_inv: dict[str, dict] = {}
+    for u in owned_units or []:
+        if not isinstance(u, dict):
+            continue
+        inv = str(u.get("invenId") or "").strip()
+        uc = str(u.get("unitCode") or u.get("code") or "").strip()
+        if not (inv and uc):
+            continue
+        lv = int(u.get("unitLevel") or u.get("level") or 0)
+        grade = int(u.get("grade") or u.get("unitGrade") or 0)
+        cur = by_inv.get(inv)
+        if cur is None or lv > cur["unitLevel"]:
+            by_inv[inv] = {"invenId": inv, "unitCode": uc, "unitLevel": lv, "grade": grade}
+
+    def _sort_key(item: dict):
+        uc = item["unitCode"].lower()
+        # Lower rank = preferred starter / low-mineral unit:
+        # 0: classic low-cost starters without e/h/u suffix (e.g. u32-brown, u37-moon, u38-cony, u45-james)
+        # 1: 5-6* / regular 'e' forms with low unit id (e.g. u021e-brown, u321e-cony)
+        # 2: ultra/hyper or newer high-cost units (mixed fallback so team always reaches 5!)
+        m = _UNIT_NUM_RE.match(uc)
+        num = int(m.group(1)) if m else 99999
+        has_tier = re.match(r"^u\d+([ehu])-", uc)
+        tier_ch = has_tier.group(1) if has_tier else ""
+        if tier_ch == "":
+            bucket = 0
+        elif tier_ch == "e":
+            bucket = 1
+        else:
+            bucket = 2
+        g = item["grade"] if item["grade"] > 0 else (6 if bucket <= 1 else 8)
+        return (bucket, g, num, -item["unitLevel"], item["invenId"])
+
+    picked: list[dict] = []
+    seen_codes: set[str] = set()
+    for u in sorted(by_inv.values(), key=_sort_key):
+        cl = u["unitCode"].lower()
+        if cl in seen_codes:
+            continue
+        seen_codes.add(cl)
+        picked.append(u)
+        if len(picked) >= 5:
+            break
+
+    deck_slots = {idx: u["invenId"] for idx, u in enumerate(picked)}
+    codes = [u["unitCode"] for u in picked]
+    return deck_slots, codes
+
+
+def _farm_stage_xml(xml_text: str, filename: str) -> dict:
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    os.makedirs(FARM_DIR, exist_ok=True)
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    if not orig.lower().endswith(".xml"):
+        orig += ".xml"
+    fid = f"fm_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    xml_path = os.path.join(FARM_DIR, f"{fid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": fid,
+        "filename": orig,
+        "out_filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed["nation"],
+        "xml_path": xml_path,
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "rsn": "",
+        "pre_level": 0,
+        "level": 0,
+        "pre_ruby": None,
+        "ruby": None,
+        "hearts": None,
+        "last_stage": "",
+        "current_stage": "",
+        "stages_done": 0,
+        "stages_total": 0,
+        "team_codes": [],
+        "elapsed_ms": 0,
+        "error": "",
+    }
+    with FARM_LOCK:
+        try:
+            with open(FARM_DB, "r", encoding="utf-8") as fh:
+                db = json.load(fh)
+            if not isinstance(db, dict):
+                db = {}
+        except Exception:
+            db = {}
+        db[fid] = rec
+        tmp = FARM_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, FARM_DB)
+    return rec
+
+
+def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
+    """Farm normal stages (e.g. st01..st150) on one uploaded .xml account.
+
+    Fills Team 1 to 5 units first (preferring low-cost/starter/mixed units),
+    then clears stages sequentially while keeping the original XML untouched.
+    """
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+
+    t0 = time.time()
+    db = _farm_db_load()
+    rec = db.get(fid)
+    if not rec:
+        raise ValueError("no such farm record")
+
+    xml_path = rec.get("xml_path") or ""
+    if not os.path.isfile(xml_path):
+        raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = _parse_pref_xml(fh.read())
+    if not parsed:
+        raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
+
+    lf = parsed["LF_AC"]
+    udid = parsed["udid"]
+    start_stage = max(1, min(444, int(opts.get("start_stage") or 1)))
+    end_stage = max(start_stage, min(444, int(opts.get("end_stage") or 150)))
+    skip_cleared = bool(opts.get("skip_cleared", True))
+    fill_team5 = bool(opts.get("fill_team5", True))
+    auto_giftbox = bool(opts.get("auto_giftbox", True))
+    rename_xml = bool(opts.get("rename_xml", True))
+    wait_sec = max(0, min(10, int(opts.get("wait_sec") or 0)))
+
+    cur_proxy = proxy_fn() if proxy_fn else None
+
+    def _make_api(px: str | None) -> LgrgsApi:
+        a = LgrgsApi(proxy=px)
+        a.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+        return a
+
+    def _call_with_retry(fn, label: str):
+        nonlocal cur_proxy, api
+        last_e = None
+        for attempt in range(4):
+            try:
+                return fn()
+            except Exception as exc:
+                last_e = exc
+                if isinstance(exc, ApiError) and str(exc.code) == "401" and attempt == 0:
+                    try:
+                        api.login()
+                        continue
+                    except Exception:
+                        pass
+                if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                    if proxy_fn:
+                        cur_proxy = proxy_fn()
+                        api = _make_api(cur_proxy)
+                    elif _is_ipban(exc):
+                        _rotate_ip(f"farm:{fid}:{label}")
+                    else:
+                        time.sleep(2)
+                    continue
+                raise last_e
+        raise last_e
+
+    api = _make_api(cur_proxy)
+    try:
+        home = _call_with_retry(lambda: api.call("GET", "/home"), "home")
+        if not isinstance(home, dict):
+            raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
+        player = home.get("player") or {}
+        rsn = str(player.get("rsn") or "").strip()
+        uid = str(player.get("uid") or "").strip()
+        pre_level = int(player.get("level") or 0)
+        cur_level = pre_level
+        pre_ruby = _extract_ruby_balance(home)
+        cur_ruby = pre_ruby
+        cur_last = str(player.get("lastStageCode") or "").strip()
+        hearts_obj = player.get("hearts") or {}
+        cur_hearts = int(hearts_obj.get("total") or 0) if isinstance(hearts_obj, dict) else None
+
+        # Step 1: Fill Team 1 to 5 units (starter / low-cost / mixed) before farming
+        team_codes: list[str] = []
+        if fill_team5:
+            try:
+                u_res = _call_with_retry(
+                    lambda: api.player_units_equip(inven=True, team=True, deck=True),
+                    "equip",
+                )
+                owned = list((u_res or {}).get("playerUnits") or [])
+                tmap = ((u_res or {}).get("playerUnitTeamGroupMap") or {}).get("team1") or {}
+                if isinstance(tmap, dict):
+                    for tlist in tmap.values():
+                        if isinstance(tlist, list):
+                            owned.extend(tlist)
+                deck_slots, team_codes = _farm_pick_team5(owned)
+                if deck_slots:
+                    _call_with_retry(
+                        lambda: api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1),
+                        "save_team",
+                    )
+            except Exception:
+                pass
+
+        # Step 2: Determine starting stage (resume past already-cleared stages if enabled)
+        last_num = _farm_stage_num(cur_last)
+        # Note: brand-new account has lastStageCode='st01' even before clearing st01 (level <= 1)
+        if last_num == 1 and cur_level <= 1:
+            effective_cleared = 0
+        else:
+            effective_cleared = last_num
+        cur_n = max(start_stage, effective_cleared + 1) if skip_cleared else start_stage
+        total_to_run = max(0, end_stage - cur_n + 1)
+        stages_done = 0
+        stop_reason = ""
+
+        _farm_db_update(fid, {
+            "status": "running",
+            "rsn": rsn,
+            "pre_level": pre_level,
+            "level": cur_level,
+            "pre_ruby": pre_ruby,
+            "ruby": cur_ruby,
+            "hearts": cur_hearts,
+            "last_stage": cur_last,
+            "current_stage": f"st{cur_n:02d}" if total_to_run else cur_last,
+            "stages_done": 0,
+            "stages_total": total_to_run,
+            "team_codes": team_codes,
+            "error": "",
+        })
+
+        # Step 3: Farm stages sequentially up to end_stage
+        n = cur_n
+        giftbox_refilled = False
+        while n <= end_stage:
+            if stop_ev is not None and stop_ev.is_set():
+                stop_reason = "stopped"
+                break
+            sc = f"st{n:02d}"
+            try:
+                out = _call_with_retry(
+                    lambda _sc=sc: api.stage_win(
+                        _sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid,
+                    ),
+                    sc,
+                )
+            except ApiError as exc:
+                ecode = str(exc.code)
+                # Tutorial START not yet done on fresh account -> clear tutorial st01 once then retry
+                if n == 1 and ecode in ("102201", "102001", "102100", "100400"):
+                    try:
+                        api.stage_win("st01", tutorial_type="START", wait_sec=0, rsn=rsn, uid=uid)
+                        out = _call_with_retry(
+                            lambda: api.stage_win("st01", team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid),
+                            "st01_retry",
+                        )
+                    except Exception as exc2:
+                        raise exc2
+                elif ecode == "102201" and n > 1 and (effective_cleared + 1) < n:
+                    # Stage locked because earlier stages weren't cleared yet -> jump back to next unlocked stage
+                    n = max(1, effective_cleared + 1)
+                    total_to_run = max(stages_done, stages_done + (end_stage - n + 1))
+                    continue
+                elif ecode in ("102101", "102102", "102003", "100501") or "heart" in str(exc).lower():
+                    # Out of feathers/hearts -> try claiming giftbox once then retry stage
+                    if auto_giftbox and not giftbox_refilled:
+                        giftbox_refilled = True
+                        for box in ("gift", "friendship"):
+                            try:
+                                api.giftbox_receive_all(box)
+                            except Exception:
+                                pass
+                        continue
+                    stop_reason = f"ขนนกหมดที่ {sc}"
+                    break
+                else:
+                    raise
+
+            sm = runner._summarize_stage_win(out)
+            stages_done += 1
+            if isinstance(sm.get("level"), int):
+                cur_level = sm["level"]
+            if sm.get("last_stage"):
+                cur_last = str(sm["last_stage"])
+                effective_cleared = max(effective_cleared, _farm_stage_num(cur_last))
+            else:
+                cur_last = sc
+                effective_cleared = max(effective_cleared, n)
+            giftbox_refilled = False
+
+            if stages_done == 1 or stages_done % 2 == 0 or n == end_stage:
+                _farm_db_update(fid, {
+                    "status": "running",
+                    "level": cur_level,
+                    "last_stage": cur_last,
+                    "current_stage": sc,
+                    "stages_done": stages_done,
+                    "stages_total": total_to_run,
+                    "elapsed_ms": int((time.time() - t0) * 1000),
+                })
+            n += 1
+
+        # Step 4: Claim giftbox rewards (stage clear / level-up / feathers) & read final snapshot
+        if auto_giftbox and stop_reason != "stopped":
+            for box in ("gift", "friendship"):
+                try:
+                    api.giftbox_receive_all(box)
+                except Exception:
+                    pass
+
+        try:
+            h_end = _call_with_retry(lambda: api.call("GET", "/home"), "home_end")
+            if isinstance(h_end, dict):
+                pe = h_end.get("player") or {}
+                cur_level = int(pe.get("level") or cur_level or 0)
+                cur_last = str(pe.get("lastStageCode") or cur_last or "")
+                rb_end = _extract_ruby_balance(h_end)
+                if rb_end is not None:
+                    cur_ruby = rb_end
+                he = pe.get("hearts") or {}
+                if isinstance(he, dict) and he.get("total") is not None:
+                    cur_hearts = int(he["total"])
+        except Exception:
+            pass
+
+        out_fn = _format_farm_xml_name(
+            rec.get("filename") or "account.xml",
+            cur_level,
+            cur_ruby,
+            rename=rename_xml,
+        )
+        final_status = "stopped" if stop_reason == "stopped" else ("partial" if stop_reason else "done")
+        patch = {
+            "status": final_status,
+            "rsn": rsn,
+            "pre_level": pre_level,
+            "level": cur_level,
+            "pre_ruby": pre_ruby,
+            "ruby": cur_ruby,
+            "hearts": cur_hearts,
+            "last_stage": cur_last,
+            "current_stage": cur_last,
+            "stages_done": stages_done,
+            "stages_total": total_to_run,
+            "team_codes": team_codes,
+            "out_filename": out_fn,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": "" if final_status == "done" else stop_reason,
+        }
+        return _farm_db_update(fid, patch) or {**rec, **patch}
+    except Exception as exc:
+        err_msg = str(exc)[:240]
+        _farm_db_update(fid, {
+            "status": "error",
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": err_msg,
+        })
+        raise RuntimeError(err_msg)
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
@@ -3888,6 +4323,68 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="xml_gacha_{label}_{total_n}.zip"'})
             return
 
+        if path == "/api/farm/list":
+            db = _farm_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({"rows": rows, "farm_dir": FARM_DIR}))
+            return
+
+        if path == "/api/farm/xml":
+            fid = q("id")
+            db = _farm_db_load()
+            rec = db.get(fid)
+            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("out_filename") or rec.get("filename") or f"{fid}.xml"
+            with open(rec["xml_path"], "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/farm/zip":
+            db = _farm_db_load()
+            buf = io.BytesIO()
+            ok_n, part_n, fail_n = 0, 0, 0
+            used_names = set()
+            report_lines = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    fn = rec.get("out_filename") or rec.get("filename") or os.path.basename(xp)
+                    if st == "done":
+                        arc = fn; ok_n += 1
+                    elif st in ("partial", "stopped"):
+                        arc = "partial/" + fn; part_n += 1
+                    else:
+                        arc = "failed/" + (rec.get("filename") or fn); fail_n += 1
+                    if arc in used_names:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used_names:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
+                    report_lines.append(
+                        f"[{st.upper()}] {arc} | rsn={rec.get('rsn','')} | "
+                        f"stage={rec.get('last_stage','')} | lv={rec.get('level',0)} | "
+                        f"ruby={rec.get('pre_ruby','?')}->{rec.get('ruby','?')} | "
+                        f"done={rec.get('stages_done',0)}/{rec.get('stages_total',0)}"
+                        + (f" | {rec.get('error','')}" if rec.get("error") else "")
+                    )
+                if report_lines:
+                    header = f"Farm Ruby (ไก่บี้) Report: DONE={ok_n}, PARTIAL={part_n}, FAIL={fail_n}\n" + ("=" * 60) + "\n"
+                    zf.writestr("report.txt", (header + "\n".join(report_lines) + "\n").encode("utf-8"))
+            total_n = ok_n + part_n + fail_n
+            if not total_n:
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิวไก่บี้"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="farm_ruby_{ok_n}ok_{total_n}total.zip"'})
+            return
+
         self._send(404, _json({"err": f"no route {path}"}))
 
     def _zip_xml(self, keys):
@@ -4370,6 +4867,157 @@ class Handler(BaseHTTPRequestHandler):
             _xg_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
 
+        if path == "/api/farm/stage":
+            zip_b64 = body.get("zip_b64")
+            if zip_b64:
+                try:
+                    raw = base64.b64decode(zip_b64)
+                    items = _login_extract_zip(raw)
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"อ่านไฟล์ ZIP ไม่ได้: {exc}"})); return
+                added, failed = [], []
+                for fn, txt in items:
+                    try:
+                        added.append(_farm_stage_xml(txt, fn))
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:180]})
+                self._send(200, _json({"ok": True, "added": len(added), "failed": failed}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _farm_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/farm/stop":
+            _FARM_STOP_EV.set()
+            self._send(200, _json({"ok": True}))
+            return
+
+        if path == "/api/farm/run":
+            workers = max(1, min(128, int(body.get("workers") or 5)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            rerun_all = bool(body.get("rerun_all", False))
+            start_stage = max(1, min(444, int(body.get("start_stage") or 1)))
+            end_stage = max(start_stage, min(444, int(body.get("end_stage") or 150)))
+            opts = {
+                "start_stage": start_stage,
+                "end_stage": end_stage,
+                "skip_cleared": bool(body.get("skip_cleared", True)),
+                "fill_team5": bool(body.get("fill_team5", True)),
+                "auto_giftbox": bool(body.get("auto_giftbox", True)),
+                "rename_xml": bool(body.get("rename_xml", True)),
+                "wait_sec": max(0, min(10, int(body.get("wait_sec") or 0))),
+            }
+            db = _farm_db_load()
+            if rerun_all:
+                target_ids = list(db.keys())
+                for fid in target_ids:
+                    _farm_db_update(fid, {"status": "pending", "error": ""})
+            else:
+                target_ids = [
+                    fid for fid, r in db.items()
+                    if (r.get("status") or "pending") in ("pending", "error", "stopped", "partial")
+                ]
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องฟาร์ม"})); return
+
+            _FARM_STOP_EV.clear()
+            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            px_cur = [0]
+            px_lock = threading.Lock()
+            def _next_px():
+                if not proxy_pool:
+                    return None
+                with px_lock:
+                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
+                    px_cur[0] += 1
+                    return p
+
+            jid = _job_new("farm_ruby", {"count": len(target_ids), "workers": workers,
+                                         "start_stage": start_stage, "end_stage": end_stage})
+            def _run_farm_batch():
+                import queue as _q
+                q = _q.Queue()
+                for fid in target_ids:
+                    q.put(fid)
+                done = {"n": 0, "ok": 0, "part": 0, "fail": 0}
+                lk = threading.Lock()
+                def _w():
+                    while not _FARM_STOP_EV.is_set():
+                        try:
+                            fid = q.get_nowait()
+                        except Exception:
+                            return
+                        try:
+                            rec = _farm_run_one(
+                                fid, opts,
+                                proxy_fn=_next_px if proxy_pool else None,
+                                stop_ev=_FARM_STOP_EV,
+                            )
+                            st = rec.get("status")
+                            with lk:
+                                done["n"] += 1
+                                if st == "done":
+                                    done["ok"] += 1
+                                else:
+                                    done["part"] += 1
+                            _job_log(jid, f"  {'✔' if st=='done' else '⏸'} {rec.get('out_filename','?')} · {rec.get('last_stage','')} · lv={rec.get('level',0)} · Rb={rec.get('ruby','?')}")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1
+                                done["fail"] += 1
+                            _job_log(jid, f"  ✗ {fid}: {str(exc)[:120]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["ok"], "misses": done["fail"] + done["part"]}
+                ts = []
+                for _ in range(min(workers, len(target_ids))):
+                    t = threading.Thread(target=_w, daemon=True)
+                    t.start()
+                    ts.append(t)
+                for t in ts:
+                    t.join()
+                _job_done(jid, result=done)
+            threading.Thread(target=_run_farm_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/farm/delete":
+            fid = str(body.get("id") or "").strip()
+            db = _farm_db_load()
+            rec = db.pop(fid, None)
+            if rec:
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try:
+                        os.remove(xp)
+                    except OSError:
+                        pass
+                _farm_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/farm/clear":
+            _FARM_STOP_EV.set()
+            db = _farm_db_load()
+            n = 0
+            for rec in db.values():
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try:
+                        os.remove(xp)
+                        n += 1
+                    except OSError:
+                        pass
+            _farm_db_save({})
+            self._send(200, _json({"ok": True, "removed": n})); return
+
         if path == "/api/check/stage":
             # just persist raw xml to db as pending (no login)
             xml_text = str(body.get("xml") or "")
@@ -4605,6 +5253,7 @@ class Handler(BaseHTTPRequestHandler):
                     "XML_GACHA": XML_GACHA_DIR,
                     "XML_GACHA_HIT": XML_GACHA_HIT_DIR,
                     "XML_GACHA_NORANDOM": XML_GACHA_NORAND_DIR,
+                    "FARM_RUBY": FARM_DIR,
                 }
                 target = bucket_map.get(bucket, ACCOUNTS_DIR)
                 os.makedirs(target, exist_ok=True)
@@ -4742,7 +5391,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.0.2)")
+    print(f"[web_app] serving {url} (panel v1.1.0)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")

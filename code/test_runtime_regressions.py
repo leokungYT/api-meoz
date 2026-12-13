@@ -2995,6 +2995,44 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertIn('stage_codes=("st01", "st02")', src)
         self.assertIn('runner.finish_tutorial_skip', src)
 
+    def test_farm_ruby_team5_and_stage_progression(self):
+        import json, re, tempfile, threading, time, types, uuid
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('# ---------- Farm Ruby / ไก่บี้')
+        end = src.index('\n# ---------- HTTP ----------', start)
+
+        ns = {
+            'os': os, 're': re, 'json': json, 'time': time, 'uuid': uuid,
+            'threading': threading, 'FARM_DIR': '', 'FARM_DB': '',
+            '_parse_pref_xml': lambda s: None, '_extract_ruby_balance': lambda h: 0,
+            '_is_ipban': lambda e: False, '_is_transient': lambda e: False,
+            '_rotate_ip': lambda r: None, 'runner': None,
+        }
+        exec(src[start:end], ns)
+
+        # 1) _farm_pick_team5 selects 5 unique unitCodes prioritizing starters / low-cost first
+        owned = [
+            {'invenId': '1', 'unitCode': 'u1649u-mi', 'unitLevel': 1, 'grade': 8},
+            {'invenId': '2', 'unitCode': 'u32-brown', 'unitLevel': 6, 'grade': 1},
+            {'invenId': '3', 'unitCode': 'u32-brown', 'unitLevel': 1, 'grade': 1},  # duplicate code
+            {'invenId': '4', 'unitCode': 'u37-moon', 'unitLevel': 5, 'grade': 1},
+            {'invenId': '5', 'unitCode': 'u38-cony', 'unitLevel': 4, 'grade': 1},
+            {'invenId': '6', 'unitCode': 'u021e-brown', 'unitLevel': 4, 'grade': 5},
+            {'invenId': '7', 'unitCode': 'u321e-cony', 'unitLevel': 1, 'grade': 6},
+        ]
+        slots, codes = ns['_farm_pick_team5'](owned)
+        self.assertEqual(len(slots), 5)
+        self.assertEqual(list(slots.keys()), [0, 1, 2, 3, 4])
+        # Starters first (u32, u37, u38), then 5-6* 'e' units (u021e, u321e); skips duplicate u32 & 8* ultra
+        self.assertEqual(codes, ['u32-brown', 'u37-moon', 'u38-cony', 'u021e-brown', 'u321e-cony'])
+        self.assertEqual(slots[0], '2')  # stronger copy of u32-brown
+
+        # 2) Stage number parser & filename formatter
+        self.assertEqual(ns['_farm_stage_num']('st01'), 1)
+        self.assertEqual(ns['_farm_stage_num']('st150'), 150)
+        self.assertEqual(ns['_format_farm_xml_name']('acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
+        self.assertEqual(ns['_format_farm_xml_name']('10Lv_50Rb_acc.xml', 42, 185), '42Lv_185Rb_acc.xml')
+
 
 if __name__ == '__main__':
     unittest.main()
