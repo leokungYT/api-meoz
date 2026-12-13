@@ -920,9 +920,10 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
                 continue
             step("tutorial", lambda: runner.run_tutorial(name))
             if target_level > 1:
-                g = step(f"grind st01→lv{target_level}",
+                g = step(f"grind st01→st02 lv{target_level}",
                          lambda: runner.grind_to_level(name, target_level=target_level,
                                                        stage_code="st01",
+                                                       stage_codes=("st01", "st02"),
                                                        wait_sec=0, max_runs=20))
                 if isinstance(g, dict):
                     rec["level"] = g.get("final_level")
@@ -1253,17 +1254,19 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
             if claim_first:
-                _job_step(jid, "grind st01 → lv3")
+                _job_step(jid, "grind st01→st02 → lv3+")
                 _t0 = time.time()
-                # Play st01 until level 3 (2 runs on a fresh guest) BEFORE claiming
+                # Play st01 then st02 (2 runs -> lv4 + lastStage=st02) BEFORE claiming
                 # 7day/first-login/giftbox or pulling.
                 ok, g = _retry_step("grind→lv3",
                     lambda px: runner.grind_to_level(name, target_level=3,
                                                      stage_code="st01",
+                                                     stage_codes=("st01", "st02"),
                                                      wait_sec=0, max_runs=20,
                                                      proxy=px))
                 if ok and isinstance(g, dict):
-                    _job_log(jid, f"  grind st01 → lv={g.get('final_level')} · {g.get('runs')} รอบ"
+                    _st_str = "→".join(g.get("stages_played") or [g.get("stage_code") or "st01"])
+                    _job_log(jid, f"  grind {_st_str} → lv={g.get('final_level')} · {g.get('runs')} รอบ"
                                   f" ({time.time()-_t0:.1f}s)")
                     if int(g.get("final_level") or 0) < 3:
                         _job_log(jid, f"  ⚠ เลเวลยังไม่ถึง 3 (lv={g.get('final_level')})")
@@ -1687,6 +1690,18 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     _job_log(jid, f"  หลังสุ่ม: ruby={left_ruby} · ตั๋ว={left_tk}"
                                   f" · ใช้ไป ruby={used_ruby} ตั๋ว={used_tk}")
                 except Exception: pass
+            if final_keep or keep_miss:
+                # Account will be saved & opened in MuMu: confirm Set Nickname +
+                # all 64 tutorial flags + starter unit unlock (~3-4s, zero cost on discarded misses).
+                _t_tut = time.time()
+                ok_sk, sk_res = _retry_step(
+                    "tutorial_skip",
+                    lambda px: runner.finish_tutorial_skip(name, proxy=px),
+                )
+                if ok_sk and isinstance(sk_res, dict):
+                    _job_log(jid, f"  ข้ามสอนเล่น + ตั้งชื่อ ({sk_res.get('confirmed', 0)}/{sk_res.get('attempted', 0)} steps, {time.time()-_t_tut:.1f}s)")
+                else:
+                    _job_log(jid, f"  ⚠ ข้ามสอนเล่นไม่ครบ ({time.time()-_t_tut:.1f}s): {str(sk_res)[:100]}")
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
                                "pulled": all_picked,

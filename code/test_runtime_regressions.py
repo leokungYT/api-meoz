@@ -2939,6 +2939,49 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
         self.assertFalse(has_list3)
         self.assertEqual(codes_lv1, [])
 
+    def test_grind_st01_then_st02_and_finish_tutorial_skip(self):
+        import sys, types
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from lgrgs_api.flows import runner as _rn
+
+        played = []
+        lr = types.SimpleNamespace(level=1, ruby=20, last_stage='st01', rsn='aa11bb22', uid='u1', raw={'tutorialStep': {}})
+
+        class _FakeApi:
+            login_result = lr
+            def stage_win(self, code, **kw):
+                played.append(code)
+                lvl = 2 if code == 'st01' else 4
+                return {'entry': types.SimpleNamespace(battle_sn=1, enemy_tower_hp=1000),
+                        'wait_sec': 0,
+                        'save': {'afterRewardPlayer': {'level': lvl, 'lastStageCode': code}}}
+            def player_set_name(self, nick):
+                self.nick = nick
+                return {'availableName': True}
+            def tutorial_confirm(self, key):
+                return True
+            def tutorial_units_save(self):
+                return {'ok': True}
+
+        fake_api = _FakeApi()
+        with mock.patch.object(_rn, '_run', side_effect=lambda name, fn, *a, **k: fn(fake_api)):
+            g = _rn.grind_to_level('test_acc', target_level=3, stage_code='st01', stage_codes=('st01', 'st02'))
+            self.assertEqual(played, ['st01', 'st02'])
+            self.assertEqual(g['stages_played'], ['st01', 'st02'])
+            self.assertEqual(g['final_level'], 4)
+            self.assertEqual(lr.last_stage, 'st02')
+
+            sk = _rn.finish_tutorial_skip('test_acc')
+            self.assertTrue(sk['nick_set'])
+            self.assertEqual(fake_api.nick, 'aa11bb22')
+            self.assertTrue(sk['units_saved'])
+            self.assertEqual(sk['confirmed'], len(_rn.DEFAULT_TUTORIAL_CONFIRMS))
+
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        self.assertIn('stage_codes=("st01", "st02")', src)
+        self.assertIn('runner.finish_tutorial_skip', src)
+
 
 if __name__ == '__main__':
     unittest.main()

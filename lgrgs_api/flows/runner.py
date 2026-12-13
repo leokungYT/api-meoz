@@ -1100,37 +1100,66 @@ def grind_to_level(
     name: str,
     target_level: int,
     stage_code: str = "",
+    stage_codes: Optional[Sequence[str]] = None,
     team_type: str = "team1",
     wait_sec: int = 0,
     max_runs: int = 40,
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Loop ``stage_win`` until ``level >= target_level`` or ``max_runs`` hit."""
+    """Loop ``stage_win`` until ``level >= target_level`` or ``max_runs`` hit.
+
+    When ``stage_codes`` is supplied (e.g. ``("st01", "st02")``), advances
+    through those stages in order instead of repeating ``st01`` twice, falling
+    back to the last cleared stage if a later stage is still locked (102201).
+    """
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
         login_res = getattr(api, "login_result", None) or api.login()
-        code = stage_code or login_res.last_stage or "st01"
+        seq = [str(s).strip() for s in (stage_codes or ()) if str(s).strip()]
+        fallback_code = stage_code or (seq[0] if seq else "") or login_res.last_stage or "st01"
+        if not seq:
+            seq = [fallback_code]
         current_level = int(login_res.level or 0)
         start_level = current_level
         runs: List[Dict[str, Any]] = []
-        for _ in range(max(1, int(max_runs))):
+        stages_played: List[str] = []
+        last_ok_code = fallback_code
+        for run_idx in range(max(1, int(max_runs))):
             if current_level >= int(target_level):
                 break
-            out = api.stage_win(
-                code, team_type=team_type, wait_sec=wait_sec,
-                rsn=login_res.rsn, uid=login_res.uid,
-            )
+            code = seq[run_idx] if run_idx < len(seq) else last_ok_code
+            try:
+                out = api.stage_win(
+                    code, team_type=team_type, wait_sec=wait_sec,
+                    rsn=login_res.rsn, uid=login_res.uid,
+                )
+            except ApiError as exc:
+                # 102201 = stage not unlocked yet -> fall back to previous cleared stage
+                if str(exc.code) == "102201" and code != last_ok_code:
+                    code = last_ok_code
+                    out = api.stage_win(
+                        code, team_type=team_type, wait_sec=wait_sec,
+                        rsn=login_res.rsn, uid=login_res.uid,
+                    )
+                else:
+                    raise
+            last_ok_code = code
+            stages_played.append(code)
             summary = _summarize_stage_win(out)
             runs.append(summary)
             lvl = summary.get("level")
             if isinstance(lvl, int):
                 current_level = lvl
+            ls = summary.get("last_stage")
+            if ls:
+                login_res.last_stage = str(ls)
         if current_level > start_level:
             login_res.level = current_level
             # Each level-up grants +3 rubies on fresh accounts; keep cached ruby in sync.
             login_res.ruby = int(login_res.ruby or 0) + 3 * (current_level - start_level)
         return {
-            "stage_code": code,
+            "stage_code": last_ok_code,
+            "stages_played": stages_played,
             "target_level": int(target_level),
             "final_level": current_level,
             "runs": len(runs),
@@ -1568,9 +1597,8 @@ def run_tutorial(
 
             # The confirm list is ~65 keys and each is its own GET. Done in a row
             # that was 15-18s of the tutorial, all of it latency, none of it work
-            # that depends on the previous key. Run them concurrently (bounded by
-            # api.parallel_hint, set by the caller from the worker count).
-            tries = max(1, int(getattr(api, "parallel_hint", 0) or 1))
+            # that depends on the previous key. Run them concurrently.
+            tries = max(12, int(getattr(api, "parallel_hint", 0) or 12))
             refused = 0
 
             def _confirm(key):
@@ -1641,6 +1669,70 @@ def run_tutorial(
     return _run(name, _inner, directory, proxy=proxy)
 
 
+def finish_tutorial_skip(
+    name: str,
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+    parallel: int = 12,
+) -> Dict[str, Any]:
+    """Confirm nickname + all tutorial flags + starter unit unlock on a kept
+    account so opening the XML in MuMu/Android skips Set Nickname and tutorial.
+
+    Designed to run only on kept accounts (HIT / keep_miss) right before export
+    so discarded reroll misses pay zero overhead.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        lr = getattr(api, "login_result", None) or api.login()
+        tut_state = dict(lr.raw.get("tutorialStep") or {})
+
+        # 1. Confirm nickname (eliminates the "Set Nickname" popup on client open)
+        nick_set = False
+        nick = str(lr.rsn or (lr.uid[:8] if lr.uid else "")).strip()
+        if nick:
+            try:
+                api.player_set_name(nick)
+                nick_set = True
+            except Exception:
+                pass
+
+        # 2. Confirm all unconfirmed tutorial flags concurrently (~3-4s)
+        keys = [k for k in DEFAULT_TUTORIAL_CONFIRMS if tut_state.get(k) is not True]
+        for k in sorted(tut_state):
+            if k != "START" and k not in keys and tut_state.get(k) is not True:
+                keys.append(k)
+
+        def _cf(k: str) -> bool:
+            try:
+                api.tutorial_confirm(k)
+                return True
+            except Exception:
+                return False
+
+        confirmed = 0
+        if keys:
+            workers = max(1, min(16, int(parallel or 12)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                confirmed = sum(1 for ok in pool.map(_cf, keys) if ok)
+
+        # 3. Complete starter unit unlock step
+        units_saved = False
+        try:
+            units_saved = bool(api.tutorial_units_save())
+        except Exception:
+            pass
+
+        return {
+            "nick_set": nick_set,
+            "nick": nick,
+            "confirmed": confirmed,
+            "attempted": len(keys),
+            "units_saved": units_saved,
+        }
+    return _run(name, _inner, directory, proxy=proxy)
+
+
 __all__ = [
     "ApiError", "open_session", "login", "import_from_capture",
     "refresh_from_capture", "create_guest_account", "export_xml",
@@ -1648,5 +1740,6 @@ __all__ = [
     "batch_create_guests", "status", "gacha_overview", "target_catalog",
     "check_account", "gacha_pull_and_check", "giftbox",
     "claim_giftbox", "stage_info", "battle_setup", "stage_clear",
-    "run_tutorial", "sevendays", "grind_to_level", "trigger_first_login",
+    "run_tutorial", "finish_tutorial_skip", "sevendays", "grind_to_level",
+    "trigger_first_login",
 ]
