@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Leo API v1.1.0 — guest factory</title>
+<title>Leo API v1.1.1 — guest factory</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -193,7 +193,7 @@
 <header>
   <h1>LEO&nbsp;API</h1>
   <span class="brandsub">guest factory</span>
-  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.1.0</span>
+  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.1.1</span>
   <span style="flex:1"></span>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
@@ -319,6 +319,16 @@
   .tm-slot .srm{position:absolute;top:6px;right:6px;width:20px;height:20px;border-radius:50%;
     border:none;background:#e2e8f0;color:#475569;font-size:11px;cursor:pointer;padding:0;line-height:20px}
   .tm-slot .srm:hover{background:#ef4444;color:#fff}
+  @keyframes fmStripe{0%{background-position:0 0}100%{background-position:36px 0}}
+  @keyframes fmPulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .fm-bar-active{
+    background:repeating-linear-gradient(-45deg,#2563eb 0,#2563eb 10px,#10b981 10px,#10b981 20px) !important;
+    background-size:36px 36px !important;
+    animation:fmStripe .9s linear infinite;
+  }
+  .fm-live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:5px;animation:fmPulse 1.1s ease-in-out infinite}
+  .fm-mini-bar{height:4px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-top:4px;min-width:110px}
+  .fm-mini-bar>div{height:100%;background:linear-gradient(90deg,#2563eb,#10b981);transition:width .25s}
 </style>
 
 <main>
@@ -729,13 +739,17 @@
         </div>
 
         <div class="card">
-          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px">
-            <b id="fm-prog-txt">0 / 0 (0%)</b>
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+            <div class="flex" style="gap:6px;align-items:center">
+              <b id="fm-prog-txt">0 / 0 ด่าน (0%)</b>
+              <span id="fm-live-pill" class="pill g" style="display:none;font-size:11px"><span class="fm-live-dot"></span>กำลังทำงาน</span>
+            </div>
             <span class="muted" id="fm-prog-rate" style="font-size:12px"></span>
           </div>
-          <div style="height:8px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-bottom:12px">
+          <div style="height:11px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-bottom:6px">
             <div id="fm-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#2563eb,#10b981);transition:width .25s"></div>
           </div>
+          <div class="muted" id="fm-prog-sub" style="font-size:11.5px;margin-bottom:10px">เสร็จ 0 / 0 ไอดี</div>
           <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center">
             <div style="padding:10px 6px;border-radius:10px;background:#f8fafc;border:1px solid var(--line)">
               <div style="font-size:20px;font-weight:800;color:#0f172a" id="fm-st-total">0</div>
@@ -754,6 +768,14 @@
               <div class="muted" style="font-size:11.5px">พลาด/หยุด</div>
             </div>
           </div>
+        </div>
+
+        <div class="card" style="padding:14px 16px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b style="font-size:13px;color:#0f172a">📜 Log การทำงานสด</b>
+            <span class="muted" id="fm-log-cnt" style="font-size:11.5px">0 บรรทัด</span>
+          </div>
+          <pre id="fm-log" class="log" style="margin:0;height:190px;max-height:190px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#0f172a;color:#cbd5e1">ยังไม่มี log — กด "▶ เริ่มไก่บี้" เพื่อดูสถานะด่านแบบสด ๆ</pre>
         </div>
       </div>
     </div>
@@ -3318,6 +3340,322 @@ function renderXmlGacha(){
   });
 })();
 
+// ---------- Farm Ruby / ไก่บี้ (เล่นด่าน st01-st150 ปั๊มบี้จากไฟล์ .xml/.zip) ----------
+let FM_ROWS = [];
+let FM_LOGS = [];
+let FM_ACTIVE = false;
+let _fmSig = '';
+let _fmPollTimer = null;
+let _fmFastTimer = null;
+let _fmLogInit = false;
+
+function fmSetRange(s, e){
+  const a = document.getElementById('fm-start');
+  const b = document.getElementById('fm-end');
+  if (a) a.value = s;
+  if (b) b.value = e;
+  if (typeof settingsSave === 'function') settingsSave();
+}
+
+async function fmHandleFiles(files){
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const st = document.getElementById('fm-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/farm/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){
+          added += (r.added || 0);
+          failed += (r.failed ? r.failed.length : 0);
+        } else {
+          failed += 1;
+        }
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/farm/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){
+      failed += 1;
+    }
+  }
+  _fmSig = '';
+  await loadFarm();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิวไก่บี้ ${added} ไอดี${failed ? ` (ไม่ผ่าน ${failed})` : ''} — กด "▶ เริ่มไก่บี้" เพื่อเริ่มลงด่านได้เลย`;
+}
+
+async function fmStartRun(rerunAll){
+  const st = document.getElementById('fm-status');
+  const startStage = Math.max(1, Math.min(444, parseInt(document.getElementById('fm-start')?.value || '1', 10) || 1));
+  const endStage = Math.max(startStage, Math.min(444, parseInt(document.getElementById('fm-end')?.value || '150', 10) || 150));
+  const payload = {
+    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fm-workers')?.value || '10', 10) || 10)),
+    start_stage: startStage,
+    end_stage: endStage,
+    fill_team5: !!document.getElementById('fm-fill-team5')?.checked,
+    skip_cleared: !!document.getElementById('fm-skip-cleared')?.checked,
+    auto_giftbox: !!document.getElementById('fm-auto-giftbox')?.checked,
+    rename_xml: !!document.getElementById('fm-rename')?.checked,
+    use_proxy_pool: !!document.getElementById('fm-proxy-pool')?.checked,
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = `กำลังเริ่มไก่บี้ (st${String(startStage).padStart(2,'0')} → st${String(endStage).padStart(2,'0')})...`;
+  const r = await API.post('/api/farm/run', payload);
+  if (!r.ok){
+    if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');
+    return;
+  }
+  if (!r.started){
+    if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องฟาร์ม';
+    return;
+  }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `🐔 กำลังวิ่ง ${r.started} ไอดี (${payload.workers} workers${netNote}) · st${String(startStage).padStart(2,'0')}→st${String(endStage).padStart(2,'0')}...`;
+  _fmSig = '';
+  await loadFarm();
+  if (_fmPollTimer) clearInterval(_fmPollTimer);
+  _fmPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadFarm();
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || r.started;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    const totalStg = (FM_ROWS || []).reduce((acc, row) => acc + (row.stages_done || 0), 0);
+    const stgRate = (totalStg / sec * 60).toFixed(0);
+    const pr = document.getElementById('fm-prog-rate');
+    if (pr) pr.textContent = totalStg ? `${stgRate} ด่าน/นาที · ${Math.round(sec)}s` : `${Math.round(sec)}s`;
+    if (st) st.textContent = `🐔 กำลังทำงาน: ผ่านรวม ${totalStg.toLocaleString()} ด่าน · เสร็จ ${done}/${tot} ไอดี (✔ ${p.hits||0} · พลาด/หยุด ${p.misses||0})`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_fmPollTimer);
+      _fmPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! ครบด่าน ${res.ok||0} · หยุด/ค้าง ${res.part||0} · พลาด ${res.fail||0} (กด "⬇ โหลด ZIP ทั้งหมด" ได้เลย)`;
+      _fmSig = '';
+      await loadFarm();
+    }
+  }, 1500);
+}
+
+async function fmStopRun(){
+  const st = document.getElementById('fm-status');
+  await API.post('/api/farm/stop', {});
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — รอด่านปัจจุบันจบแล้วจะบันทึกความคืบหน้าให้ทันที';
+  _fmSig = '';
+  await loadFarm();
+}
+
+function fmDownloadZip(){
+  if (!FM_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการไก่บี้'); return; }
+  window.location = '/api/farm/zip';
+}
+
+async function fmClearAll(){
+  if (!confirm('ล้างรายการไก่บี้ทั้งหมด?')) return;
+  await API.post('/api/farm/clear', {});
+  _fmSig = '';
+  const st = document.getElementById('fm-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadFarm();
+}
+
+async function fmDeleteOne(fid){
+  await API.post('/api/farm/delete', {id: fid});
+  _fmSig = '';
+  loadFarm();
+}
+
+async function loadFarm(){
+  try{
+    const d = await API.get('/api/farm/list');
+    const next = d.rows || [];
+    const logs = Array.isArray(d.logs) ? d.logs : [];
+    const active = !!d.active;
+    const lastLog = logs.length ? logs[logs.length - 1] : '';
+    const sig = [
+      next.length,
+      active ? 1 : 0,
+      logs.length,
+      lastLog,
+      next.map(r => `${r.id}:${r.status}:${r.current_stage||''}:${r.stages_done||0}/${r.stages_total||0}:${r.level||0}:${r.ruby??''}`).join(','),
+    ].join('|');
+    FM_ROWS = next;
+    FM_LOGS = logs;
+    FM_ACTIVE = active;
+    if (sig !== _fmSig){
+      _fmSig = sig;
+      renderFarm();
+    }
+    // Keep fast live polling running if a batch is active on server (even after browser refresh)
+    if (active && !_fmPollTimer && !_fmFastTimer){
+      _fmFastTimer = setInterval(loadFarm, 1500);
+    } else if (!active && _fmFastTimer){
+      clearInterval(_fmFastTimer);
+      _fmFastTimer = null;
+    }
+  }catch(e){
+    console.warn('[farm] loadFarm failed:', e);
+  }
+}
+
+function renderFarm(){
+  const rows = FM_ROWS || [];
+  const logs = FM_LOGS || [];
+  const okN = rows.filter(r => r.status === 'done').length;
+  const runN = rows.filter(r => r.status === 'running').length;
+  const failN = rows.filter(r => r.status === 'error' || r.status === 'partial' || r.status === 'stopped').length;
+  const doneN = okN + failN;
+  const isLive = FM_ACTIVE;
+
+  // Stage-level live progress across all accounts (moves on every single stage!)
+  const estStart = Math.max(1, parseInt(document.getElementById('fm-start')?.value || '1', 10) || 1);
+  const estEnd = Math.max(estStart, parseInt(document.getElementById('fm-end')?.value || '150', 10) || 150);
+  const estPerAcc = Math.max(1, estEnd - estStart + 1);
+  let totStgDone = 0;
+  let totStgAll = 0;
+  for (const r of rows){
+    const sd = Math.max(0, Number(r.stages_done || 0));
+    const st = Math.max(0, Number(r.stages_total || 0));
+    if (r.status === 'done'){
+      const t = st || sd || 1;
+      totStgDone += t;
+      totStgAll += t;
+    } else if (st > 0){
+      totStgDone += Math.min(sd, st);
+      totStgAll += st;
+    } else {
+      totStgDone += sd;
+      totStgAll += estPerAcc;
+    }
+  }
+  const pctExact = totStgAll > 0 ? Math.min(100, (100 * totStgDone / totStgAll)) : 0;
+  const pctDisp = pctExact > 0 && pctExact < 10 ? pctExact.toFixed(1) : Math.round(pctExact);
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('fm-queue-badge', `${rows.length} ไอดี`);
+  setTxt('fm-st-total', rows.length);
+  setTxt('fm-st-ok', okN);
+  setTxt('fm-st-run', FM_ACTIVE ? runN : 0);
+  setTxt('fm-st-fail', failN);
+  setTxt('fm-prog-txt', `${totStgDone.toLocaleString()} / ${totStgAll.toLocaleString()} ด่าน (${pctDisp}%)`);
+  setTxt('fm-prog-sub',
+    `เสร็จ ${doneN} / ${rows.length} ไอดี`
+    + (FM_ACTIVE && runN ? ` · กำลังวิ่ง ${runN} ไอดี` : (!FM_ACTIVE && runN ? ` · ค้างจากรอบก่อน ${runN} ไอดี (กด ▶ เริ่มไก่บี้ เพื่อวิ่งต่อจากด่านเดิม)` : ''))
+  );
+
+  const livePill = document.getElementById('fm-live-pill');
+  if (livePill) livePill.style.display = isLive ? 'inline-flex' : 'none';
+
+  const bar = document.getElementById('fm-prog-bar');
+  if (bar){
+    const visualW = isLive ? Math.max(4, pctExact) : pctExact;
+    bar.style.width = visualW.toFixed(1) + '%';
+    bar.classList.toggle('fm-bar-active', isLive);
+  }
+
+  // Render live log console
+  setTxt('fm-log-cnt', `${logs.length} บรรทัด`);
+  const logEl = document.getElementById('fm-log');
+  if (logEl){
+    const nearBottom = !_fmLogInit || (logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 28);
+    logEl.textContent = logs.length
+      ? logs.join('\n')
+      : (rows.length
+          ? 'พร้อมวิ่ง — กด "▶ เริ่มไก่บี้" เพื่อดูสถานะด่านแบบสด ๆ'
+          : 'ยังไม่มี log — โยนไฟล์ .xml หรือ .zip แล้วกด "▶ เริ่มไก่บี้"');
+    if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+    _fmLogInit = true;
+  }
+
+  // Keep status line informative if user refreshed mid-run
+  if (FM_ACTIVE && !_fmPollTimer){
+    const stEl = document.getElementById('fm-status');
+    if (stEl) stEl.textContent = `🐔 กำลังทำงานอยู่เบื้องหลัง: ผ่านรวม ${totStgDone.toLocaleString()} ด่าน · กำลังวิ่ง ${runN} ไอดี · เสร็จ ${doneN}/${rows.length}`;
+  }
+
+  const q = (document.getElementById('fm-q')?.value || '').toLowerCase().trim();
+  const filt = q ? rows.filter(r => {
+    const hay = [r.out_filename, r.filename, r.rsn, r.last_stage, r.current_stage, r.status, r.error].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : rows;
+  setTxt('fm-tbl-count', filt.length);
+
+  const tb = document.getElementById('fm-tbody');
+  if (!tb) return;
+  if (!filt.length){
+    tb.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>';
+    return;
+  }
+  const shown = filt.slice(0, 200);
+  tb.innerHTML = shown.map(r => {
+    const st = r.status || 'pending';
+    const sd = Number(r.stages_done || 0);
+    const stTot = Number(r.stages_total || 0);
+    const progSub = stTot ? ` (${sd}/${stTot})` : '';
+    const rowPct = st === 'done' ? 100 : (stTot > 0 ? Math.min(100, Math.round(100 * sd / stTot)) : 0);
+    const rowLive = (st === 'running' && FM_ACTIVE);
+    const miniBar = (rowLive || (stTot > 0 && sd > 0 && st !== 'done'))
+      ? `<div class="fm-mini-bar"><div class="${rowLive ? 'fm-bar-active' : ''}" style="width:${rowLive ? Math.max(6, rowPct) : rowPct}%"></div></div>`
+      : '';
+    let stPill = '<span class="pill">⏳ รอคิว</span>';
+    if (st === 'done'){
+      stPill = `<span class="pill g">✔ ครบ ${_escHtml(r.last_stage||'-')}${progSub}</span>`;
+    } else if (st === 'running'){
+      stPill = rowLive
+        ? `<span class="pill b">🐔 กำลังวิ่ง ${_escHtml(r.current_stage||r.last_stage||'...')}${progSub}</span>${miniBar}`
+        : `<span class="pill" style="background:#fef3c7;color:#b45309">⏸ รอวิ่งต่อ ${_escHtml(r.last_stage||r.current_stage||'-')}${progSub}</span>${miniBar}`;
+    } else if (st === 'partial' || st === 'stopped'){
+      stPill = `<span class="pill" style="background:#fef3c7;color:#b45309" title="${_escHtml(r.error||'')}">⏸ ${_escHtml(r.last_stage||'-')} ${_escHtml((r.error||st).slice(0,22))}</span>${miniBar}`;
+    } else if (st === 'error'){
+      stPill = `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0,28))}</span>`;
+    }
+    const fnDisp = r.out_filename || r.filename || '-';
+    const fnSub = (r.out_filename && r.filename && r.out_filename !== r.filename)
+      ? `<div class="muted" style="font-size:11px">เดิม: ${_escHtml(r.filename)}</div>`
+      : '';
+    const lvTxt = (r.pre_level && r.level && r.level !== r.pre_level)
+      ? `<span class="muted">${r.pre_level}→</span><b>${r.level}</b>`
+      : (r.level ? `<b>${r.level}</b>` : '<span class="muted">-</span>');
+    const rbTxt = (r.pre_ruby != null && r.ruby != null && r.ruby !== r.pre_ruby)
+      ? `<span class="muted">${r.pre_ruby}→</span><b style="color:#059669">${r.ruby}</b>`
+      : (r.ruby != null ? `<b>${r.ruby}</b>` : '<span class="muted">-</span>');
+    const tc = Array.isArray(r.team_codes) ? r.team_codes : [];
+    const teamTxt = tc.length
+      ? `<span class="pill" title="${_escHtml(tc.join(', '))}">👥 ${tc.length} ตัว</span>`
+      : '<span class="muted">-</span>';
+    const msTxt = r.elapsed_ms ? `${(r.elapsed_ms/1000).toFixed(1)}s` : '-';
+    const fidEsc = _escHtml(r.id || '');
+    return `<tr>
+      <td><b>${_escHtml(fnDisp)}</b>${fnSub}</td>
+      <td style="font-family:monospace;font-size:12px">${_escHtml(r.rsn || '-')}</td>
+      <td>${stPill}</td>
+      <td>${lvTxt}</td>
+      <td>${rbTxt}</td>
+      <td>${teamTxt}</td>
+      <td class="muted" style="font-size:12px">${msTxt}</td>
+      <td><a class="pill g" href="/api/farm/xml?id=${encodeURIComponent(r.id)}" title="โหลดไฟล์ .xml">⬇</a></td>
+      <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${fidEsc}" onclick="fmDeleteOne(this.dataset.id)">✕</button></td>
+    </tr>`;
+  }).join('') + (filt.length > shown.length
+    ? `<tr><td colspan="9" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (กด "โหลด ZIP ทั้งหมด" จะได้ครบทุกไฟล์)</td></tr>`
+    : '');
+}
+
+(function wireFarmDrop(){
+  const dz = document.getElementById('fm-drop');
+  if (!dz) return;
+  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+  ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
+  dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) fmHandleFiles(e.dataTransfer.files); });
+})();
+
 // ---------- live-reload (SSE auto-refresh when server HTML/JS/CSS or .py changes) ----------
 (function(){
   let es;
@@ -3626,226 +3964,6 @@ async function loadChecked(){
   }).join('');
 }
 
-// ---------- Farm Ruby / ไก่บี้ (เล่นด่าน st01-st150 ปั๊มบี้จากไฟล์ .xml/.zip) ----------
-let FM_ROWS = [];
-let _fmSig = '';
-let _fmPollTimer = null;
-
-function fmSetRange(s, e){
-  const a = document.getElementById('fm-start');
-  const b = document.getElementById('fm-end');
-  if (a) a.value = s;
-  if (b) b.value = e;
-  if (typeof settingsSave === 'function') settingsSave();
-}
-
-async function fmHandleFiles(files){
-  const list = Array.from(files || []);
-  if (!list.length) return;
-  const st = document.getElementById('fm-status');
-  let added = 0, failed = 0;
-  for (let i = 0; i < list.length; i++){
-    const f = list[i];
-    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
-    try{
-      if (/\.zip$/i.test(f.name)){
-        const b64 = await _readFileAsBase64(f);
-        const r = await API.post('/api/farm/stage', {zip_b64: b64, filename: f.name});
-        if (r.ok){
-          added += (r.added || 0);
-          failed += (r.failed ? r.failed.length : 0);
-        } else {
-          failed += 1;
-        }
-      } else {
-        const xml = await f.text();
-        const r = await API.post('/api/farm/stage', {xml, filename: f.name});
-        if (r.ok) added += 1; else failed += 1;
-      }
-    }catch(e){
-      failed += 1;
-    }
-  }
-  _fmSig = '';
-  await loadFarm();
-  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิวไก่บี้ ${added} ไอดี${failed ? ` (ไม่ผ่าน ${failed})` : ''} — กด "▶ เริ่มไก่บี้" เพื่อเริ่มลงด่านได้เลย`;
-}
-
-async function fmStartRun(rerunAll){
-  const st = document.getElementById('fm-status');
-  const startStage = Math.max(1, Math.min(444, parseInt(document.getElementById('fm-start')?.value || '1', 10) || 1));
-  const endStage = Math.max(startStage, Math.min(444, parseInt(document.getElementById('fm-end')?.value || '150', 10) || 150));
-  const payload = {
-    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fm-workers')?.value || '10', 10) || 10)),
-    start_stage: startStage,
-    end_stage: endStage,
-    fill_team5: !!document.getElementById('fm-fill-team5')?.checked,
-    skip_cleared: !!document.getElementById('fm-skip-cleared')?.checked,
-    auto_giftbox: !!document.getElementById('fm-auto-giftbox')?.checked,
-    rename_xml: !!document.getElementById('fm-rename')?.checked,
-    use_proxy_pool: !!document.getElementById('fm-proxy-pool')?.checked,
-    rerun_all: !!rerunAll,
-  };
-  if (st) st.textContent = `กำลังเริ่มไก่บี้ (st${String(startStage).padStart(2,'0')} → st${String(endStage).padStart(2,'0')})...`;
-  const r = await API.post('/api/farm/run', payload);
-  if (!r.ok){
-    if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');
-    return;
-  }
-  if (!r.started){
-    if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องฟาร์ม';
-    return;
-  }
-  const jid = r.job_id;
-  const startedAt = Date.now();
-  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
-  if (st) st.textContent = `🐔 กำลังวิ่ง ${r.started} ไอดี (${payload.workers} workers${netNote}) · st${String(startStage).padStart(2,'0')}→st${String(endStage).padStart(2,'0')}...`;
-  if (_fmPollTimer) clearInterval(_fmPollTimer);
-  _fmPollTimer = setInterval(async () => {
-    const j = await API.get('/api/job?id=' + jid).catch(() => null);
-    await loadFarm();
-    if (!j) return;
-    const p = j.progress || {};
-    const done = p.done || 0, tot = p.total || r.started;
-    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
-    const rate = (done / sec * 60).toFixed(1);
-    const pr = document.getElementById('fm-prog-rate');
-    if (pr) pr.textContent = done ? `~${rate} ไอดี/นาที` : `${Math.round(sec)}s`;
-    if (st) st.textContent = `🐔 เสร็จแล้ว ${done}/${tot} · ✔ ครบด่าน ${p.hits||0} · พลาด/หยุด ${p.misses||0}`;
-    if (j.state === 'done' || j.state === 'error'){
-      clearInterval(_fmPollTimer);
-      _fmPollTimer = null;
-      const res = j.result || {};
-      if (st) st.textContent = `✅ เสร็จแล้ว! ครบด่าน ${res.ok||0} · หยุด/ค้าง ${res.part||0} · พลาด ${res.fail||0} (กด "⬇ โหลด ZIP ทั้งหมด" ได้เลย)`;
-      _fmSig = '';
-      await loadFarm();
-    }
-  }, 1500);
-}
-
-async function fmStopRun(){
-  const st = document.getElementById('fm-status');
-  await API.post('/api/farm/stop', {});
-  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — รอด่านปัจจุบันจบแล้วจะบันทึกความคืบหน้าให้ทันที';
-}
-
-function fmDownloadZip(){
-  if (!FM_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการไก่บี้'); return; }
-  window.location = '/api/farm/zip';
-}
-
-async function fmClearAll(){
-  if (!confirm('ล้างรายการไก่บี้ทั้งหมด?')) return;
-  await API.post('/api/farm/clear', {});
-  _fmSig = '';
-  const st = document.getElementById('fm-status');
-  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
-  loadFarm();
-}
-
-async function fmDeleteOne(fid){
-  await API.post('/api/farm/delete', {id: fid});
-  _fmSig = '';
-  loadFarm();
-}
-
-async function loadFarm(){
-  try{
-    const d = await API.get('/api/farm/list');
-    const next = d.rows || [];
-    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.current_stage}:${r.stages_done}:${r.level}:${r.ruby}`).slice(0, 60).join(',');
-    FM_ROWS = next;
-    if (sig !== _fmSig){
-      _fmSig = sig;
-      renderFarm();
-    }
-  }catch(e){}
-}
-
-function renderFarm(){
-  const rows = FM_ROWS || [];
-  const okN = rows.filter(r => r.status === 'done').length;
-  const runN = rows.filter(r => r.status === 'running').length;
-  const failN = rows.filter(r => r.status === 'error' || r.status === 'partial' || r.status === 'stopped').length;
-  const doneN = okN + failN;
-
-  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  setTxt('fm-queue-badge', `${rows.length} ไอดี`);
-  setTxt('fm-st-total', rows.length);
-  setTxt('fm-st-ok', okN);
-  setTxt('fm-st-run', runN);
-  setTxt('fm-st-fail', failN);
-  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
-  setTxt('fm-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
-  const bar = document.getElementById('fm-prog-bar');
-  if (bar) bar.style.width = pct + '%';
-
-  const q = (document.getElementById('fm-q')?.value || '').toLowerCase().trim();
-  const filt = q ? rows.filter(r => {
-    const hay = [r.out_filename, r.filename, r.rsn, r.last_stage, r.current_stage, r.status, r.error].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(q);
-  }) : rows;
-  setTxt('fm-tbl-count', filt.length);
-
-  const tb = document.getElementById('fm-tbody');
-  if (!tb) return;
-  if (!filt.length){
-    tb.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>';
-    return;
-  }
-  const shown = filt.slice(0, 200);
-  tb.innerHTML = shown.map(r => {
-    const st = r.status || 'pending';
-    const progSub = r.stages_total ? ` (${r.stages_done||0}/${r.stages_total})` : '';
-    let stPill = '<span class="pill">⏳ รอคิว</span>';
-    if (st === 'done'){
-      stPill = `<span class="pill g">✔ ครบ ${_escHtml(r.last_stage||'-')}${progSub}</span>`;
-    } else if (st === 'running'){
-      stPill = `<span class="pill b">🐔 กำลังวิ่ง ${_escHtml(r.current_stage||'...')}${progSub}</span>`;
-    } else if (st === 'partial' || st === 'stopped'){
-      stPill = `<span class="pill" style="background:#fef3c7;color:#b45309" title="${_escHtml(r.error||'')}">⏸ ${_escHtml(r.last_stage||'-')} ${_escHtml((r.error||st).slice(0,22))}</span>`;
-    } else if (st === 'error'){
-      stPill = `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0,28))}</span>`;
-    }
-    const fnDisp = r.out_filename || r.filename || '-';
-    const fnSub = (r.out_filename && r.filename && r.out_filename !== r.filename)
-      ? `<div class="muted" style="font-size:11px">เดิม: ${_escHtml(r.filename)}</div>`
-      : '';
-    const lvTxt = (r.pre_level && r.level && r.level !== r.pre_level)
-      ? `<span class="muted">${r.pre_level}→</span><b>${r.level}</b>`
-      : (r.level ? `<b>${r.level}</b>` : '<span class="muted">-</span>');
-    const rbTxt = (r.pre_ruby != null && r.ruby != null && r.ruby !== r.pre_ruby)
-      ? `<span class="muted">${r.pre_ruby}→</span><b style="color:#059669">${r.ruby}</b>`
-      : (r.ruby != null ? `<b>${r.ruby}</b>` : '<span class="muted">-</span>');
-    const tc = Array.isArray(r.team_codes) ? r.team_codes : [];
-    const teamTxt = tc.length
-      ? `<span class="pill" title="${_escHtml(tc.join(', '))}">👥 ${tc.length} ตัว</span>`
-      : '<span class="muted">-</span>';
-    const msTxt = r.elapsed_ms ? `${(r.elapsed_ms/1000).toFixed(1)}s` : '-';
-    const fidEsc = _escHtml(r.id || '');
-    return `<tr>
-      <td><b>${_escHtml(fnDisp)}</b>${fnSub}</td>
-      <td style="font-family:monospace;font-size:12px">${_escHtml(r.rsn || '-')}</td>
-      <td>${stPill}</td>
-      <td>${lvTxt}</td>
-      <td>${rbTxt}</td>
-      <td>${teamTxt}</td>
-      <td class="muted" style="font-size:12px">${msTxt}</td>
-      <td><a class="pill g" href="/api/farm/xml?id=${encodeURIComponent(r.id)}" title="โหลดไฟล์ .xml">⬇</a></td>
-      <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${fidEsc}" onclick="fmDeleteOne(this.dataset.id)">✕</button></td>
-    </tr>`;
-  }).join('') + (filt.length > shown.length
-    ? `<tr><td colspan="9" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (กด "โหลด ZIP ทั้งหมด" จะได้ครบทุกไฟล์)</td></tr>`
-    : '');
-}
-
-(function wireFarmDrop(){
-  const dz = document.getElementById('fm-drop');
-  if (!dz) return;
-  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
-  ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
-  dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) fmHandleFiles(e.dataTransfer.files); });
-})();
 </script>
 </body>
 </html>

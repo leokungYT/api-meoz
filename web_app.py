@@ -3300,49 +3300,86 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
 # ---------- Farm Ruby / ไก่บี้ (เล่นด่าน st01-st150 ปั๊มบี้จากไฟล์ .xml/.zip) ----------
 FARM_LOCK = threading.Lock()
 _FARM_STOP_EV = threading.Event()
+_FARM_ACTIVE = [False]
+_FARM_DB_MEM: dict | None = None
+_FARM_DB_PATH_CACHE = [""]
+_FARM_LOGS: list[str] = []
+_FARM_LOG_LOCK = threading.Lock()
 _LV_RB_PREFIX_RE = re.compile(r"^\d+Lv_\d+Rb_", re.IGNORECASE)
 _ST_NUM_RE = re.compile(r"^st(\d+)$", re.IGNORECASE)
 _UNIT_NUM_RE = re.compile(r"^u(\d+)", re.IGNORECASE)
 
 
+def _farm_log(msg: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    with _FARM_LOG_LOCK:
+        _FARM_LOGS.append(line)
+        if len(_FARM_LOGS) > 250:
+            del _FARM_LOGS[:-200]
+
+
+def _farm_logs_tail(limit: int = 120) -> list[str]:
+    with _FARM_LOG_LOCK:
+        return list(_FARM_LOGS[-limit:])
+
+
+def _farm_write_disk_locked(db: dict) -> None:
+    os.makedirs(FARM_DIR, exist_ok=True)
+    tmp = f"{FARM_DB}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(db, fh, ensure_ascii=False, indent=2)
+    for attempt in range(4):
+        try:
+            os.replace(tmp, FARM_DB)
+            return
+        except PermissionError:
+            if attempt < 3:
+                time.sleep(0.03 * (attempt + 1))
+            else:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+
+def _farm_load_locked() -> dict:
+    global _FARM_DB_MEM
+    if _FARM_DB_MEM is not None and _FARM_DB_PATH_CACHE[0] == FARM_DB:
+        return _FARM_DB_MEM
+    try:
+        with open(FARM_DB, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        db = data if isinstance(data, dict) else {}
+    except Exception:
+        db = {}
+    _FARM_DB_MEM = db
+    _FARM_DB_PATH_CACHE[0] = FARM_DB
+    return db
+
+
 def _farm_db_load() -> dict:
     with FARM_LOCK:
-        try:
-            with open(FARM_DB, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        db = _farm_load_locked()
+        return {k: dict(v) for k, v in db.items()}
 
 
 def _farm_db_save(db: dict) -> None:
+    global _FARM_DB_MEM
     with FARM_LOCK:
-        os.makedirs(FARM_DIR, exist_ok=True)
-        tmp = FARM_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, FARM_DB)
+        _FARM_DB_MEM = {k: dict(v) for k, v in (db or {}).items()}
+        _FARM_DB_PATH_CACHE[0] = FARM_DB
+        _farm_write_disk_locked(_FARM_DB_MEM)
 
 
 def _farm_db_update(fid: str, patch: dict) -> dict | None:
     with FARM_LOCK:
-        try:
-            with open(FARM_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _farm_load_locked()
         rec = db.get(fid)
         if not rec:
             return None
         rec.update(patch)
         db[fid] = rec
-        os.makedirs(FARM_DIR, exist_ok=True)
-        tmp = FARM_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, FARM_DB)
+        _farm_write_disk_locked(db)
         return dict(rec)
 
 
@@ -3454,18 +3491,9 @@ def _farm_stage_xml(xml_text: str, filename: str) -> dict:
         "error": "",
     }
     with FARM_LOCK:
-        try:
-            with open(FARM_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _farm_load_locked()
         db[fid] = rec
-        tmp = FARM_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, FARM_DB)
+        _farm_write_disk_locked(db)
     return rec
 
 
@@ -3585,6 +3613,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         stages_done = 0
         stop_reason = ""
 
+        short_tag = rsn or (rec.get("filename") or fid)[:18]
+        _farm_log(f"▶ [{short_tag}] เริ่มไก่บี้ st{cur_n:02d}→st{end_stage:02d} (ทีม {len(team_codes)} ตัว · LV {pre_level} · {pre_ruby if pre_ruby is not None else '?'} Rb)")
+
         _farm_db_update(fid, {
             "status": "running",
             "rsn": rsn,
@@ -3609,6 +3640,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 stop_reason = "stopped"
                 break
             sc = f"st{n:02d}"
+            t_st = time.time()
             try:
                 out = _call_with_retry(
                     lambda _sc=sc: api.stage_win(
@@ -3637,6 +3669,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     # Out of feathers/hearts -> try claiming giftbox once then retry stage
                     if auto_giftbox and not giftbox_refilled:
                         giftbox_refilled = True
+                        _farm_log(f"🪶 [{short_tag}] ขนนกหมดที่ {sc} — เติมจากกล่องจดหมาย...")
                         for box in ("gift", "friendship"):
                             try:
                                 api.giftbox_receive_all(box)
@@ -3644,6 +3677,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                                 pass
                         continue
                     stop_reason = f"ขนนกหมดที่ {sc}"
+                    _farm_log(f"⏸ [{short_tag}] {stop_reason}")
                     break
                 else:
                     raise
@@ -3652,6 +3686,8 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             stages_done += 1
             if isinstance(sm.get("level"), int):
                 cur_level = sm["level"]
+                if pre_ruby is not None and cur_level >= pre_level:
+                    cur_ruby = pre_ruby + 3 * (cur_level - pre_level)
             if sm.get("last_stage"):
                 cur_last = str(sm["last_stage"])
                 effective_cleared = max(effective_cleared, _farm_stage_num(cur_last))
@@ -3660,16 +3696,17 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 effective_cleared = max(effective_cleared, n)
             giftbox_refilled = False
 
-            if stages_done == 1 or stages_done % 2 == 0 or n == end_stage:
-                _farm_db_update(fid, {
-                    "status": "running",
-                    "level": cur_level,
-                    "last_stage": cur_last,
-                    "current_stage": sc,
-                    "stages_done": stages_done,
-                    "stages_total": total_to_run,
-                    "elapsed_ms": int((time.time() - t0) * 1000),
-                })
+            _farm_log(f"🐔 [{short_tag}] {sc} ✔ ({stages_done}/{total_to_run}) · LV {cur_level} · ~{cur_ruby if cur_ruby is not None else '?'} Rb ({time.time()-t_st:.1f}s)")
+            _farm_db_update(fid, {
+                "status": "running",
+                "level": cur_level,
+                "ruby": cur_ruby,
+                "last_stage": cur_last,
+                "current_stage": sc,
+                "stages_done": stages_done,
+                "stages_total": total_to_run,
+                "elapsed_ms": int((time.time() - t0) * 1000),
+            })
             n += 1
 
         # Step 4: Claim giftbox rewards (stage clear / level-up / feathers) & read final snapshot
@@ -3702,6 +3739,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             rename=rename_xml,
         )
         final_status = "stopped" if stop_reason == "stopped" else ("partial" if stop_reason else "done")
+        _farm_log(f"{'✅' if final_status == 'done' else '⏸'} [{short_tag}] จบ {cur_last} · LV {pre_level}→{cur_level} · 💎 {pre_ruby}→{cur_ruby} Rb ({time.time()-t0:.1f}s)")
         patch = {
             "status": final_status,
             "rsn": rsn,
@@ -3722,6 +3760,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         return _farm_db_update(fid, patch) or {**rec, **patch}
     except Exception as exc:
         err_msg = str(exc)[:240]
+        _farm_log(f"❌ [{(rec.get('rsn') or rec.get('filename') or fid)[:18]}] พลาด: {err_msg[:120]}")
         _farm_db_update(fid, {
             "status": "error",
             "elapsed_ms": int((time.time() - t0) * 1000),
@@ -4325,8 +4364,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/farm/list":
             db = _farm_db_load()
-            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
-            self._send(200, _json({"rows": rows, "farm_dir": FARM_DIR}))
+            _st_pri = {"running": 0, "done": 1, "partial": 2, "stopped": 2, "error": 2, "pending": 3}
+            rows = sorted(
+                db.values(),
+                key=lambda r: (
+                    _st_pri.get(r.get("status") or "pending", 3),
+                    -(int(r.get("stages_done") or 0)),
+                    -(int(r.get("saved_at") or 0)),
+                ),
+            )
+            self._send(200, _json({
+                "rows": rows,
+                "logs": _farm_logs_tail(120),
+                "active": bool(_FARM_ACTIVE[0]),
+                "farm_dir": FARM_DIR,
+            }))
             return
 
         if path == "/api/farm/xml":
@@ -4894,10 +4946,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/farm/stop":
             _FARM_STOP_EV.set()
+            _farm_log("⏹ รับคำสั่งหยุด — รอด่านปัจจุบันจบแล้วจะบันทึกทันที")
             self._send(200, _json({"ok": True}))
             return
 
         if path == "/api/farm/run":
+            if _FARM_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังรันไก่บี้อยู่แล้ว — รอให้จบหรือกดหยุดก่อน"})); return
             workers = max(1, min(128, int(body.get("workers") or 5)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
@@ -4918,14 +4973,17 @@ class Handler(BaseHTTPRequestHandler):
                 for fid in target_ids:
                     _farm_db_update(fid, {"status": "pending", "error": ""})
             else:
+                # Since _FARM_ACTIVE[0] is False, any leftover "running" rows came from an
+                # interrupted server restart and should resume cleanly from their last cleared stage.
                 target_ids = [
                     fid for fid, r in db.items()
-                    if (r.get("status") or "pending") in ("pending", "error", "stopped", "partial")
+                    if (r.get("status") or "pending") in ("pending", "error", "stopped", "partial", "running")
                 ]
             if not target_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องฟาร์ม"})); return
 
             _FARM_STOP_EV.clear()
+            _FARM_ACTIVE[0] = True
             proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
             px_cur = [0]
             px_lock = threading.Lock()
@@ -4939,6 +4997,8 @@ class Handler(BaseHTTPRequestHandler):
 
             jid = _job_new("farm_ruby", {"count": len(target_ids), "workers": workers,
                                          "start_stage": start_stage, "end_stage": end_stage})
+            px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
+            _farm_log(f"🚀 เริ่มไก่บี้ {len(target_ids)} ไอดี · {workers} workers{px_txt} · st{start_stage:02d}→st{end_stage:02d}")
             def _run_farm_batch():
                 import queue as _q
                 q = _q.Queue()
@@ -4976,14 +5036,18 @@ class Handler(BaseHTTPRequestHandler):
                             if j:
                                 j["progress"] = {"total": len(target_ids), "done": done["n"],
                                                  "hits": done["ok"], "misses": done["fail"] + done["part"]}
-                ts = []
-                for _ in range(min(workers, len(target_ids))):
-                    t = threading.Thread(target=_w, daemon=True)
-                    t.start()
-                    ts.append(t)
-                for t in ts:
-                    t.join()
-                _job_done(jid, result=done)
+                try:
+                    ts = []
+                    for _ in range(min(workers, len(target_ids))):
+                        t = threading.Thread(target=_w, daemon=True)
+                        t.start()
+                        ts.append(t)
+                    for t in ts:
+                        t.join()
+                    _farm_log(f"🏁 จบงานไก่บี้: ครบด่าน {done['ok']} · หยุด/ค้าง {done['part']} · พลาด {done['fail']}")
+                    _job_done(jid, result=done)
+                finally:
+                    _FARM_ACTIVE[0] = False
             threading.Thread(target=_run_farm_batch, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
                                    "proxy_count": len(proxy_pool)}))
@@ -5016,6 +5080,8 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             _farm_db_save({})
+            with _FARM_LOG_LOCK:
+                _FARM_LOGS.clear()
             self._send(200, _json({"ok": True, "removed": n})); return
 
         if path == "/api/check/stage":
@@ -5391,7 +5457,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.1.0)")
+    print(f"[web_app] serving {url} (panel v1.1.1)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
