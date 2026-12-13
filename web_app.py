@@ -1699,14 +1699,24 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 except Exception: pass
             if final_keep or keep_miss:
                 # Account will be saved & opened in MuMu: confirm Set Nickname +
-                # all 64 tutorial flags + starter unit unlock (~3-4s, zero cost on discarded misses).
+                # all tutorial flags, and on HIT place ONLY the pulled HIT hero(es)
+                # center-out on Team 1 (never auto-fill junk units via tutorial_units_save).
+                _hit_codes = []
+                if final_keep:
+                    for _m in all_matched:
+                        _c = (_m.get("code") or _m.get("id") or "") if isinstance(_m, dict) else str(_m or "")
+                        _c = str(_c).strip()
+                        if _c and _c not in _hit_codes:
+                            _hit_codes.append(_c)
                 _t_tut = time.time()
                 ok_sk, sk_res = _retry_step(
                     "tutorial_skip",
-                    lambda px: runner.finish_tutorial_skip(name, proxy=px),
+                    lambda px: runner.finish_tutorial_skip(name, proxy=px, showcase_codes=_hit_codes or None),
                 )
                 if ok_sk and isinstance(sk_res, dict):
-                    _job_log(jid, f"  ข้ามสอนเล่น + ตั้งชื่อ ({sk_res.get('confirmed', 0)}/{sk_res.get('attempted', 0)} steps, {time.time()-_t_tut:.1f}s)")
+                    _sh = sk_res.get("showcase_placed") or []
+                    _sh_note = f" · โชว์ทีม={','.join(_sh)}" if _sh else ""
+                    _job_log(jid, f"  ข้ามสอนเล่น + ตั้งชื่อ ({sk_res.get('confirmed', 0)}/{sk_res.get('attempted', 0)} steps{_sh_note}, {time.time()-_t_tut:.1f}s)")
                 else:
                     _job_log(jid, f"  ⚠ ข้ามสอนเล่นไม่ครบ ({time.time()-_t_tut:.1f}s): {str(sk_res)[:100]}")
             _file_the_account(name, final_keep,
@@ -3169,6 +3179,28 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
                     if not keep_rolling:
                         stop_guest = True
                         break
+
+        # Step 3b: On HIT, place ONLY the pulled HIT hero(es) center-out on Team 1
+        if final_keep and all_matched:
+            try:
+                _xg_hit_codes = []
+                for _m in all_matched:
+                    _c = str((_m.get("code") or _m.get("id") or "") if isinstance(_m, dict) else (_m or "")).strip()
+                    if _c and _c not in _xg_hit_codes:
+                        _xg_hit_codes.append(_c)
+                if _xg_hit_codes:
+                    u_res = api.player_units_equip(inven=True, team=True, deck=True)
+                    owned = list((u_res or {}).get("playerUnits") or [])
+                    tmap = ((u_res or {}).get("playerUnitTeamGroupMap") or {}).get("team1") or {}
+                    if isinstance(tmap, dict):
+                        for tlist in tmap.values():
+                            if isinstance(tlist, list):
+                                owned.extend(tlist)
+                    d_slots, _, _ = _team_plan_slots(owned, _xg_hit_codes[:5], resolve_name_fn=_cat.resolve_name)
+                    if d_slots:
+                        api.save_unit_team(d_slots, team_type="team1", represental_team_no=1)
+            except Exception:
+                pass
 
         # Step 4: Copy untouched original XML into HIT/ or NORANDOM/
         os.makedirs(XML_GACHA_HIT_DIR, exist_ok=True)
@@ -4710,7 +4742,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.0.1)")
+    print(f"[web_app] serving {url} (panel v1.0.2)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")

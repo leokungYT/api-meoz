@@ -2962,6 +2962,18 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             def tutorial_confirm(self, key):
                 return True
             def tutorial_units_save(self):
+                raise AssertionError('tutorial_units_save must NOT auto-fill junk units')
+            def player_units_equip(self, **kw):
+                return {
+                    'playerUnits': [
+                        {'invenId': '100', 'unitCode': 'u021e-brown', 'unitLevel': 4},
+                        {'invenId': '200', 'unitCode': 'u1649e-mi', 'unitLevel': 1},
+                        {'invenId': '300', 'unitCode': 'u1653e-ba', 'unitLevel': 1},
+                    ],
+                    'playerUnitTeamGroupMap': {},
+                }
+            def save_unit_team(self, deck_slots, team_type='team1', represental_team_no=1):
+                self.saved_team = (team_type, represental_team_no, dict(deck_slots))
                 return {'ok': True}
 
         fake_api = _FakeApi()
@@ -2972,10 +2984,11 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             self.assertEqual(g['final_level'], 4)
             self.assertEqual(lr.last_stage, 'st02')
 
-            sk = _rn.finish_tutorial_skip('test_acc')
+            sk = _rn.finish_tutorial_skip('test_acc', showcase_codes=['u1649e-mi', 'u1653e-ba'])
             self.assertTrue(sk['nick_set'])
             self.assertEqual(fake_api.nick, 'aa11bb22')
-            self.assertTrue(sk['units_saved'])
+            self.assertEqual(sk['showcase_placed'], ['u1649e-mi', 'u1653e-ba'])
+            self.assertEqual(fake_api.saved_team, ('team1', 1, {2: '200', 1: '300'}))
             self.assertEqual(sk['confirmed'], len(_rn.DEFAULT_TUTORIAL_CONFIRMS))
 
         src = (ROOT / 'web_app.py').read_text(encoding='utf-8')

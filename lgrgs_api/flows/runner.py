@@ -1634,7 +1634,6 @@ def run_tutorial(
                     refused += 1
             if refused:
                 actions.append({"step": "CONFIRMS_REFUSED", "count": refused})
-            actions.append({"step": "UNITS_SAVE", "ok": bool(api.tutorial_units_save())})
         else:
             for step in steps:
                 key = step.strip().upper()
@@ -1679,14 +1678,19 @@ def finish_tutorial_skip(
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
     parallel: int = 12,
+    showcase_codes: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Confirm nickname + all tutorial flags + starter unit unlock on a kept
-    account so opening the XML in MuMu/Android skips Set Nickname and tutorial.
+    """Confirm nickname + all tutorial flags on a kept account so opening the
+    XML in MuMu/Android skips Set Nickname and tutorial.
 
-    Designed to run only on kept accounts (HIT / keep_miss) right before export
-    so discarded reroll misses pay zero overhead.
+    Does NOT call ``/tutorial/player/units/save`` (which auto-fills Team 1 with
+    5 random/junk units). Instead, when ``showcase_codes`` is provided (the
+    pulled HIT hero codes), places ONLY those pulled heroes center-out
+    (slot 2 -> 1 -> 3 -> 0 -> 4) on Team 1 via ``POST /player/units/save/team1``.
     """
     from concurrent.futures import ThreadPoolExecutor
+
+    _SLOT_ORDER = (2, 1, 3, 0, 4)
 
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
         lr = getattr(api, "login_result", None) or api.login()
@@ -1721,19 +1725,62 @@ def finish_tutorial_skip(
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 confirmed = sum(1 for ok in pool.map(_cf, keys) if ok)
 
-        # 3. Complete starter unit unlock step
-        units_saved = False
-        try:
-            units_saved = bool(api.tutorial_units_save())
-        except Exception:
-            pass
+        # 3. Place ONLY the pulled HIT heroes onto Team 1 (never auto-fill junk)
+        showcase_placed: List[str] = []
+        want_codes: List[str] = []
+        for raw_c in (showcase_codes or ()):
+            cs = str(raw_c or "").strip()
+            if cs and cs.lower() not in {x.lower() for x in want_codes}:
+                want_codes.append(cs)
+            if len(want_codes) >= 5:
+                break
+
+        if want_codes:
+            try:
+                u_res = api.player_units_equip(inven=True, team=True, deck=True)
+                owned: List[Dict[str, Any]] = list((u_res or {}).get("playerUnits") or [])
+                tmap = ((u_res or {}).get("playerUnitTeamGroupMap") or {}).get("team1") or {}
+                if isinstance(tmap, Mapping):
+                    for tlist in tmap.values():
+                        if isinstance(tlist, list):
+                            owned.extend(tlist)
+                # Deduplicate by invenId, preferring higher level
+                by_inv: Dict[str, Dict[str, Any]] = {}
+                for u in owned:
+                    if not isinstance(u, Mapping):
+                        continue
+                    inv = str(u.get("invenId") or "").strip()
+                    uc = str(u.get("unitCode") or u.get("code") or "").strip()
+                    if not (inv and uc):
+                        continue
+                    lv = int(u.get("unitLevel") or u.get("level") or 0)
+                    cur = by_inv.get(inv)
+                    if cur is None or lv > int(cur["unitLevel"]):
+                        by_inv[inv] = {"invenId": inv, "unitCode": uc, "unitLevel": lv}
+                pool_u = sorted(by_inv.values(), key=lambda x: (-x["unitLevel"], x["invenId"]))
+                used_inv = set()
+                deck_slots: Dict[int, str] = {}
+                for wc in want_codes:
+                    wl = wc.lower()
+                    hit = next((u for u in pool_u if u["invenId"] not in used_inv and u["unitCode"].lower() == wl), None)
+                    if hit is None:
+                        hit = next((u for u in pool_u if u["invenId"] not in used_inv and wl in u["unitCode"].lower()), None)
+                    if hit is not None:
+                        used_inv.add(hit["invenId"])
+                        slot = _SLOT_ORDER[len(showcase_placed)]
+                        deck_slots[slot] = hit["invenId"]
+                        showcase_placed.append(hit["unitCode"])
+                if deck_slots:
+                    api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1)
+            except Exception:
+                pass
 
         return {
             "nick_set": nick_set,
             "nick": nick,
             "confirmed": confirmed,
             "attempted": len(keys),
-            "units_saved": units_saved,
+            "showcase_placed": showcase_placed,
         }
     return _run(name, _inner, directory, proxy=proxy)
 
