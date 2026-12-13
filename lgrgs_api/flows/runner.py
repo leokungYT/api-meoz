@@ -148,7 +148,12 @@ def _persist(name: str, api: LgrgsApi, account: store.Account,
             account.cookies = {k: v for k, v in api.dump_cookies().items()
                                if k in store.KEEP_COOKIES}
             fresh = account
-        key = repr(sorted(fresh.cookies.items())) + "|" + fresh.refresh_user_token + "|" + fresh.device_id
+        key = (
+            repr(sorted(fresh.cookies.items()))
+            + "|" + fresh.refresh_user_token
+            + "|" + fresh.device_id
+            + f"|{fresh.level}|{fresh.last_stage}"
+        )
         if _PERSISTED.get(name) == key:
             return
         store.save(fresh, directory)

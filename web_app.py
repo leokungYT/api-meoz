@@ -1134,6 +1134,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     acc_data["pulled_heroes"] = pulled_norm
                     acc_data["uid"] = game_uid
                     acc_data["display_name"] = extra["display_name"]
+                    if isinstance(extra.get("level"), int) and extra["level"] > int(acc_data.get("level") or 0):
+                        acc_data["level"] = extra["level"]
+                    if isinstance(extra.get("ruby"), int):
+                        acc_data["ruby"] = extra["ruby"]
                     if xml_exported:
                         acc_data["xml_file"] = xml_exported
                     acc_data["reroll_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -1253,6 +1257,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                            else "  tutorial failed after retries"))
 
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
+            grind_level = None
             if claim_first:
                 _job_step(jid, "grind st01→st02 → lv3+")
                 _t0 = time.time()
@@ -1265,6 +1270,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                                      wait_sec=0, max_runs=20,
                                                      proxy=px))
                 if ok and isinstance(g, dict):
+                    if isinstance(g.get("final_level"), int):
+                        grind_level = g["final_level"]
                     _st_str = "→".join(g.get("stages_played") or [g.get("stage_code") or "st01"])
                     _job_log(jid, f"  grind {_st_str} → lv={g.get('final_level')} · {g.get('runs')} รอบ"
                                   f" ({time.time()-_t0:.1f}s)")
@@ -1705,6 +1712,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
                                "pulled": all_picked,
+                               "level": grind_level,
                                "rounds": pulls_done,
                                "rounds_attempted": round_n,
                                "pre_ruby": pre_ruby, "pre_tickets": pre_tk,
@@ -4702,7 +4710,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.0.0)")
+    print(f"[web_app] serving {url} (panel v1.0.1)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
