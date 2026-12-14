@@ -3401,10 +3401,17 @@ def _format_farm_xml_name(orig_name: str, level: int | None, ruby: int | None,
     return f"{lv}Lv_{rb}Rb_{clean}"
 
 
-def _farm_pick_team5(owned_units: list[dict]) -> tuple[dict[int, str], list[str]]:
-    """Select up to 5 unique-unitCode units from inventory to fill Team 1 (slots 0..4),
-    prioritizing low-mineral / starter / non-evolved / lower-grade units (5-6* or mixed)
-    so fast stage farming always starts with a full 5-unit team.
+def _is_material_leonard(unit_code: str) -> bool:
+    uc = str(unit_code or "").lower()
+    return bool(re.match(r"^u0+\d+[shu]-leonard$", uc))
+
+
+def _farm_pick_team5(owned_units: list[dict], mode: str = "low_first") -> tuple[dict[int, str], list[str]]:
+    """Select up to 5 unique-unitCode units from inventory to fill Team 1 (slots 0..4).
+
+    mode='high_first': prioritizes 8* ('u'/'h') and 7* ('s') real units first for a
+    legit-looking team, then fills remaining slots with 6*/5*/starters if needed.
+    mode='low_first': prioritizes low-mineral / starter / non-evolved units first.
     """
     by_inv: dict[str, dict] = {}
     for u in owned_units or []:
@@ -3420,30 +3427,34 @@ def _farm_pick_team5(owned_units: list[dict]) -> tuple[dict[int, str], list[str]
         if cur is None or lv > cur["unitLevel"]:
             by_inv[inv] = {"invenId": inv, "unitCode": uc, "unitLevel": lv, "grade": grade}
 
-    def _sort_key(item: dict):
+    def _sort_key_low(item: dict):
         uc = item["unitCode"].lower()
-        # Lower rank = preferred starter / low-mineral unit:
-        # 0: classic low-cost starters without e/h/u suffix (e.g. u32-brown, u37-moon, u38-cony, u45-james)
-        # 1: 5-6* / regular 'e' forms with low unit id (e.g. u021e-brown, u321e-cony)
-        # 2: ultra/hyper or newer high-cost units (mixed fallback so team always reaches 5!)
         m = _UNIT_NUM_RE.match(uc)
         num = int(m.group(1)) if m else 99999
         has_tier = re.match(r"^u\d+([ehu])-", uc)
         tier_ch = has_tier.group(1) if has_tier else ""
-        if tier_ch == "":
-            bucket = 0
-        elif tier_ch == "e":
-            bucket = 1
-        else:
-            bucket = 2
+        bucket = 0 if tier_ch == "" else (1 if tier_ch == "e" else 2)
         g = item["grade"] if item["grade"] > 0 else (6 if bucket <= 1 else 8)
         return (bucket, g, num, -item["unitLevel"], item["invenId"])
 
+    def _sort_key_high(item: dict):
+        uc = item["unitCode"].lower()
+        mat_pen = 1 if _is_material_leonard(uc) else 0
+        has_tier = re.match(r"^u\d+([ehus])-", uc)
+        tier_ch = has_tier.group(1) if has_tier else ""
+        g = item["grade"] if item["grade"] > 0 else (8 if tier_ch in ("u", "h") else (7 if tier_ch == "s" else (6 if tier_ch == "e" else 3)))
+        # Prefer 8* and 7* first, then 6*, 5*, starters
+        tier_rank = 0 if g >= 8 else (1 if g == 7 else (2 if g >= 5 else 3))
+        return (mat_pen, tier_rank, -g, -item["unitLevel"], item["invenId"])
+
+    sort_fn = _sort_key_high if mode == "high_first" else _sort_key_low
     picked: list[dict] = []
     seen_codes: set[str] = set()
-    for u in sorted(by_inv.values(), key=_sort_key):
+    for u in sorted(by_inv.values(), key=sort_fn):
         cl = u["unitCode"].lower()
         if cl in seen_codes:
+            continue
+        if mode == "high_first" and _is_material_leonard(cl):
             continue
         seen_codes.add(cl)
         picked.append(u)
@@ -3497,12 +3508,289 @@ def _farm_stage_xml(xml_text: str, filename: str) -> dict:
     return rec
 
 
-def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
-    """Farm normal stages (e.g. st01..st150) on one uploaded .xml account.
+def _infer_equip_type(eq: dict) -> str:
+    et = str(eq.get("equipType") or eq.get("type") or "").strip().upper()
+    if et in ("WEAPON", "ARMOR", "ACCESSORY"):
+        return et
+    code = str(eq.get("equipItemCode") or eq.get("code") or "").lower()
+    if "_amr_" in code or "armor" in code:
+        return "ARMOR"
+    if "_acc_" in code or "acc" in code:
+        return "ACCESSORY"
+    return "WEAPON"
 
-    Fills Team 1 to 5 units first (preferring low-cost/starter/mixed units),
-    then clears stages sequentially while keeping the original XML untouched.
+
+def _farm_upgrade_minerals(api, target_lv: int = 10) -> int:
+    """Upgrade ENERGY_PRODUCTION up to target_lv while coins allow; returns levels gained."""
+    gained = 0
+    try:
+        st = api.call("GET", "/player/upgrade/status")
+        cur_p = int(((st or {}).get("playerUpgradeLevelStatus") or {}).get("energyProductionLevel") or 1)
+        while cur_p < target_lv:
+            cur_p += 1
+            api.call("POST", "/player/upgrade/", json_body={
+                "reinforceType": "ENERGY_PRODUCTION",
+                "reinforceLevel": cur_p,
+            })
+            gained += 1
+    except Exception:
+        pass
+    return gained
+
+
+def _farm_run_special_quests(
+    api, rsn: str, uid: str, short_tag: str, fid: str,
+    wait_sec: int = 0, stop_ev=None, max_level: int = 0,
+) -> dict:
+    """Execute Special Quest #1 -> #24 (+700 Ruby) via live game APIs.
+
+    Returns summary dict ``{quests_claimed, ruby_bonus, last_stage, level, stopped}``.
     """
+    from lgrgs_api.client.api import ApiError, StageEntry
+    from lgrgs_api.client.battle_crypto import build_battle_log
+
+    def _get_dq():
+        return (api.call("GET", "/dailyquest") or {}).get("playerDailyQuest") or {}
+
+    def _active_q(dq):
+        for c in (dq.get("contents") or []):
+            if c.get("availableProgress") and not c.get("receiveReward"):
+                return c
+        return None
+
+    def _claim_ready():
+        claimed_n = 0
+        while True:
+            dq = _get_dq()
+            qtype = dq.get("questType") or "NEWBI"
+            got = 0
+            for c in (dq.get("contents") or []):
+                if c.get("missionComplete") and not c.get("receiveReward"):
+                    idx = int(c.get("index"))
+                    api.call("POST", f"/dailyquest/receive/reward/{qtype}/{idx}", json_body={})
+                    claimed_n += 1
+                    got += 1
+                    rw = c.get("missionRewards") or []
+                    rb_msg = next((f"+{r.get('amount')} Rb" for r in rw if r.get("rewardType") == "RUBY"), "")
+                    _farm_log(f"📜 [{short_tag}] เควส #{idx+1} ({c.get('missionType')}) ✔ {rb_msg}".strip())
+            if not got:
+                break
+        if claimed_n:
+            for box in ("gift", "friendship"):
+                try:
+                    api.giftbox_receive_all(box)
+                except Exception:
+                    pass
+        return claimed_n
+
+    def _cleared_num():
+        sl = api.stage_last()
+        ls = (sl or {}).get("lastStage") or {}
+        cl = _farm_stage_num(ls.get("stageCode") or "")
+        if int(ls.get("clearCount") or 0) == 0:
+            cl = max(0, cl - 1)
+        return cl
+
+    def _stage_win_safe(sc):
+        try:
+            return api.stage_win(sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid)
+        except ApiError as e:
+            if str(e.code) == "102201" and sc == "st01":
+                api.stage_win("st01", tutorial_type="START", wait_sec=0, rsn=rsn, uid=uid)
+                return api.stage_win("st01", team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid)
+            if str(e.code) in ("102101", "102102", "102003", "100501"):
+                for box in ("gift", "friendship"):
+                    try:
+                        api.giftbox_receive_all(box)
+                    except Exception:
+                        pass
+                return api.stage_win(sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid)
+            raise
+
+    total_claimed = 0
+    last_stage = ""
+    cur_level = 0
+    stopped = False
+
+    for _step in range(45):
+        if stop_ev is not None and stop_ev.is_set():
+            stopped = True
+            break
+        total_claimed += _claim_ready()
+        dq = _get_dq()
+        aq = _active_q(dq)
+        if not aq:
+            break
+        idx = int(aq.get("index") or 0) + 1
+        mtype = str(aq.get("missionType") or "")
+        if idx > 24:
+            break
+
+        if max_level > 0:
+            try:
+                cur_level = int(((api.call("GET", "/home") or {}).get("player") or {}).get("level") or cur_level or 0)
+                if cur_level >= max_level:
+                    _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดเควส")
+                    break
+            except Exception:
+                pass
+
+        if mtype == "stage_main":
+            need = max(1, int(aq.get("completionCount") or 1) - int(aq.get("currentCount") or 0))
+            cl = _cleared_num()
+            for _ in range(need):
+                if stop_ev is not None and stop_ev.is_set():
+                    stopped = True
+                    break
+                cl += 1
+                sc = f"st{cl:02d}"
+                out = _stage_win_safe(sc)
+                sm = runner._summarize_stage_win(out)
+                last_stage = sm.get("last_stage") or sc
+                if isinstance(sm.get("level"), int):
+                    cur_level = sm["level"]
+        elif mtype == "unit_reinforce":
+            ur = api.player_units_equip(inven=True, team=True, deck=True)
+            inven = list((ur or {}).get("playerUnits") or [])
+            if len(inven) >= 2:
+                inven.sort(key=lambda u: (int(u.get("grade") or 0), int(u.get("unitLevel") or 0)))
+                api.call("POST", f"/player/units/reinforce?reqId={int(time.time()*1000)}", json_body={
+                    "invenId": str(inven[-1]["invenId"]),
+                    "materialInvenIds": [str(inven[0]["invenId"])],
+                })
+        elif mtype == "fort_upgrade_times":
+            st = api.call("GET", "/player/upgrade/status")
+            cur_p = int(((st or {}).get("playerUpgradeLevelStatus") or {}).get("energyProductionLevel") or 1)
+            api.call("POST", "/player/upgrade/", json_body={"reinforceType": "ENERGY_PRODUCTION", "reinforceLevel": cur_p + 1})
+        elif mtype == "treasure":
+            ar = str(aq.get("missionObject") or "ar01")
+            anum = int(ar[2:])
+            st_start, st_end = (anum - 1) * 12 + 1, anum * 12
+            cl = _cleared_num()
+            for n in range(max(1, cl + 1), st_end + 1):
+                if stop_ev is not None and stop_ev.is_set():
+                    stopped = True
+                    break
+                sc = f"st{n:02d}"
+                out = _stage_win_safe(sc)
+                sm = runner._summarize_stage_win(out)
+                last_stage = sm.get("last_stage") or sc
+                if isinstance(sm.get("level"), int):
+                    cur_level = sm["level"]
+                _farm_db_update(fid, {"status": "running", "current_stage": sc, "last_stage": last_stage, "level": cur_level})
+            tries = 0
+            while not stopped and tries < 36:
+                aq2 = _active_q(_get_dq())
+                if not aq2 or aq2.get("missionType") != "treasure" or aq2.get("missionComplete"):
+                    break
+                ki = api.call("GET", "/area/player/keyitem")
+                ar_info = next((x for x in (ki.get("areaKeyItems") or []) if x.get("areaCode") == ar), {})
+                pick = None
+                for slot_i, skey in enumerate(("1", "2", "3")):
+                    v = ar_info.get(skey)
+                    if not isinstance(v, dict) or int(v.get("grade") or 0) < 3:
+                        pick = st_start + slot_i * 4 + (tries % 4)
+                        break
+                _stage_win_safe(f"st{(pick or (st_start + tries % 12)):02d}")
+                tries += 1
+        elif mtype == "gear_equip":
+            ur = api.player_units_equip(inven=True, team=True, deck=True)
+            pi = api.player_item(equip=True)
+            equips = (pi or {}).get("playerEquipItems") or (ur or {}).get("playerEquipItems") or []
+            units = list((ur or {}).get("playerUnits") or [])
+            if equips and units:
+                eq, un = equips[0], units[0]
+                api.call("POST", "/player/units/equip/attach", json_body={
+                    "unitInvenId": str(un["invenId"]),
+                    "equipType": _infer_equip_type(eq),
+                    "equipInvenId": str(eq.get("invenId")),
+                })
+        elif mtype == "stage_special":
+            need = max(1, int(aq.get("completionCount") or 3) - int(aq.get("currentCount") or 0))
+            sa = api.call("GET", "/special/area", params={"admission": "true"})
+            adm_map = (sa or {}).get("playerSpecialStageAdmissionMap") or {}
+            lv_now = int(((api.call("GET", "/home") or {}).get("player") or {}).get("level") or cur_level or 1)
+            cands_sp = []
+            for ar in ((sa or {}).get("areas") or []):
+                if not isinstance(ar, dict) or not ar.get("useable", True):
+                    continue
+                for s in (ar.get("specialStages") or []):
+                    sc = s.get("stageCode") or ""
+                    r_lv = int(s.get("restrictionLevel") or 0)
+                    max_a = int(s.get("admissionRestrictionCount") or 0)
+                    used = int((adm_map.get(sc) or {}).get("admissionCount") or 0) if isinstance(adm_map.get(sc), dict) else int(adm_map.get(sc) or 0)
+                    rem = (max_a - used) if max_a > 0 else 5
+                    if sc and r_lv <= lv_now and rem > 0:
+                        cands_sp.append((r_lv, int(s.get("needHeart") or 99), sc, rem))
+            cands_sp.sort()
+            sc_list = []
+            for _, _, sc, rem in cands_sp:
+                sc_list.extend([sc] * rem)
+                if len(sc_list) >= need:
+                    break
+            for sc in sc_list[:need]:
+                ent_raw = api.call("POST", f"/special/stage/enter/{sc}", json_body={
+                    "friendUid": "", "guildMemberUid": "", "itemCodes": [], "mercenaryUid": "",
+                    "stageCode": sc, "teamType": "team1",
+                })
+                ent = StageEntry.from_payload(ent_raw, sc)
+                blog = build_battle_log(sc, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="team1")
+                api.call("POST", f"/special/stage/save/{ent.battle_sn}/{sc}", json_body=blog)
+        elif mtype in ("battle_pvp", "pvp_victory"):
+            need = max(1, int(aq.get("completionCount") or 1) - int(aq.get("currentCount") or 0))
+            ur = api.player_units_equip(inven=True, team=True, deck=True)
+            if not (((ur or {}).get("playerUnitTeamGroupMap") or {}).get("pvpteam") or {}).get("1"):
+                good = [x for x in ((ur or {}).get("playerUnits") or []) if not _is_material_leonard(x.get("unitCode") or "")]
+                if good:
+                    api.save_unit_team({i: str(good[i]["invenId"]) for i in range(min(5, len(good)))}, team_type="pvpteam", represental_team_no=1)
+            api.call("GET", "/pvp/main")
+            for _ in range(need):
+                opp = api.call("GET", "/pvp/battle/pick/opponent", params={"pickAgain": "false"})
+                info = (opp or {}).get("playerPvPOpponentInfo") or {}
+                ou, bt = info.get("opponentUid") or "", info.get("pvpBattleType") or "NORMAL"
+                ent_raw = api.call("POST", f"/pvp/battle/enter/{bt}", json_body={
+                    "opponentUid": ou, "pvpBattleType": bt, "itemCodes": [], "teamType": "pvpteam",
+                })
+                opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or 300000)
+                ent = StageEntry.from_payload(ent_raw, bt)
+                blog = build_battle_log(ou, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="pvpteam", enemy_tower_hp=opp_hp)
+                blog["opponentUid"] = ou
+                api.call("POST", f"/pvp/battle/save/{ent.battle_sn}/{bt}", json_body=blog)
+        elif mtype == "exp_booster":
+            api.call("POST", "/player/item/purchase", json_body={"gameItemCodes": ["exp-01"]})
+        elif mtype == "guild_join":
+            joined = False
+            for _ in range(6):
+                gl = api.call("POST", "/guild/list", json_body={})
+                for g in ((gl or {}).get("guildList") or []):
+                    if g.get("gid") and g.get("guildAdmissionType") == "FREE_JOIN" and int(g.get("currentMemberCount") or 50) < 49:
+                        try:
+                            api.call("POST", f"/guild/{g['gid']}/admission", json_body={})
+                            joined = True
+                            break
+                        except Exception:
+                            pass
+                if joined:
+                    break
+            if not joined:
+                break
+        elif mtype == "guild_help":
+            gm = api.call("GET", "/guild", params={"isReload": "true"})
+            gid = ((gm or {}).get("guild") or {}).get("gid") or (gm or {}).get("gid") or ""
+            if gid:
+                ml = api.call("GET", f"/guild/{gid}/member/list")
+                other_uids = [m.get("uid") for m in ((ml or {}).get("guildMemberList") or []) if isinstance(m, dict) and m.get("uid") and m.get("uid") != uid]
+                if other_uids:
+                    api.call("POST", f"/guild/member/{gid}/help/all", json_body={"receiverUids": other_uids[:5]})
+        else:
+            break
+
+    total_claimed += _claim_ready()
+    return {"quests_claimed": total_claimed, "last_stage": last_stage, "level": cur_level, "stopped": stopped}
+
+
+def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
+    """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#24) on one .xml account."""
     from lgrgs_api.client.api import LgrgsApi, ApiError
 
     t0 = time.time()
@@ -3525,6 +3813,10 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
     end_stage = max(start_stage, min(444, int(opts.get("end_stage") or 150)))
     skip_cleared = bool(opts.get("skip_cleared", True))
     fill_team5 = bool(opts.get("fill_team5", True))
+    team_mode = str(opts.get("team_mode") or "low_first")
+    do_special_quest = bool(opts.get("do_special_quest", False))
+    upgrade_mineral = bool(opts.get("upgrade_mineral", False))
+    max_level = max(0, int(opts.get("max_level") or 0))
     auto_giftbox = bool(opts.get("auto_giftbox", True))
     rename_xml = bool(opts.get("rename_xml", True))
     wait_sec = max(0, min(10, int(opts.get("wait_sec") or 0)))
@@ -3580,6 +3872,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
 
         # Step 1: Fill Team 1 to 5 units (starter / low-cost / mixed) before farming
         team_codes: list[str] = []
+        if api.login_result is None and uid:
+            import types as _t
+            api.login_result = _t.SimpleNamespace(uid=uid, rsn=rsn)
         if fill_team5:
             try:
                 u_res = _call_with_retry(
@@ -3592,7 +3887,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     for tlist in tmap.values():
                         if isinstance(tlist, list):
                             owned.extend(tlist)
-                deck_slots, team_codes = _farm_pick_team5(owned)
+                deck_slots, team_codes = _farm_pick_team5(owned, mode=team_mode)
                 if deck_slots:
                     _call_with_retry(
                         lambda: api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1),
@@ -3600,6 +3895,33 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     )
             except Exception:
                 pass
+
+        short_tag = rsn or (rec.get("filename") or fid)[:18]
+        if upgrade_mineral:
+            _farm_upgrade_minerals(api, target_lv=10)
+
+        sq_claimed = 0
+        if do_special_quest and (max_level == 0 or cur_level < max_level):
+            _farm_log(f"📜 [{short_tag}] เริ่มทำ Special Quest #1→#24 (+700 Rb)...")
+            _farm_db_update(fid, {
+                "status": "running", "rsn": rsn, "pre_level": pre_level, "level": cur_level,
+                "pre_ruby": pre_ruby, "ruby": cur_ruby, "team_codes": team_codes,
+                "current_stage": "quest", "error": "",
+            })
+            try:
+                sq_res = _farm_run_special_quests(
+                    api, rsn, uid, short_tag, fid,
+                    wait_sec=wait_sec, stop_ev=stop_ev, max_level=max_level,
+                )
+                sq_claimed = int(sq_res.get("quests_claimed") or 0)
+                if sq_res.get("last_stage"):
+                    cur_last = str(sq_res["last_stage"])
+                if sq_res.get("level"):
+                    cur_level = int(sq_res["level"])
+                if sq_res.get("stopped"):
+                    stop_reason = "stopped"
+            except Exception as sq_exc:
+                _farm_log(f"⚠️ [{short_tag}] Special Quest หยุดกลางคัน: {str(sq_exc)[:90]}")
 
         # Step 2: Auto-detect exact latest stage via GET /stage/last (clearCount tells us
         # whether lastStage was actually cleared or only entered before an interruption)
@@ -3628,11 +3950,11 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         cur_n = max(start_stage, effective_cleared + 1) if skip_cleared else start_stage
         total_to_run = max(0, end_stage - cur_n + 1)
         stages_done = 0
-        stop_reason = ""
+        if not locals().get("stop_reason"):
+            stop_reason = ""
 
-        short_tag = rsn or (rec.get("filename") or fid)[:18]
-        if total_to_run == 0:
-            _farm_log(f"🎯 [{short_tag}] ผ่านถึง {cur_last or f'st{effective_cleared:02d}'} (≥ st{end_stage:02d}) แล้ว — ข้ามลงด่านไปรับของเลย")
+        if total_to_run == 0 or (max_level > 0 and cur_level >= max_level):
+            _farm_log(f"🎯 [{short_tag}] ผ่านถึง {cur_last or f'st{effective_cleared:02d}'} (LV {cur_level}) แล้ว — ข้ามลงด่านไปรับของเลย")
         else:
             _farm_log(f"▶ [{short_tag}] ดักจับด่านล่าสุด: {cur_last or 'เริ่มต้น'} → วิ่ง st{cur_n:02d}→st{end_stage:02d} (ทีม {len(team_codes)} ตัว · LV {pre_level} · {pre_ruby if pre_ruby is not None else '?'} Rb)")
 
@@ -3652,14 +3974,17 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             "error": "",
         })
 
-        # Step 3: Farm stages sequentially up to end_stage
+        # Step 3: Farm stages sequentially up to end_stage (respecting max_level if set)
         n = cur_n
         giftbox_refilled = False
         cleared_this_run: set[int] = set()
         stepped_back: set[int] = set()
-        while n <= end_stage:
+        while n <= end_stage and not stop_reason:
             if stop_ev is not None and stop_ev.is_set():
                 stop_reason = "stopped"
+                break
+            if max_level > 0 and cur_level >= max_level:
+                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดลงด่านเพื่อไม่ให้เวลเกิน")
                 break
             sc = f"st{n:02d}"
             t_st = time.time()
@@ -5081,6 +5406,10 @@ class Handler(BaseHTTPRequestHandler):
                 "end_stage": end_stage,
                 "skip_cleared": bool(body.get("skip_cleared", True)),
                 "fill_team5": bool(body.get("fill_team5", True)),
+                "team_mode": str(body.get("team_mode") or "high_first"),
+                "do_special_quest": bool(body.get("do_special_quest", True)),
+                "upgrade_mineral": bool(body.get("upgrade_mineral", True)),
+                "max_level": max(0, min(200, int(body.get("max_level") or 0))),
                 "auto_giftbox": bool(body.get("auto_giftbox", True)),
                 "rename_xml": bool(body.get("rename_xml", True)),
                 "wait_sec": max(0, min(10, int(body.get("wait_sec") or 0))),
@@ -5575,7 +5904,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.1.3)")
+    print(f"[web_app] serving {url} (panel v1.2.0)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")

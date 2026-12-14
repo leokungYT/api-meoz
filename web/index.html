@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Leo API v1.1.3 — guest factory</title>
+<title>Leo API v1.2.0 — guest factory</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -193,7 +193,7 @@
 <header>
   <h1>LEO&nbsp;API</h1>
   <span class="brandsub">guest factory</span>
-  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.1.3</span>
+  <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.2.0</span>
   <span style="flex:1"></span>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
@@ -681,28 +681,47 @@
             </div>
           </div>
           <input id="fm-start" type="hidden" value="1">
-          <div class="row" style="gap:8px">
-            <div style="flex:1">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div style="flex:1;min-width:110px">
               <label>ด่านเป้าหมาย (150 = st150)</label>
               <input id="fm-end" type="number" min="1" max="444" value="150">
             </div>
-            <div style="flex:1">
-              <label>Workers (พร้อมกัน 1–128)</label>
+            <div style="flex:1;min-width:110px">
+              <label title="หยุดลงด่านอัตโนมัติเมื่อถึง LV นี้ (0 = ไม่จำกัด)">เพดาน LV (0 = ไม่จำกัด)</label>
+              <input id="fm-max-lv" type="number" min="0" max="200" value="80">
+            </div>
+            <div style="flex:1;min-width:110px">
+              <label>Workers (1–128)</label>
               <input id="fm-workers" type="number" min="1" max="128" value="10">
+            </div>
+            <div style="flex:1.3;min-width:150px">
+              <label>การจัดหน้าทีม 5 ตัว</label>
+              <select id="fm-team-mode">
+                <option value="high_first" selected>7★ / 8★ นำ (เนียน · ขาดเติมตัวกาก)</option>
+                <option value="low_first">ตัวแร่น้อย / ตัวเริ่มต้น</option>
+              </select>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px">
-            <label class="sw" title="เลือกตัวแร่น้อย/ตัวเริ่มต้น/ดาวผสม 5 ตัวที่ไม่ซ้ำกันมาตั้งหน้าทีม 1 อัตโนมัติก่อนลงด่าน">
+            <label class="sw" title="ทำ Special Quest #1–#24 (+700 รูบี้) ควบคู่กับการเล่นด่านอัตโนมัติ (PVP, Special Stage, สมบัติ, กิลด์, เกียร์, EXP Booster)">
+              <input type="checkbox" id="fm-special-quest" checked><i></i>
+              <span>📜 ทำ Special Quest (+700 บี้) ควบคู่</span>
+            </label>
+            <label class="sw" title="อัปเกรดแร่ (Production Rate) ควบคู่ระหว่างวิ่ง">
+              <input type="checkbox" id="fm-upgrade-mineral" checked><i></i>
+              <span>⛏ อัปแร่ (Production Rate) ควบคู่</span>
+            </label>
+            <label class="sw" title="เลือกตัว 5 ตัวที่ไม่ซ้ำกันมาตั้งหน้าทีม 1 อัตโนมัติก่อนลงด่าน">
               <input type="checkbox" id="fm-fill-team5" checked><i></i>
               <span>ตั้งหน้าทีมครบ 5 ตัวก่อนลงด่าน</span>
             </label>
             <label class="sw" title="เช็ค /stage/last อัตโนมัติ ดักจับด่านล่าสุดของแต่ละไอดีแล้ววิ่งต่อไปจนถึงด่านเป้าหมายทันที">
               <input type="checkbox" id="fm-skip-cleared" checked><i></i>
-              <span>ดักจับด่านล่าสุดอัตโนมัติ (วิ่งต่อถึงเป้า)</span>
+              <span>ดักจับด่านล่าสุดอัตโนมัติ</span>
             </label>
             <label class="sw" title="รับของครบทุกหน้าเมื่อถึงด่านเป้าหมาย (ภารกิจทั้งหมด + 7 วัน + Popup + กล่องจดหมาย) และเติมขนนกอัตโนมัติระหว่างวิ่ง">
               <input type="checkbox" id="fm-auto-giftbox" checked><i></i>
-              <span>รับของครบหลังถึงเป้า (ภารกิจ+7วัน+Popup+กล่อง)</span>
+              <span>รับของครบหลังถึงเป้า</span>
             </label>
             <label class="sw" title="ตั้งชื่อไฟล์ตอนโหลดเป็น {Lv}Lv_{Rb}Rb_ชื่อเดิม.xml">
               <input type="checkbox" id="fm-rename" checked><i></i>
@@ -3394,6 +3413,10 @@ async function fmStartRun(rerunAll){
     workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fm-workers')?.value || '10', 10) || 10)),
     start_stage: startStage,
     end_stage: endStage,
+    max_level: Math.max(0, Math.min(200, parseInt(document.getElementById('fm-max-lv')?.value || '80', 10) || 0)),
+    team_mode: document.getElementById('fm-team-mode')?.value || 'high_first',
+    do_special_quest: !!document.getElementById('fm-special-quest')?.checked,
+    upgrade_mineral: !!document.getElementById('fm-upgrade-mineral')?.checked,
     fill_team5: !!document.getElementById('fm-fill-team5')?.checked,
     skip_cleared: !!document.getElementById('fm-skip-cleared')?.checked,
     auto_giftbox: !!document.getElementById('fm-auto-giftbox')?.checked,
