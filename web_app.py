@@ -3520,7 +3520,7 @@ def _infer_equip_type(eq: dict) -> str:
     return "WEAPON"
 
 
-def _farm_upgrade_minerals(api, target_lv: int = 10) -> int:
+def _farm_upgrade_minerals(api, target_lv: int = 99) -> int:
     """Upgrade ENERGY_PRODUCTION up to target_lv while coins allow; returns levels gained."""
     gained = 0
     try:
@@ -3898,11 +3898,11 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
 
         short_tag = rsn or (rec.get("filename") or fid)[:18]
         if upgrade_mineral:
-            _farm_upgrade_minerals(api, target_lv=10)
+            _farm_upgrade_minerals(api, target_lv=99)
 
         sq_claimed = 0
         if do_special_quest and (max_level == 0 or cur_level < max_level):
-            _farm_log(f"📜 [{short_tag}] เริ่มทำ Special Quest #1→#24 (+700 Rb)...")
+            _farm_log(f"📜 [{short_tag}] เริ่มทำ Special Quest #1→#30...")
             _farm_db_update(fid, {
                 "status": "running", "rsn": rsn, "pre_level": pre_level, "level": cur_level,
                 "pre_ruby": pre_ruby, "ruby": cur_ruby, "team_codes": team_codes,
