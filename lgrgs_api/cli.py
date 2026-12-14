@@ -25,27 +25,70 @@ def _print(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
-def _pick_proxy(path: str) -> str:
-    """Pick a random usable proxy line from a file, or '' when there is none.
+CHAN_PROXY_DIR = "bin/chan-proxy"
+DEFAULT_PROXY_FILE = "bin/proxy.txt"
 
-    The auth host throttles new-account creation per IP, so the ReID loop wants
-    a different egress address on every attempt. Blank lines and ``#`` comments
-    are skipped; the scheme defaults to ``http://``.
+
+def _chan_proxy_has_content() -> bool:
+    import os
+
+    if not os.path.isdir(CHAN_PROXY_DIR):
+        return False
+    try:
+        for name in os.listdir(CHAN_PROXY_DIR):
+            if not name.lower().endswith(".txt"):
+                continue
+            full = os.path.join(CHAN_PROXY_DIR, name)
+            try:
+                if os.path.getsize(full) > 0:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def _resolve_proxy_source() -> str:
+    """Pick the active proxy source.
+
+    Priority:
+      1. ``bin/chan-proxy/`` when it holds any non-empty ``*.txt`` — override.
+      2. ``bin/proxy.txt`` when it exists and is non-empty — the main pool.
+      3. ``bin/chan-proxy/`` as a last resort when the main file is gone,
+         even if the folder itself is empty (loader will just return []).
+
+    So: delete the chan-proxy folder → main pool. Delete the main
+    ``proxy.txt`` → chan-proxy folder takes over automatically.
+    """
+    import os
+
+    if _chan_proxy_has_content():
+        return CHAN_PROXY_DIR
+    try:
+        if os.path.isfile(DEFAULT_PROXY_FILE) and os.path.getsize(DEFAULT_PROXY_FILE) > 0:
+            return DEFAULT_PROXY_FILE
+    except OSError:
+        pass
+    if os.path.isdir(CHAN_PROXY_DIR):
+        return CHAN_PROXY_DIR
+    return DEFAULT_PROXY_FILE
+
+
+def _pick_proxy(path: str) -> str:
+    """Pick a random usable proxy from ``path`` (file OR directory), or '' when
+    there is none. The auth host throttles new-account creation per IP, so the
+    ReID loop wants a different egress address on every attempt. Format
+    normalisation (webshare ``ip:port:user:pass`` → ``http://user:pass@ip:port``,
+    nettify ``user:pass@host:port`` → ``http://user:pass@host:port``) is handled
+    by :func:`runner.load_proxy_pool`, which also walks directories.
     """
     import random
 
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            lines = [ln.strip() for ln in fh]
-    except OSError:
-        return ""
-    pool = [ln for ln in lines if ln and not ln.startswith(("#", ";"))]
+    pool = runner.load_proxy_pool(path)
     if not pool:
         return ""
-    pick = random.choice(pool)
-    if "://" not in pick:
-        pick = "http://" + pick
-    return pick
+    return random.choice(pool)
 
 
 def main(argv=None) -> int:
@@ -181,7 +224,9 @@ def main(argv=None) -> int:
     p_batch.add_argument("--count", type=int, required=True)
     p_batch.add_argument("--prefix", default="guest")
     p_batch.add_argument("--country", default="TH")
-    p_batch.add_argument("--proxy-file", default="bin/proxy.txt")
+    p_batch.add_argument("--proxy-file", default="",
+                         help="file OR directory; default picks bin/chan-proxy/ "
+                              "when it has any *.txt, else bin/proxy.txt")
     p_batch.add_argument("--xml-dir", default="", help="optional directory to write XMLs")
     p_batch.add_argument("--delay", type=float, default=0.2)
     p_batch.add_argument("--start", type=int, default=None,
@@ -257,8 +302,8 @@ def main(argv=None) -> int:
 
         if args.cmd == "newguest":
             proxy = args.proxy or ""
-            if not proxy and args.proxy_file:
-                proxy = _pick_proxy(args.proxy_file)
+            if not proxy:
+                proxy = _pick_proxy(args.proxy_file or _resolve_proxy_source())
             account = runner.create_guest_account(
                 name=args.account, country=args.country,
                 device_id=args.device_id or None, proxy=proxy or None,
@@ -285,7 +330,8 @@ def main(argv=None) -> int:
             return 0
 
         if args.cmd == "batch-newguest":
-            pool = runner.load_proxy_pool(args.proxy_file) if args.proxy_file else []
+            src = args.proxy_file or _resolve_proxy_source()
+            pool = runner.load_proxy_pool(src)
             rows = runner.batch_create_guests(
                 count=args.count, prefix=args.prefix, country=args.country,
                 proxies=pool, xml_dir=args.xml_dir, delay=args.delay,

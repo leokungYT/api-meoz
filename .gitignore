@@ -24,6 +24,9 @@ bin/certs/
 bin/proxy.ini
 bin/proxy.txt
 bin/proxy_runtime.json
+bin/chan-proxy/*.txt
+!bin/chan-proxy/*.example
+!bin/chan-proxy/README.txt
 code/guest_proxy_service_bundle/certs/
 
 # ---- Runtime data / generated state ----

@@ -372,15 +372,35 @@ def export_xml(
 def load_proxy_pool(path: str) -> List[str]:
     """Read non-empty, non-comment proxy lines and normalise to ``http://``.
 
-    Accepts:
+    ``path`` may be a single file OR a directory. When it is a directory,
+    every ``*.txt`` inside it is read and merged (sorted by name). That is
+    how the ``bin/chan-proxy/`` override folder is consumed: drop any number
+    of proxy lists in it and the whole pool is used; remove the folder and
+    the callers fall back to ``bin/proxy.txt``.
+
+    Accepts per line:
       - ``http://user:pass@ip:port`` / ``socks5://...``
       - ``user:pass@ip:port``
       - ``ip:port:user:pass`` (Webshare default download format)
       - ``ip:port``
     """
+    import os
+
+    lines: List[str] = []
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            lines = [ln.strip() for ln in fh]
+        if os.path.isdir(path):
+            for name in sorted(os.listdir(path)):
+                if not name.lower().endswith(".txt"):
+                    continue
+                full = os.path.join(path, name)
+                try:
+                    with open(full, "r", encoding="utf-8") as fh:
+                        lines.extend(ln.strip() for ln in fh)
+                except OSError:
+                    continue
+        else:
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = [ln.strip() for ln in fh]
     except OSError:
         return []
     out: List[str] = []
