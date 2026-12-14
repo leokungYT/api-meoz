@@ -44,6 +44,8 @@ XML_GACHA_NORAND_DIR = os.path.join(XML_GACHA_DIR, "NORANDOM")
 XML_GACHA_DB = os.path.join(XML_GACHA_DIR, "_db.json")
 FARM_DIR = os.path.join(ACCOUNTS_DIR, "FARM_RUBY")
 FARM_DB = os.path.join(FARM_DIR, "_db.json")
+PVP_DIR = os.path.join(ACCOUNTS_DIR, "PVP_GRIND")
+PVP_DB = os.path.join(PVP_DIR, "_db.json")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -4805,6 +4807,75 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="xml_gacha_{label}_{total_n}.zip"'})
             return
 
+        if path == "/api/pvp/list":
+            db = _pvp_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({
+                "rows": rows,
+                "active": bool(_PVP_ACTIVE[0]),
+                "logs": _pvp_logs_tail(120),
+            })); return
+
+        if path == "/api/pvp/logs":
+            self._send(200, _json({"logs": _pvp_logs_tail(int(q("n") or 120)),
+                                   "active": bool(_PVP_ACTIVE[0])})); return
+
+        if path == "/api/pvp/xml":
+            pid = q("id")
+            db = _pvp_db_load()
+            rec = db.get(pid)
+            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("filename") or f"{pid}.xml"
+            with open(rec["xml_path"], "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/pvp/zip":
+            db = _pvp_db_load()
+            buf = io.BytesIO()
+            ok_n, fail_n = 0, 0
+            used = set()
+            report = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    orig = rec.get("filename") or os.path.basename(xp)
+                    if st == "done":
+                        arc = orig
+                        ok_n += 1
+                    else:
+                        arc = f"{st}/{orig}"
+                        fail_n += 1
+                    if arc in used:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used.add(arc)
+                    zf.write(xp, arcname=arc)
+                    report.append(
+                        f"[{st.upper()}] {orig} | rsn={rec.get('rsn','')} "
+                        f"| trophy {rec.get('trophy_start',0)}→{rec.get('trophy_end',0)} "
+                        f"| ruby {rec.get('ruby_start',0)}→{rec.get('ruby_end',0)} "
+                        f"| battles={rec.get('battles_run',0)} won={rec.get('battles_won',0)} "
+                        f"| feather_left={rec.get('feather_end',0)}"
+                    )
+                if report:
+                    header = (f"PVP Grind Report: OK={ok_n}, FAIL={fail_n}\n"
+                              + ("=" * 60) + "\n")
+                    zf.writestr("report.txt", (header + "\n".join(report) + "\n").encode("utf-8"))
+            if not (ok_n or fail_n):
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิว"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="pvp_{ok_n}ok_{fail_n}fail.zip"'})
+            return
+
         if path == "/api/farm/list":
             db = _farm_db_load()
             _st_pri = {"running": 0, "done": 1, "partial": 2, "stopped": 2, "error": 2, "pending": 3}
@@ -5362,6 +5433,151 @@ class Handler(BaseHTTPRequestHandler):
             _xg_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
 
+        if path == "/api/pvp/stage":
+            zip_b64 = body.get("zip_b64")
+            if zip_b64:
+                import base64 as _b64
+                try:
+                    raw = _b64.b64decode(zip_b64)
+                    items = _login_extract_zip(raw)
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"แตกไฟล์ ZIP ไม่ได้: {exc}"})); return
+                added, failed = 0, []
+                for fn, txt in items:
+                    try:
+                        _pvp_stage_xml(txt, fn); added += 1
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:180]})
+                self._send(200, _json({"ok": True, "added": added, "failed": failed}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _pvp_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/pvp/stop":
+            _PVP_STOP_EV.set()
+            _pvp_log("⏹ รับคำสั่งหยุด — รอไอดีปัจจุบันจบแล้วจะบันทึก")
+            self._send(200, _json({"ok": True})); return
+
+        if path == "/api/pvp/delete":
+            pid = str(body.get("id") or "").strip()
+            db = _pvp_db_load()
+            rec = db.pop(pid, None)
+            if rec:
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try: os.remove(xp)
+                    except OSError: pass
+                _pvp_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/pvp/clear":
+            _PVP_STOP_EV.set()
+            db = _pvp_db_load()
+            n = 0
+            for rec in db.values():
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try: os.remove(xp); n += 1
+                    except OSError: pass
+            _pvp_db_save({})
+            with _PVP_LOG_LOCK:
+                _PVP_LOGS.clear()
+            self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path == "/api/pvp/run":
+            if _PVP_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังรัน PvP อยู่แล้ว — รอให้จบหรือกดหยุดก่อน"})); return
+            workers = max(1, min(32, int(body.get("workers") or 3)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            rerun_all = bool(body.get("rerun_all", False))
+            opts = {
+                "max_battles": max(1, min(2000, int(body.get("max_battles") or 200))),
+                "max_swaps":   max(0, min(500,  int(body.get("max_swaps")   or 50))),
+                "stop_ruby":   max(0, int(body.get("stop_ruby") or 0)),
+                "shop_type":   str(body.get("shop_type") or ""),
+                "shop_seq":    str(body.get("shop_seq") or ""),
+            }
+            db = _pvp_db_load()
+            if rerun_all:
+                target_ids = list(db.keys())
+                for pid in target_ids:
+                    _pvp_db_update(pid, {"status": "pending", "error": ""})
+            else:
+                target_ids = [pid for pid, r in db.items()
+                              if (r.get("status") or "pending") in ("pending", "error", "stopped")]
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีไอดีที่ต้องรัน"})); return
+
+            _PVP_STOP_EV.clear()
+            _PVP_ACTIVE[0] = True
+            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            px_cur = [0]; px_lock = threading.Lock()
+            def _next_px():
+                if not proxy_pool: return None
+                with px_lock:
+                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
+                    px_cur[0] += 1
+                    return p
+
+            jid = _job_new("pvp_grind", {"count": len(target_ids), "workers": workers,
+                                          "max_battles": opts["max_battles"],
+                                          "max_swaps": opts["max_swaps"]})
+            px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
+            _pvp_log(f"🚀 เริ่ม PvP {len(target_ids)} ไอดี · {workers} workers{px_txt}"
+                     f" · swap≤{opts['max_swaps']} · battle≤{opts['max_battles']}")
+            def _run_pvp_batch():
+                import queue as _q
+                qu = _q.Queue()
+                for pid in target_ids: qu.put(pid)
+                done = {"n": 0, "ok": 0, "part": 0, "fail": 0}
+                lk = threading.Lock()
+                def _w():
+                    while not _PVP_STOP_EV.is_set():
+                        try: pid = qu.get_nowait()
+                        except Exception: return
+                        try:
+                            rec = _pvp_run_one(pid, opts,
+                                               proxy_fn=_next_px if proxy_pool else None,
+                                               stop_ev=_PVP_STOP_EV)
+                            st = rec.get("status")
+                            with lk:
+                                done["n"] += 1
+                                if st == "done": done["ok"] += 1
+                                else: done["part"] += 1
+                            _job_log(jid, f"  {'✔' if st=='done' else '⏸'} {rec.get('filename','?')} "
+                                          f"· trophy {rec.get('trophy_start',0)}→{rec.get('trophy_end',0)} "
+                                          f"· battles={rec.get('battles_run',0)}/{opts['max_battles']} "
+                                          f"· swaps={rec.get('swaps_done',0)} "
+                                          f"· Rb {rec.get('ruby_start',0)}→{rec.get('ruby_end',0)}")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1; done["fail"] += 1
+                            _job_log(jid, f"  ✗ {pid}: {str(exc)[:160]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["ok"], "misses": done["fail"] + done["part"]}
+                try:
+                    ts = []
+                    for _ in range(min(workers, len(target_ids))):
+                        t = threading.Thread(target=_w, daemon=True); t.start(); ts.append(t)
+                    for t in ts: t.join()
+                    _pvp_log(f"🏁 จบงาน PvP: ครบ {done['ok']} · หยุด/ค้าง {done['part']} · พลาด {done['fail']}")
+                    _job_done(jid, result=done)
+                finally:
+                    _PVP_ACTIVE[0] = False
+            threading.Thread(target=_run_pvp_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
         if path == "/api/farm/stage":
             zip_b64 = body.get("zip_b64")
             if zip_b64:
@@ -5889,6 +6105,466 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(404, _json({"err": f"no route {path}"}))
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# PVP grind (upload XML → spend ruby on rainbow feathers → run PvP to zero)
+# ────────────────────────────────────────────────────────────────────────────
+PVP_LOCK = threading.Lock()
+_PVP_STOP_EV = threading.Event()
+_PVP_ACTIVE = [False]
+_PVP_LOG_LOCK = threading.Lock()
+_PVP_LOGS: list[str] = []
+
+
+def _pvp_log(msg: str) -> None:
+    line = time.strftime("%H:%M:%S") + " " + str(msg)
+    with _PVP_LOG_LOCK:
+        _PVP_LOGS.append(line)
+        if len(_PVP_LOGS) > 400:
+            del _PVP_LOGS[: len(_PVP_LOGS) - 400]
+
+
+def _pvp_logs_tail(limit: int = 120) -> list[str]:
+    with _PVP_LOG_LOCK:
+        return list(_PVP_LOGS[-max(1, int(limit)):])
+
+
+def _pvp_db_load() -> dict:
+    with PVP_LOCK:
+        try:
+            with open(PVP_DB, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _pvp_db_save(db: dict) -> None:
+    with PVP_LOCK:
+        os.makedirs(PVP_DIR, exist_ok=True)
+        tmp = PVP_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, PVP_DB)
+
+
+def _pvp_db_update(pid: str, patch: dict) -> dict | None:
+    db = _pvp_db_load()
+    rec = db.get(pid)
+    if not rec:
+        return None
+    rec.update(patch)
+    db[pid] = rec
+    _pvp_db_save(db)
+    return rec
+
+
+def _pvp_stage_xml(xml_text: str, filename: str) -> dict:
+    """Store an uploaded _LINE_COCOS_PREF_KEY.xml and queue it for pvp grind."""
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    os.makedirs(PVP_DIR, exist_ok=True)
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    pid = f"pv_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    xml_path = os.path.join(PVP_DIR, f"{pid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": pid,
+        "filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed["nation"],
+        "xml_path": xml_path,
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "rsn": "",
+        "level": 0,
+        "ruby_start": 0,
+        "ruby_end": 0,
+        "trophy_start": 0,
+        "trophy_end": 0,
+        "feather_end": 0,
+        "swaps_done": 0,
+        "battles_run": 0,
+        "battles_won": 0,
+        "elapsed_ms": 0,
+        "error": "",
+    }
+    db = _pvp_db_load()
+    db[pid] = rec
+    _pvp_db_save(db)
+    return rec
+
+
+def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
+    """Run one account through the ruby→feather→PvP loop."""
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+
+    t0 = time.time()
+    db = _pvp_db_load()
+    rec = db.get(pid)
+    if not rec:
+        raise ValueError("no such pvp record")
+    xml_path = rec.get("xml_path") or ""
+    if not os.path.isfile(xml_path):
+        raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = _parse_pref_xml(fh.read())
+    if not parsed:
+        raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
+    lf = parsed["LF_AC"]
+    udid = parsed["udid"]
+
+    _pvp_db_update(pid, {"status": "running", "error": ""})
+
+    def _exec_once(px: str | None) -> dict:
+        if stop_ev is not None and stop_ev.is_set():
+            return {"status": "stopped", "error": "ยกเลิกก่อนเริ่ม"}
+
+        # Farm pattern: don't pre-call /login. Hit /home with the cookie,
+        # let the first real call surface a 401, then auto-recover via
+        # api.login() inside _call_with_retry — which is the only path that
+        # actually works for XMLs whose LF_AC has silently rotated.
+        nonlocal_state = {"cur_proxy": px, "api": None}
+
+        def _make_api(pr):
+            a = LgrgsApi(proxy=pr)
+            a.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+            return a
+
+        def _call_with_retry(fn, label: str):
+            last_e = None
+            for attempt in range(4):
+                if stop_ev is not None and stop_ev.is_set():
+                    raise RuntimeError("ยกเลิกระหว่างทำงาน")
+                try:
+                    return fn()
+                except Exception as exc:
+                    last_e = exc
+                    if isinstance(exc, ApiError) and str(exc.code) == "401" and attempt == 0:
+                        try:
+                            nonlocal_state["api"].login()
+                            continue
+                        except Exception:
+                            pass
+                    if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                        if proxy_fn:
+                            nonlocal_state["cur_proxy"] = proxy_fn()
+                            nonlocal_state["api"] = _make_api(nonlocal_state["cur_proxy"])
+                        elif _is_ipban(exc):
+                            _rotate_ip(f"pvp:{pid}:{label}")
+                        else:
+                            time.sleep(2)
+                        continue
+                    raise last_e
+            raise last_e  # type: ignore[misc]
+
+        nonlocal_state["api"] = _make_api(px)
+        api = nonlocal_state["api"]
+
+        # Prime player state through /home — matches farm/team flows that
+        # survive a rotated LF_AC the pre-login approach cannot.
+        home = _call_with_retry(lambda: api.call("GET", "/home"), "home")
+        if not isinstance(home, dict):
+            raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
+        player = home.get("player") or {}
+        rsn = str(player.get("rsn") or "").strip()
+        uid = str(player.get("uid") or "").strip()
+        level = int(player.get("level") or 0)
+        start_ruby = int(_extract_ruby_balance(home) or 0)
+
+        # Seed api.login_result so write-header `uid` is populated without
+        # another /login round-trip.
+        if api.login_result is None and uid:
+            import types as _t
+            api.login_result = _t.SimpleNamespace(
+                uid=uid, rsn=rsn, ruby=start_ruby, level=level,
+                last_stage=str(player.get("lastStageCode") or ""),
+                user_key=uid, mid=str(player.get("mid") or ""),
+                raw=dict(home),
+            )
+        login_res = api.login_result
+        api = nonlocal_state["api"]  # may have been swapped on retry
+
+        # XML-fed account lives only in memory here — inline pvp_grind's
+        # logic but route every call through _call_with_retry so a rotated
+        # cookie recovers mid-run (same trick farm/team tabs use).
+        from lgrgs_api.flows.runner import (
+            _extract_feather_count, _find_feather_product,
+            PVP_FEATHER_SHOP_TYPES,
+        )
+
+        swaps: list[dict] = []
+        battles: list[dict] = []
+        notes: list[str] = []
+
+        shop_type_used = str(opts.get("shop_type") or "")
+        shop_seq_used = str(opts.get("shop_seq") or "")
+        product = None
+
+        # If the caller pinned type+seq, probe just that one; otherwise
+        # sweep: 4 candidate types × shopSeq 1..10. Log every hit so olivia
+        # can see which shop the real rainbow-feather product lives in.
+        if shop_type_used and shop_seq_used:
+            type_seq_pairs = [(shop_type_used, shop_seq_used)]
+        elif shop_type_used:
+            type_seq_pairs = [(shop_type_used, str(s)) for s in range(1, 11)]
+        else:
+            type_seq_pairs = [
+                (t, str(s))
+                for t in PVP_FEATHER_SHOP_TYPES
+                for s in range(1, 11)
+            ]
+
+        def _row_count(rows_obj):
+            if isinstance(rows_obj, list):
+                return len(rows_obj)
+            if isinstance(rows_obj, dict):
+                n = 0
+                for v in rows_obj.values():
+                    if isinstance(v, list):
+                        n += len(v)
+                return n
+            return 0
+
+        def _sample_names(rows_obj, n=3):
+            names = []
+            buckets = rows_obj if isinstance(rows_obj, list) else (
+                [x for v in rows_obj.values() if isinstance(v, list) for x in v]
+                if isinstance(rows_obj, dict) else []
+            )
+            for row in buckets[:n]:
+                if isinstance(row, dict):
+                    names.append(str(row.get("productName") or row.get("name")
+                                     or row.get("productId")
+                                     or row.get("productSeq") or "?"))
+            return names
+
+        for cand_type, cand_seq in type_seq_pairs:
+            try:
+                rows = _call_with_retry(
+                    lambda t=cand_type, s=cand_seq:
+                        nonlocal_state["api"].exchange_shop_list(t, shop_seq=s, modified=0),
+                    f"shop_list:{cand_type}:{cand_seq}",
+                )
+            except ApiError as exc:
+                # 404 / "no such shop" is normal when sweeping; only log once per type
+                if cand_seq == "1":
+                    notes.append(f"shop_list {cand_type}/seq=1: errorCode={exc.code}")
+                continue
+            except Exception as exc:
+                if cand_seq == "1":
+                    notes.append(f"shop_list {cand_type}/seq=1: {str(exc)[:80]}")
+                continue
+            n = _row_count(rows)
+            if n == 0:
+                continue
+            picked = _find_feather_product(rows)
+            if picked is not None:
+                shop_type_used = cand_type
+                shop_seq_used = cand_seq
+                product = picked
+                notes.append(
+                    f"✓ shop: type={cand_type!r} seq={cand_seq} "
+                    f"product={product.get('_product_seq')} "
+                    f"cost={product['_ruby_cost']}rb "
+                    f"rows={n}"
+                )
+                break
+            else:
+                # Found a shop but nothing feather-shaped — surface sample names
+                notes.append(
+                    f"shop {cand_type}/seq={cand_seq}: {n} items, no feather "
+                    f"(sample: {', '.join(_sample_names(rows, 3))})"
+                )
+        if product is None:
+            notes.append(
+                "✗ ไม่พบสินค้าขนนกที่แลกด้วยรูบี้ — ตั้ง shopType/shopSeq เองใน "
+                "UI หรือเช็ค log เพื่อเจอ shop ที่มีขนนกแล้วพิมพ์ค่าลงไป"
+            )
+
+        def _read() -> tuple[int, int, int]:
+            try:
+                pm = _call_with_retry(lambda: nonlocal_state["api"].pvp_main(), "pvp_main")
+            except ApiError as exc:
+                notes.append(f"pvp_main: errorCode={exc.code}")
+                return 0, 0, int(login_res.ruby or 0) if login_res else (0, 0, 0)
+            except Exception as exc:
+                notes.append(f"pvp_main: {str(exc)[:80]}")
+                return 0, 0, int(login_res.ruby or 0) if login_res else 0
+            feather = _extract_feather_count(pm if isinstance(pm, dict) else {})
+            trophy = 0
+            if isinstance(pm, dict):
+                ppi = pm.get("playerPvPInfo") or pm.get("pvpInfo") or {}
+                if isinstance(ppi, dict):
+                    trophy = int(ppi.get("trophy") or 0)
+            ruby = int(login_res.ruby or 0) if login_res else 0
+            return feather, trophy, ruby
+
+        feather, trophy_start, ruby = _read()
+        trophy_now = trophy_start
+
+        if product is not None:
+            cost = int(product["_ruby_cost"])
+            seq = product["_product_seq"]
+            tries = 0
+            cap = int(opts.get("max_swaps") or 50)
+            stop_at = max(0, int(opts.get("stop_ruby") or 0))
+            while tries < cap and ruby > stop_at and ruby >= cost:
+                if stop_ev is not None and stop_ev.is_set():
+                    break
+                try:
+                    res = _call_with_retry(
+                        lambda: nonlocal_state["api"].exchange_shop_purchase(
+                            shop_type_used, seq
+                        ),
+                        "shop_purchase",
+                    )
+                    tries += 1
+                    swaps.append({"ok": True, "ruby_before": ruby, "cost": cost,
+                                  "product_seq": seq})
+                    rb = res.get("rubyBalance") if isinstance(res, dict) else None
+                    if isinstance(rb, dict) and rb.get("total") is not None:
+                        ruby = int(rb["total"])
+                    else:
+                        ruby -= cost
+                    if login_res:
+                        login_res.ruby = ruby
+                except ApiError as exc:
+                    swaps.append({"ok": False, "code": exc.code,
+                                  "extras": exc.payload.get("extras")})
+                    break
+                except Exception as exc:
+                    swaps.append({"ok": False, "err": str(exc)[:120]})
+                    break
+            feather, _, _ = _read()
+
+        ran = 0
+        wins = 0
+        losses = 0
+        cap_b = int(opts.get("max_battles") or 200)
+        while ran < cap_b and feather > 0:
+            if stop_ev is not None and stop_ev.is_set():
+                break
+            try:
+                opp = _call_with_retry(
+                    lambda: nonlocal_state["api"].pvp_pick_opponent(pick_again=False),
+                    "pick_opponent",
+                )
+            except ApiError as exc:
+                battles.append({"ok": False, "step": "pick", "code": exc.code})
+                break
+            except Exception as exc:
+                battles.append({"ok": False, "step": "pick", "err": str(exc)[:120]})
+                break
+            if not isinstance(opp, dict):
+                battles.append({"ok": False, "step": "pick", "err": "non-dict"})
+                break
+            battle_sn = (opp.get("battleSn") or opp.get("battleNo")
+                         or opp.get("pvpBattleSn") or opp.get("sn") or "")
+            opp_uid = (opp.get("opponentUid") or opp.get("opponentMid")
+                       or opp.get("uid") or opp.get("mid") or "")
+            if not (battle_sn and opp_uid):
+                battles.append({"ok": False, "step": "pick",
+                                "err": "missing battleSn/opponent"})
+                break
+            try:
+                res = _call_with_retry(
+                    lambda: nonlocal_state["api"].pvp_challenge(
+                        battle_sn, opp_uid, body={
+                            "battleSn": battle_sn, "opponentUid": opp_uid,
+                            "result": "WIN", "win": True,
+                        }
+                    ),
+                    "pvp_challenge",
+                )
+                ran += 1
+                wins += 1
+                battles.append({"ok": True, "battle_sn": battle_sn,
+                                "opponent": opp_uid})
+                if isinstance(res, dict):
+                    tr = res.get("trophy") or (res.get("playerPvPInfo") or {}).get("trophy")
+                    if isinstance(tr, int):
+                        trophy_now = tr
+            except ApiError as exc:
+                losses += 1
+                battles.append({"ok": False, "step": "challenge", "code": exc.code,
+                                "battle_sn": battle_sn, "opponent": opp_uid})
+                if str(exc.code) in ("400", "500"):
+                    break
+            except Exception as exc:
+                losses += 1
+                battles.append({"ok": False, "step": "challenge",
+                                "err": str(exc)[:120],
+                                "battle_sn": battle_sn, "opponent": opp_uid})
+                break
+            feather, trophy_after, ruby = _read()
+            if trophy_after:
+                trophy_now = trophy_after
+
+        # Surface every probe/shop note into the live log so olivia can see
+        # WHY a run returned feather=0 / battles=0 without having to open
+        # the JSON record.
+        tag = (rec.get("filename") or pid)[:40]
+        for n in notes:
+            _pvp_log(f"[{tag}] {n}")
+        if feather == 0 and ran == 0:
+            _pvp_log(
+                f"[{tag}] ⚠ ขนนกรุ้ง=0 และยังไม่ได้แลก — "
+                "ลองพิมพ์ shopType/shopSeq เองใน UI "
+                "(เช่น shopType=pvp seq=1) แล้วรันใหม่"
+            )
+
+        status = "stopped" if (stop_ev is not None and stop_ev.is_set()) else "done"
+        return {
+            "status": status,
+            "rsn": str((login_res.rsn if login_res else "") or ""),
+            "level": int((login_res.level if login_res else 0) or 0),
+            "ruby_start": start_ruby,
+            "ruby_end": ruby,
+            "trophy_start": trophy_start,
+            "trophy_end": trophy_now,
+            "feather_end": feather,
+            "swaps_done": sum(1 for s in swaps if s.get("ok")),
+            "battles_run": ran,
+            "battles_won": wins,
+            "battles_failed": losses,
+            "swaps": swaps,
+            "battles": battles,
+            "notes": notes,
+            "shop_type": shop_type_used,
+            "shop_seq": shop_seq_used,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": "",
+        }
+
+    cur_proxy = proxy_fn() if proxy_fn else None
+    last_exc = None
+    for attempt in range(3):
+        try:
+            patch = _exec_once(cur_proxy)
+            return _pvp_db_update(pid, patch) or {**rec, **patch}
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2 and (_is_ipban(exc) or _is_transient(exc)):
+                if proxy_fn:
+                    cur_proxy = proxy_fn()
+                elif _is_ipban(exc):
+                    _rotate_ip(f"pvp:{pid}")
+                else:
+                    time.sleep(2)
+                continue
+            break
+
+    err = str(last_exc or "unknown error")[:240]
+    _pvp_db_update(pid, {
+        "status": "error",
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "error": err,
+    })
+    raise RuntimeError(err)
 
 
 def main():

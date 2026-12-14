@@ -215,6 +215,21 @@ def main(argv=None) -> int:
     p_sevendays.add_argument("--claim", action="store_true",
                              help="claim every available reward (attendance + daily + final)")
 
+    p_pvp = sub.add_parser(
+        "pvp-grind", help="swap ruby→rainbow feathers then run PvP until feathers out")
+    p_pvp.add_argument("--account", default="main")
+    p_pvp.add_argument("--proxy", default="", help="optional http proxy url")
+    p_pvp.add_argument("--max-battles", type=int, default=200,
+                       help="safety cap on pvp challenges (default: 200)")
+    p_pvp.add_argument("--max-swaps", type=int, default=50,
+                       help="safety cap on ruby→feather purchases (default: 50)")
+    p_pvp.add_argument("--stop-ruby", type=int, default=0,
+                       help="stop buying feathers when ruby drops to this value")
+    p_pvp.add_argument("--shop-type", default="",
+                       help="override exchange shop type (default: auto-probe)")
+    p_pvp.add_argument("--shop-seq", default="",
+                       help="override exchange shop seq (default: 1)")
+
     sub.add_parser("accounts", help="list stored accounts")
 
     args = parser.parse_args(argv)
@@ -377,6 +392,12 @@ def main(argv=None) -> int:
                 args.account, target_level=args.level, stage_code=args.stage,
                 team_type=args.team, wait_sec=args.wait, max_runs=args.max_runs,
                 proxy=proxy,
+            ))
+        elif args.cmd == "pvp-grind":
+            _print(runner.pvp_grind(
+                args.account, max_battles=args.max_battles, max_swaps=args.max_swaps,
+                stop_ruby=args.stop_ruby, shop_type=args.shop_type,
+                shop_seq=args.shop_seq, proxy=proxy,
             ))
         return 0
     except ApiError as exc:

@@ -224,6 +224,10 @@
     <span class="ico">🐔</span>
     <span class="tt"><b>ไก่บี้</b><small>เล่นด่าน st01–st150 ปั๊มบี้</small></span>
   </button>
+  <button class="tab" data-tab="pvp" onclick="showTab('pvp')">
+    <span class="ico">⚔️</span>
+    <span class="tt"><b>เรื้ยน PvP</b><small>รูบี้→ขนนกรุ้ง แล้วลุย PvP จนหมด</small></span>
+  </button>
   <button class="tab" data-tab="login" onclick="showTab('login')">
     <span class="ico">🔑</span>
     <span class="tt"><b>Login เข้าเกม</b><small>login สะสม + รับของ .xml/.zip</small></span>
@@ -284,6 +288,7 @@
   body[data-tab="reroll"]   [data-page]:not([data-page="reroll"])  {display:none !important}
   body[data-tab="xmlgacha"] [data-page]:not([data-page="xmlgacha"]){display:none !important}
   body[data-tab="farm"]     [data-page]:not([data-page="farm"])    {display:none !important}
+  body[data-tab="pvp"]      [data-page]:not([data-page="pvp"])     {display:none !important}
   body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
   body[data-tab="team"]     [data-page]:not([data-page="team"])    {display:none !important}
   body[data-tab="check"]    [data-page]:not([data-page="check"])   {display:none !important}
@@ -291,6 +296,7 @@
   body[data-tab="create"]   main{grid-template-columns:1fr}
   body[data-tab="xmlgacha"] main{display:none}
   body[data-tab="farm"]     main{display:none}
+  body[data-tab="pvp"]      main{display:none}
   body[data-tab="login"]    main{display:none}
   body[data-tab="team"]     main{display:none}
   body[data-tab="check"]    main{display:none}
@@ -833,6 +839,134 @@
 </section>
 
 <section style="padding:0 28px 28px">
+  <div data-page="pvp">
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">⚔️ เรื้ยน PvP — รูบี้→ขนนกรุ้ง แล้วลุย PvP จนขนหมด</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">โยนไฟล์ .xml (หรือ .zip) — ระบบจะ login, แลกรูบี้เป็นขนนกรุ้งจาก Exchange Shop, แล้ววิ่ง PvP challenge ทีละนัดจนขนหมด</div>
+          </div>
+          <span class="pill b" id="pv-queue-badge">0 ไอดี</span>
+        </div>
+
+        <label id="pv-drop" for="pv-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:28px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#0f172a">ลากไฟล์ .xml / .zip มาวาง หรือกดเลือก</div>
+          <div class="muted" style="font-size:12px">คงเนื้อหา XML เดิมครบ 100% — โหลดกลับเป็น ZIP ได้หลัง PvP จบ</div>
+          <input id="pv-file" type="file" accept=".xml,.zip" multiple style="display:none"
+                 onchange="pvHandleFiles(this.files); this.value=''">
+        </label>
+
+        <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div style="flex:1;min-width:110px">
+              <label title="หยุด challenge เมื่อครบจำนวนนัดนี้ (กันลูป)">⚔ เพดานนัด PvP</label>
+              <input id="pv-maxb" type="number" min="1" max="2000" value="200">
+            </div>
+            <div style="flex:1;min-width:110px">
+              <label title="หยุดแลกขนเมื่อครบจำนวนครั้งนี้">🪽 เพดานครั้งแลกขน</label>
+              <input id="pv-maxs" type="number" min="0" max="500" value="50">
+            </div>
+            <div style="flex:1;min-width:110px">
+              <label title="หยุดแลกเมื่อรูบี้เหลือเท่านี้ (0 = ใช้ให้หมด)">💎 เหลือรูบี้ไว้</label>
+              <input id="pv-stop-rb" type="number" min="0" max="999999" value="0">
+            </div>
+            <div style="flex:1;min-width:110px">
+              <label>Workers (1–32)</label>
+              <input id="pv-workers" type="number" min="1" max="32" value="3">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+            <div style="flex:1;min-width:140px">
+              <label title="เว้นว่าง = auto-probe (pvp / feather / mileage / ruby)">🏪 shopType (ว่าง = auto)</label>
+              <input id="pv-shop-type" type="text" placeholder="auto">
+            </div>
+            <div style="flex:1;min-width:140px">
+              <label title="เว้นว่าง = 1">🔖 shopSeq</label>
+              <input id="pv-shop-seq" type="text" placeholder="1">
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(1,1fr);gap:8px;margin-top:10px">
+            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt">
+              <input type="checkbox" id="pv-proxy-pool"><i></i>
+              <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:165px;margin:0;background:#8b5cf6" onclick="pvStartRun(false)">▶ เริ่มเรื้ยน PvP</button>
+          <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="pvStopRun()">⏹ หยุด</button>
+          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="pvStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="pvDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="pvClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="pv-status" class="muted" style="margin-top:8px;font-size:12.5px">พร้อมรับไฟล์ .xml หรือ .zip</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#8b5cf6;text-transform:uppercase;margin-bottom:4px">HOW IT WORKS</div>
+          <h2 style="border:none;padding:0;margin:0 0 10px">เรื้ยน PvP ทำอะไรให้</h2>
+          <div class="lg-step"><b class="num">1</b><div><b>login จาก XML ที่โยนลงมา</b> — ใช้ LF_AC / udid จากไฟล์เข้าเกม แล้วอ่าน /pvp/main เพื่อเช็ครูบี้ + ขนนกรุ้งปัจจุบัน</div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>แลกรูบี้→ขนนกรุ้งจาก Exchange Shop</b> — ค้นสินค้าถูกที่สุดที่จ่ายเป็นรูบี้แล้วได้ specialFeather แล้วซื้อซ้ำจนหมดรูบี้ (หรือถึงเพดานที่ตั้ง)</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>ลุย PvP challenge ทีละนัด</b> — เรียก /pvp/battle/pick/opponent → /pvp/battle/challenge/{sn}/{uid} ส่ง WIN จนขนนกรุ้งเหลือ 0 หรือถึงเพดานนัด</div></div>
+          <div class="lg-step"><b class="num">4</b><div><b>โหลดกลับเป็น ZIP + report</b> — คง XML เดิม 100% พร้อม trophy ก่อน/หลัง, รูบี้คงเหลือ, จำนวนนัดที่วิ่ง</div></div>
+        </div>
+
+        <div class="card" style="padding:14px 16px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b style="font-size:13px;color:#0f172a">📜 Log การทำงานสด</b>
+            <span class="muted" id="pv-log-cnt" style="font-size:11.5px">0 บรรทัด</span>
+          </div>
+          <pre id="pv-log" class="log" style="margin:0;height:220px;max-height:220px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#1e1b4b;color:#ddd6fe">ยังไม่มี log — กด "▶ เริ่มเรื้ยน PvP" เพื่อดูสถานะแบบสด ๆ</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <div class="flex" style="gap:8px;align-items:center">
+          <h2 style="border:none;padding:0;margin:0">รายการ PvP</h2>
+          <span class="pill b" id="pv-tbl-count">0</span>
+        </div>
+        <div class="flex" style="gap:8px;align-items:center">
+          <input id="pv-q" placeholder="ค้นหาชื่อไฟล์ / rsn..." style="width:220px;margin:0" oninput="renderPvp()">
+          <button class="small ghost" style="margin:0" onclick="openAccountsDir('PVP_GRIND')">📂 เปิดโฟลเดอร์</button>
+          <button class="small ghost" style="margin:0" onclick="loadPvp()">↻ รีเฟรช</button>
+        </div>
+      </div>
+      <div style="overflow:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead>
+            <tr>
+              <th>ไฟล์</th>
+              <th>rsn / LV</th>
+              <th>สถานะ</th>
+              <th>🏆 trophy ก่อน→หลัง</th>
+              <th>💎 รูบี้ ก่อน→หลัง</th>
+              <th>🪽 แลก</th>
+              <th>⚔ นัด (ชนะ/ล้ม)</th>
+              <th>เหลือขน</th>
+              <th>.xml</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="pv-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <div data-page="login">
     <div class="lg-grid">
       <div class="card">
@@ -2472,17 +2606,18 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); }
+function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); }
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้ยน PvP', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
+  if (name === 'pvp' && typeof loadPvp === 'function') loadPvp();
 }
 showTab(localStorage.getItem('activeTab') || 'create');
 
@@ -3490,6 +3625,166 @@ async function fmDeleteOne(fid){
   await API.post('/api/farm/delete', {id: fid});
   _fmSig = '';
   loadFarm();
+}
+
+// ── PVP grind tab ──────────────────────────────────────────────────────────
+let PV_ROWS = [], PV_LOGS = [], PV_ACTIVE = false, _pvSig = '', _pvPollTimer = null, _pvFastTimer = null;
+
+async function pvHandleFiles(files){
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const st = document.getElementById('pv-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/pvp/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){ added += (r.added||0); failed += (r.failed? r.failed.length:0); }
+        else failed += 1;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/pvp/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){ failed += 1; }
+  }
+  _pvSig = '';
+  await loadPvp();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว PvP ${added} ไอดี${failed?` (ไม่ผ่าน ${failed})`:''} — กด "▶ เริ่มเรื้ยน PvP"`;
+}
+
+async function pvStartRun(rerunAll){
+  const st = document.getElementById('pv-status');
+  const payload = {
+    workers:     Math.max(1, Math.min(32, parseInt(document.getElementById('pv-workers')?.value || '3', 10) || 3)),
+    max_battles: Math.max(1, Math.min(2000, parseInt(document.getElementById('pv-maxb')?.value || '200', 10) || 200)),
+    max_swaps:   Math.max(0, Math.min(500,  parseInt(document.getElementById('pv-maxs')?.value || '50', 10) || 50)),
+    stop_ruby:   Math.max(0, parseInt(document.getElementById('pv-stop-rb')?.value || '0', 10) || 0),
+    shop_type:   String(document.getElementById('pv-shop-type')?.value || '').trim(),
+    shop_seq:    String(document.getElementById('pv-shop-seq')?.value || '').trim(),
+    use_proxy_pool: !!document.getElementById('pv-proxy-pool')?.checked,
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = 'กำลังเริ่มเรื้ยน PvP ...';
+  const r = await API.post('/api/pvp/run', payload);
+  if (!r.ok){ if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?'); return; }
+  if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีไอดีที่ต้องรัน'; return; }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `🪽 กำลังวิ่ง ${r.started} ไอดี (${payload.workers} workers${netNote})`;
+  _pvSig = '';
+  await loadPvp();
+  if (_pvPollTimer) clearInterval(_pvPollTimer);
+  _pvPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadPvp();
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || r.started;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    if (st) st.textContent = `🪽 กำลังทำงาน · เสร็จ ${done}/${tot} ไอดี (✔ ${p.hits||0} · พลาด/หยุด ${p.misses||0}) · ${Math.round(sec)}s`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_pvPollTimer); _pvPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! ครบ ${res.ok||0} · หยุด/ค้าง ${res.part||0} · พลาด ${res.fail||0}`;
+      _pvSig = '';
+      await loadPvp();
+    }
+  }, 1500);
+}
+
+async function pvStopRun(){
+  const st = document.getElementById('pv-status');
+  await API.post('/api/pvp/stop', {});
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว';
+  _pvSig = ''; await loadPvp();
+}
+
+function pvDownloadZip(){
+  if (!PV_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการ PvP'); return; }
+  window.location = '/api/pvp/zip';
+}
+
+async function pvClearAll(){
+  if (!confirm('ล้างรายการ PvP ทั้งหมด?')) return;
+  await API.post('/api/pvp/clear', {});
+  _pvSig = '';
+  const st = document.getElementById('pv-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadPvp();
+}
+
+async function pvDeleteOne(pid){
+  await API.post('/api/pvp/delete', {id: pid});
+  _pvSig = ''; loadPvp();
+}
+
+async function loadPvp(){
+  try{
+    const d = await API.get('/api/pvp/list');
+    const next = d.rows || [];
+    const logs = Array.isArray(d.logs) ? d.logs : [];
+    const active = !!d.active;
+    const sig = [next.length, active?1:0, logs.length,
+      next.map(r => `${r.id}:${r.status}:${r.trophy_end||0}:${r.ruby_end||0}:${r.battles_run||0}:${r.feather_end||0}`).join(',')
+    ].join('|');
+    PV_ROWS = next; PV_LOGS = logs; PV_ACTIVE = active;
+    if (sig !== _pvSig){ _pvSig = sig; renderPvp(); }
+    if (active && !_pvPollTimer && !_pvFastTimer){
+      _pvFastTimer = setInterval(loadPvp, 1500);
+    } else if (!active && _pvFastTimer){
+      clearInterval(_pvFastTimer); _pvFastTimer = null;
+    }
+  }catch(e){ console.warn('[pvp] loadPvp failed:', e); }
+}
+
+function renderPvp(){
+  const rows = PV_ROWS || [];
+  const q = String(document.getElementById('pv-q')?.value || '').trim().toLowerCase();
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('pv-queue-badge', `${rows.length} ไอดี`);
+  setTxt('pv-tbl-count', rows.length);
+
+  const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const stColor = s => s==='done'?'#059669':(s==='running'?'#2563eb':(s==='error'?'#dc2626':(s==='stopped'?'#b45309':'#64748b')));
+  const stLabel = s => ({done:'✔ เสร็จ', running:'⏳ กำลังวิ่ง', pending:'⏸ รอคิว', error:'✗ พลาด', stopped:'⏹ หยุด'}[s] || s || '-');
+
+  const tb = document.getElementById('pv-tbody');
+  if (tb){
+    tb.innerHTML = rows
+      .filter(r => !q || (r.filename||'').toLowerCase().includes(q) || (r.rsn||'').toLowerCase().includes(q))
+      .map(r => {
+        const st = r.status || 'pending';
+        const trB = `${r.trophy_start||0} → ${r.trophy_end||0}`;
+        const rbB = `${r.ruby_start||0} → ${r.ruby_end||0}`;
+        const bt = `${r.battles_run||0} (✔${r.battles_won||0}/✗${r.battles_failed||0})`;
+        return `<tr>
+          <td>${esc(r.filename||r.id)}</td>
+          <td>${esc(r.rsn||'-')} <span class="muted">LV${r.level||0}</span></td>
+          <td><span class="pill" style="background:${stColor(st)};color:#fff">${stLabel(st)}</span>
+              ${r.error?`<div class="muted" style="font-size:11px;color:#dc2626">${esc(r.error)}</div>`:''}</td>
+          <td>${trB}</td>
+          <td>${rbB}</td>
+          <td>${r.swaps_done||0}</td>
+          <td>${bt}</td>
+          <td>${r.feather_end||0}</td>
+          <td><a class="pill g" href="/api/pvp/xml?id=${encodeURIComponent(r.id)}" title="โหลด .xml">⬇</a></td>
+          <td><button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="pvDeleteOne('${encodeURIComponent(r.id)}')">🗑</button></td>
+        </tr>`;
+      }).join('') || `<tr><td colspan="10" class="muted" style="text-align:center;padding:20px">ยังไม่มีไอดีในคิว — โยน .xml หรือ .zip ลงมา</td></tr>`;
+  }
+
+  const logEl = document.getElementById('pv-log');
+  const logCnt = document.getElementById('pv-log-cnt');
+  if (logEl && PV_LOGS){
+    logEl.textContent = PV_LOGS.length ? PV_LOGS.join('\n') : 'ยังไม่มี log — กด "▶ เริ่มเรื้ยน PvP" เพื่อดูสถานะแบบสด ๆ';
+    logEl.scrollTop = logEl.scrollHeight;
+    if (logCnt) logCnt.textContent = `${PV_LOGS.length} บรรทัด`;
+  }
 }
 
 async function loadFarm(){

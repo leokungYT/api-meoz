@@ -843,6 +843,54 @@ class LgrgsApi:
             "save": save_resp,
         }
 
+    # ── pvp ──────────────────────────────────────────────────────────────────
+    # String table in libgame.so (strings_libgame.txt):
+    #   /pvp/main
+    #   /pvp/battle/guardianlist
+    #   /pvp/flag/list
+    #   /pvp/change/flag
+    #   /pvp/battle/pick/opponent?pickAgain=false|true
+    #   /pvp/battle/pick/revenge/%s?recordUniqueId=%s
+    #   /pvp/battle/pick/friend/%s
+    #   /pvp/battle/challenge/%s/%s
+    #   /pvp/battle/cancel/%s/%s
+    # Rainbow feather = `specialFeather` in /pvp/main. Each challenge costs 1.
+
+    def pvp_main(self) -> Dict[str, Any]:
+        return self.call("GET", "/pvp/main")
+
+    def pvp_pick_opponent(self, pick_again: bool = False) -> Dict[str, Any]:
+        flag = "true" if pick_again else "false"
+        return self.call("POST", f"/pvp/battle/pick/opponent?pickAgain={flag}",
+                         json_body={})
+
+    def pvp_challenge(self, battle_sn: Any, opponent_uid: str,
+                      body: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """`POST /pvp/battle/challenge/{battleSn}/{opponentUid}` - submit a win."""
+        return self.call("POST", f"/pvp/battle/challenge/{battle_sn}/{opponent_uid}",
+                         json_body=dict(body or {}))
+
+    def pvp_cancel(self, battle_sn: Any, opponent_uid: str) -> Dict[str, Any]:
+        return self.call("POST", f"/pvp/battle/cancel/{battle_sn}/{opponent_uid}",
+                         json_body=None)
+
+    # ── exchange shop (rainbow-feather purchase) ─────────────────────────────
+    # /exchange/shop/list/%s?shopSeq=%s&exchangeModified=%s
+    # /exchange/shop/purchase/%s/%d?reqId=%ld
+
+    def exchange_shop_list(self, shop_type: str,
+                           shop_seq: Any = "", modified: Any = 0) -> Dict[str, Any]:
+        return self.call("GET", f"/exchange/shop/list/{shop_type}",
+                         params={"shopSeq": str(shop_seq), "exchangeModified": str(modified)})
+
+    def exchange_shop_purchase(self, shop_type: str, product_seq: Any,
+                               body: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        req_id = int(time.time() * 1000)
+        return self.call("POST",
+                         f"/exchange/shop/purchase/{shop_type}/{product_seq}",
+                         params={"reqId": str(req_id)},
+                         json_body=dict(body or {}))
+
     def stage_resend(self, battle_sn: int, stage_code: str) -> Dict[str, Any]:
         """`GET /stage/resend/{battleSn}/{stageCode}` - re-fetch a live battle.
 

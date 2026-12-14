@@ -1785,6 +1785,247 @@ def finish_tutorial_skip(
     return _run(name, _inner, directory, proxy=proxy)
 
 
+# ── PVP grind ────────────────────────────────────────────────────────────────
+# Rainbow feather = specialFeather in /pvp/main. One feather per challenge.
+# Ruby → feather path is through the exchange shop:
+#   GET  /exchange/shop/list/{shopType}?shopSeq={seq}
+#   POST /exchange/shop/purchase/{shopType}/{productSeq}?reqId={ts}
+# The pvp shop type and seq differ per build; the flow probes the main shop
+# categories and picks the row that costs ruby and grants specialFeather.
+
+#: Candidate shop types the pvp feather lives under. First one that lists a
+#: feather-granting row wins. Order is cheapest-first based on captures.
+PVP_FEATHER_SHOP_TYPES = ("pvp", "feather", "mileage", "ruby")
+
+#: Keys in a purchased-product row that count specialFeather yield.
+_FEATHER_KEYS = ("specialFeather", "rainbowFeather", "feather", "amount")
+
+
+def _extract_feather_count(pvp_main: Mapping[str, Any]) -> int:
+    for k in ("specialFeather", "rainbowFeather", "feather",
+              "specialFeatherCount", "rainbowFeatherCount"):
+        v = pvp_main.get(k)
+        if isinstance(v, int):
+            return v
+        if isinstance(v, Mapping):
+            for sub in ("amount", "total", "count"):
+                if isinstance(v.get(sub), int):
+                    return int(v[sub])
+    player = pvp_main.get("playerPvPInfo") or pvp_main.get("pvpInfo") or {}
+    if isinstance(player, Mapping):
+        for k in ("specialFeather", "rainbowFeather", "feather"):
+            if isinstance(player.get(k), int):
+                return int(player[k])
+    return 0
+
+
+def _find_feather_product(shop_rows: Any) -> Optional[Dict[str, Any]]:
+    """Pick the cheapest row that costs ruby and yields a feather."""
+    best: Optional[Dict[str, Any]] = None
+    best_cost = 10 ** 9
+    rows: List[Any] = []
+    if isinstance(shop_rows, list):
+        rows = shop_rows
+    elif isinstance(shop_rows, Mapping):
+        for v in shop_rows.values():
+            if isinstance(v, list):
+                rows.extend(v)
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        cost = int(row.get("needRuby") or row.get("ruby") or row.get("price") or 0)
+        if cost <= 0:
+            continue
+        gives_feather = False
+        rewards = row.get("rewards") or row.get("items") or []
+        for r in rewards if isinstance(rewards, list) else []:
+            if not isinstance(r, Mapping):
+                continue
+            kind = str(r.get("rewardType") or r.get("type") or "").lower()
+            code = str(r.get("code") or r.get("rewardCode") or "").lower()
+            if "feather" in kind or "feather" in code:
+                gives_feather = True
+                break
+        if not gives_feather:
+            name = str(row.get("productName") or row.get("name") or "").lower()
+            if "feather" in name:
+                gives_feather = True
+        if gives_feather and cost < best_cost:
+            best_cost = cost
+            best = dict(row)
+            best["_ruby_cost"] = cost
+            best["_product_seq"] = row.get("productSeq") or row.get("seq") or row.get("id")
+    return best
+
+
+def pvp_grind(
+    name: str,
+    max_battles: int = 200,
+    max_swaps: int = 50,
+    stop_ruby: int = 0,
+    shop_type: str = "",
+    shop_seq: Any = "",
+    directory: str = store.DEFAULT_DIR,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Spend rubies on rainbow feathers then run PvP until feathers run out.
+
+    Steps per iteration:
+      1. ``/pvp/main`` → read current trophy + specialFeather + ruby.
+      2. If feathers == 0 and ruby > ``stop_ruby``, call
+         ``/exchange/shop/purchase`` on the cheapest ruby→feather row from
+         ``/exchange/shop/list``. Repeat up to ``max_swaps`` times or until
+         ruby is exhausted.
+      3. Once feathers > 0, loop:
+            /pvp/battle/pick/opponent  →  /pvp/battle/challenge/{sn}/{uid}
+         until feathers reach 0 or ``max_battles`` iterations elapse.
+
+    Returns a report with starting/ending trophy, ruby, feather counts, and
+    per-step summaries.
+    """
+    def _inner(api: LgrgsApi) -> Dict[str, Any]:
+        login_res = getattr(api, "login_result", None) or api.login()
+        start_ruby = int(login_res.ruby or 0)
+
+        swaps: List[Dict[str, Any]] = []
+        battles: List[Dict[str, Any]] = []
+        notes: List[str] = []
+
+        # Discover shop seq + product once up front.
+        shop_type_used = shop_type or ""
+        shop_seq_used = str(shop_seq or "")
+        product: Optional[Dict[str, Any]] = None
+        shop_candidates = (shop_type,) if shop_type else PVP_FEATHER_SHOP_TYPES
+        for cand in shop_candidates:
+            try:
+                rows = api.exchange_shop_list(cand, shop_seq=shop_seq_used or 1, modified=0)
+            except ApiError as exc:
+                notes.append(f"shop_list {cand}: errorCode={exc.code}")
+                continue
+            picked = _find_feather_product(rows)
+            if picked is not None:
+                shop_type_used = cand
+                product = picked
+                notes.append(f"pvp feather shop: type={cand!r} seq={shop_seq_used or 1} "
+                             f"product={product.get('_product_seq')} cost={product['_ruby_cost']}rb")
+                break
+        if product is None:
+            notes.append("no ruby→feather product found; skipping swaps")
+
+        def _read_pvp() -> Tuple[int, int, int]:
+            try:
+                pm = api.pvp_main()
+            except ApiError as exc:
+                notes.append(f"pvp_main: errorCode={exc.code}")
+                return 0, 0, int(login_res.ruby or 0)
+            feather = _extract_feather_count(pm if isinstance(pm, Mapping) else {})
+            trophy = 0
+            ruby = int(login_res.ruby or 0)
+            if isinstance(pm, Mapping):
+                player = pm.get("playerPvPInfo") or pm.get("pvpInfo") or {}
+                if isinstance(player, Mapping):
+                    trophy = int(player.get("trophy") or 0)
+            return feather, trophy, ruby
+
+        feather, trophy_start, ruby = _read_pvp()
+        trophy_now = trophy_start
+
+        # 1) swap ruby → feather until the ruby pot is dry or swap cap is hit
+        if product is not None:
+            cost = int(product["_ruby_cost"])
+            seq = product["_product_seq"]
+            swaps_tried = 0
+            while swaps_tried < max_swaps and ruby > max(0, int(stop_ruby)) and ruby >= cost:
+                try:
+                    res = api.exchange_shop_purchase(shop_type_used, seq)
+                    swaps.append({"ok": True, "ruby_before": ruby, "cost": cost,
+                                  "product_seq": seq})
+                    swaps_tried += 1
+                    rb = res.get("rubyBalance") if isinstance(res, Mapping) else None
+                    if isinstance(rb, Mapping) and rb.get("total") is not None:
+                        ruby = int(rb["total"])
+                        login_res.ruby = ruby
+                    else:
+                        ruby -= cost
+                        login_res.ruby = ruby
+                except ApiError as exc:
+                    swaps.append({"ok": False, "code": exc.code,
+                                  "extras": exc.payload.get("extras")})
+                    break
+            feather, _, _ = _read_pvp()
+
+        # 2) run PvP battles until feathers out or battle cap is hit
+        ran = 0
+        wins = 0
+        losses = 0
+        while ran < max_battles and feather > 0:
+            try:
+                opp = api.pvp_pick_opponent(pick_again=False)
+            except ApiError as exc:
+                battles.append({"ok": False, "step": "pick", "code": exc.code,
+                                "extras": exc.payload.get("extras")})
+                break
+            if not isinstance(opp, Mapping):
+                battles.append({"ok": False, "step": "pick", "err": "non-dict response"})
+                break
+            battle_sn = (opp.get("battleSn") or opp.get("battleNo")
+                         or opp.get("pvpBattleSn") or opp.get("sn") or "")
+            opp_uid = (opp.get("opponentUid") or opp.get("opponentMid")
+                       or opp.get("uid") or opp.get("mid") or "")
+            if not (battle_sn and opp_uid):
+                battles.append({"ok": False, "step": "pick",
+                                "err": "no battleSn/opponent in response",
+                                "keys": sorted(opp.keys())})
+                break
+            try:
+                res = api.pvp_challenge(battle_sn, opp_uid, body={
+                    "battleSn": battle_sn,
+                    "opponentUid": opp_uid,
+                    "result": "WIN",
+                    "win": True,
+                })
+                ran += 1
+                wins += 1
+                battles.append({"ok": True, "battle_sn": battle_sn,
+                                "opponent": opp_uid, "result": "WIN"})
+                if isinstance(res, Mapping):
+                    tr = res.get("trophy") or (res.get("playerPvPInfo") or {}).get("trophy")
+                    if isinstance(tr, int):
+                        trophy_now = tr
+            except ApiError as exc:
+                losses += 1
+                battles.append({"ok": False, "step": "challenge", "code": exc.code,
+                                "battle_sn": battle_sn, "opponent": opp_uid,
+                                "extras": exc.payload.get("extras")})
+                # A hard refusal on challenge usually means the body shape is
+                # off for this build; stop rather than burn feathers.
+                if str(exc.code) in ("400", "401", "500"):
+                    break
+            feather, trophy_after, ruby = _read_pvp()
+            if trophy_after:
+                trophy_now = trophy_after
+
+        return {
+            "account": name,
+            "trophy_start": trophy_start,
+            "trophy_end": trophy_now,
+            "ruby_start": start_ruby,
+            "ruby_end": ruby,
+            "feather_end": feather,
+            "swaps_done": sum(1 for s in swaps if s.get("ok")),
+            "swaps": swaps,
+            "battles_run": ran,
+            "battles_won": wins,
+            "battles_failed": losses,
+            "battles": battles,
+            "notes": notes,
+            "shop_type": shop_type_used,
+            "shop_seq": shop_seq_used,
+        }
+
+    return _run(name, _inner, directory, proxy=proxy)
+
+
 __all__ = [
     "ApiError", "open_session", "login", "import_from_capture",
     "refresh_from_capture", "create_guest_account", "export_xml",
@@ -1793,5 +2034,5 @@ __all__ = [
     "check_account", "gacha_pull_and_check", "giftbox",
     "claim_giftbox", "stage_info", "battle_setup", "stage_clear",
     "run_tutorial", "finish_tutorial_skip", "sevendays", "grind_to_level",
-    "trigger_first_login",
+    "trigger_first_login", "pvp_grind",
 ]
