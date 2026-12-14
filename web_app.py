@@ -3542,7 +3542,7 @@ def _farm_run_special_quests(
     api, rsn: str, uid: str, short_tag: str, fid: str,
     wait_sec: int = 0, stop_ev=None, max_level: int = 0,
 ) -> dict:
-    """Execute Special Quest #1 -> #24 (+700 Ruby) via live game APIs.
+    """Execute Special Quest #1 -> #30 via live game APIs.
 
     Returns summary dict ``{quests_claimed, ruby_bonus, last_stage, level, stopped}``.
     """
@@ -3612,7 +3612,7 @@ def _farm_run_special_quests(
     cur_level = 0
     stopped = False
 
-    for _step in range(45):
+    for _step in range(60):
         if stop_ev is not None and stop_ev.is_set():
             stopped = True
             break
@@ -3623,7 +3623,7 @@ def _farm_run_special_quests(
             break
         idx = int(aq.get("index") or 0) + 1
         mtype = str(aq.get("missionType") or "")
-        if idx > 24:
+        if idx > 30:
             break
 
         if max_level > 0:
@@ -3790,7 +3790,7 @@ def _farm_run_special_quests(
 
 
 def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
-    """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#24) on one .xml account."""
+    """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#30) on one .xml account."""
     from lgrgs_api.client.api import LgrgsApi, ApiError
 
     t0 = time.time()
