@@ -3056,7 +3056,7 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
 
             class _FakeFarmApi:
                 def __init__(self, proxy=None):
-                    pass
+                    self.login_result = None
                 def load_cookies(self, c):
                     pass
                 def call(self, method, path, **kw):
