@@ -390,7 +390,11 @@ def load_proxy_pool(path: str) -> List[str]:
     try:
         if os.path.isdir(path):
             for name in sorted(os.listdir(path)):
-                if not name.lower().endswith(".txt"):
+                low = name.lower()
+                if not low.endswith(".txt"):
+                    continue
+                # Skip documentation files — only credential/pool *.txt count.
+                if low in ("readme.txt", "readme", "notes.txt") or low.startswith("readme."):
                     continue
                 full = os.path.join(path, name)
                 try:
@@ -406,6 +410,11 @@ def load_proxy_pool(path: str) -> List[str]:
     out: List[str] = []
     for ln in lines:
         if not ln or ln.startswith(("#", ";")):
+            continue
+        # A proxy line has no inline whitespace and holds at least one ':'
+        # (host:port). This keeps prose out of the pool when a chan-proxy
+        # folder accidentally picks up a note file.
+        if " " in ln or "\t" in ln or ":" not in ln:
             continue
         if "://" in ln:
             out.append(ln)

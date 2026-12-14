@@ -36,7 +36,10 @@ def _chan_proxy_has_content() -> bool:
         return False
     try:
         for name in os.listdir(CHAN_PROXY_DIR):
-            if not name.lower().endswith(".txt"):
+            low = name.lower()
+            if not low.endswith(".txt"):
+                continue
+            if low in ("readme.txt", "notes.txt") or low.startswith("readme."):
                 continue
             full = os.path.join(CHAN_PROXY_DIR, name)
             try:

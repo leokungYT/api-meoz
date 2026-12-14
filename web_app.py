@@ -28,6 +28,65 @@ if HERE not in sys.path:
 
 from lgrgs_api.flows import runner, session as store
 
+
+CHAN_PROXY_DIR = os.path.join(HERE, "bin", "chan-proxy")
+DEFAULT_PROXY_FILE = os.path.join(HERE, "bin", "proxy.txt")
+
+
+def _chan_proxy_has_content():
+    if not os.path.isdir(CHAN_PROXY_DIR):
+        return False
+    try:
+        for name in os.listdir(CHAN_PROXY_DIR):
+            low = name.lower()
+            if not low.endswith(".txt"):
+                continue
+            # README and notes do not count as pool content.
+            if low in ("readme.txt", "notes.txt") or low.startswith("readme."):
+                continue
+            full = os.path.join(CHAN_PROXY_DIR, name)
+            try:
+                if os.path.getsize(full) > 0:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def _resolve_proxy_source():
+    """Pick the active pool source. Priority:
+    1. bin/chan-proxy/ when it holds a non-empty *.txt (override).
+    2. bin/proxy.txt when it exists and is non-empty.
+    3. bin/chan-proxy/ as last resort.
+    Returns (path, kind) where kind is 'chan-proxy', 'proxy.txt', or 'none'.
+    """
+    if _chan_proxy_has_content():
+        return CHAN_PROXY_DIR, "chan-proxy"
+    try:
+        if os.path.isfile(DEFAULT_PROXY_FILE) and os.path.getsize(DEFAULT_PROXY_FILE) > 0:
+            return DEFAULT_PROXY_FILE, "proxy.txt"
+    except OSError:
+        pass
+    if os.path.isdir(CHAN_PROXY_DIR):
+        return CHAN_PROXY_DIR, "chan-proxy"
+    return DEFAULT_PROXY_FILE, "none"
+
+
+def _proxy_status():
+    """Snapshot of the active proxy source for the UI badge."""
+    path, kind = _resolve_proxy_source()
+    pool = runner.load_proxy_pool(path) if kind != "none" else []
+    sample = ""
+    if pool:
+        first = pool[0]
+        at = first.rfind("@")
+        sample = first[at + 1:] if at >= 0 else first.split("://", 1)[-1]
+    rel = os.path.relpath(path, HERE).replace("\\", "/") if os.path.exists(path) else "bin/proxy.txt"
+    return {"kind": kind, "source": rel, "entries": len(pool), "sample": sample,
+            "has_override": _chan_proxy_has_content()}
+
 WEB_DIR = os.path.join(HERE, "web")
 ACCOUNTS_DIR = store.DEFAULT_DIR
 HIT_DIR = os.path.join(ACCOUNTS_DIR, "HIT")
@@ -1009,8 +1068,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         _chain = [{"group": group, "gacha": gacha_id, "index": gacha_index,
                    "targets": targets, "pay": pay_mode}]
     proxy_pool = []
-    if use_proxy_pool:
-        proxy_path = os.path.join(HERE, "bin", "proxy.txt")
+    # chan-proxy override folder auto-enables the pool: if the user dropped
+    # a *.txt into bin/chan-proxy/, the pool is on whether the UI toggle was
+    # flipped or not, so VPN never silently takes over.
+    _override = _chan_proxy_has_content()
+    if use_proxy_pool or _override:
+        proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     proxy_cursor = [0]
     proxy_lock = threading.Lock()
@@ -1188,8 +1251,22 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
     per_desc = "all-in (จนทรัพย์หมด)" if not int(per_guest) else f"สูงสุด {int(per_guest)} รอบ/ไอดี"
     miss_desc = "เก็บ NORANDOM" if keep_miss else "ลบทิ้ง (เก็บเฉพาะ HIT)"
-    proxy_desc = f"proxy-pool({len(proxy_pool)})" if proxy_pool else ("proxy-pool(ว่าง→VPN)" if use_proxy_pool else "VPN/direct")
+    _pstat = _proxy_status()
+    if proxy_pool:
+        proxy_desc = f"proxy-pool({len(proxy_pool)}) ← {_pstat['source']}"
+        if _pstat.get("sample"):
+            proxy_desc += f" [{_pstat['sample']}]"
+    elif use_proxy_pool or _chan_proxy_has_content():
+        proxy_desc = "proxy-pool(ว่าง→VPN)"
+    else:
+        proxy_desc = "VPN/direct"
     _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first} · ไม่เจอ={miss_desc} · net={proxy_desc}")
+    if proxy_pool:
+        _job_log(jid, f"[proxy] active source: {_pstat['source']} · {_pstat['entries']} entries · sample={_pstat.get('sample','')}")
+    elif _chan_proxy_has_content():
+        _job_log(jid, f"[proxy] chan-proxy folder present but empty after parsing — falling back to VPN/direct")
+    else:
+        _job_log(jid, f"[proxy] no pool active (no chan-proxy *.txt, no bin/proxy.txt) — using VPN/direct")
     _start_job_heartbeat(jid)
 
     def _bump_progress(hit=False, miss=False):
@@ -4528,6 +4605,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/recapture":
             self._send(200, _json({"ok": True, "msg": "ไม่มี capture pipeline"})); return
 
+        if path == "/api/proxy-status":
+            self._send(200, _json(_proxy_status())); return
+
         if path == "/api/jobs":
             with JOBS_LOCK:
                 rows = sorted(JOBS.values(), key=lambda j: j["started_at"],
@@ -5032,7 +5112,7 @@ class Handler(BaseHTTPRequestHandler):
             if not target_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องรัน"})); return
 
-            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
             px_cur = [0]
             px_lock = threading.Lock()
             def _next_px():
@@ -5162,7 +5242,7 @@ class Handler(BaseHTTPRequestHandler):
             if not target_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องจัดทีม"})); return
 
-            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
             px_cur = [0]
             px_lock = threading.Lock()
             def _next_px():
@@ -5348,7 +5428,7 @@ class Handler(BaseHTTPRequestHandler):
                 "keep_rolling": keep_rolling,
                 "claim_first": claim_first,
             }
-            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
             px_cur = [0]
             px_lock = threading.Lock()
             def _next_px():
@@ -5516,7 +5596,7 @@ class Handler(BaseHTTPRequestHandler):
 
             _PVP_STOP_EV.clear()
             _PVP_ACTIVE[0] = True
-            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
             px_cur = [0]; px_lock = threading.Lock()
             def _next_px():
                 if not proxy_pool: return None
@@ -5647,7 +5727,7 @@ class Handler(BaseHTTPRequestHandler):
 
             _FARM_STOP_EV.clear()
             _FARM_ACTIVE[0] = True
-            proxy_pool = runner.load_proxy_pool(os.path.join(HERE, "bin", "proxy.txt")) if use_proxy_pool else []
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
             px_cur = [0]
             px_lock = threading.Lock()
             def _next_px():

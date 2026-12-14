@@ -195,6 +195,11 @@
   <span class="brandsub">guest factory</span>
   <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.2.0</span>
   <span style="flex:1"></span>
+  <span id="proxy-pill" class="pill" title="แหล่ง proxy ที่กำลังใช้งาน · คลิกเพื่อรีเฟรช"
+        onclick="refreshProxyPill()"
+        style="cursor:pointer;font-size:11.5px;font-weight:700;padding:3px 10px;letter-spacing:.03em;margin-right:6px">
+    proxy: …
+  </span>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
 </header>
@@ -2606,7 +2611,44 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); }
+function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); refreshProxyPill(); }
+
+async function refreshProxyPill(){
+  const el = document.getElementById('proxy-pill');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/proxy-status', {cache:'no-store'});
+    const j = await r.json();
+    const kind = j.kind || 'none';
+    const n = j.entries || 0;
+    let bg, fg, label;
+    if (kind === 'chan-proxy' && n > 0){
+      bg = '#0e3b1f'; fg = '#4ade80';
+      label = `★ chan-proxy · ${n}${j.sample ? ' · ' + j.sample : ''}`;
+    } else if (kind === 'proxy.txt' && n > 0){
+      bg = '#1e2a3f'; fg = '#60a5fa';
+      label = `proxy.txt · ${n}${j.sample ? ' · ' + j.sample : ''}`;
+    } else {
+      bg = '#3f1d1d'; fg = '#fca5a5';
+      label = 'VPN / direct · ไม่มี proxy';
+    }
+    el.style.background = bg;
+    el.style.color = fg;
+    el.style.border = '1px solid ' + fg + '55';
+    el.textContent = label;
+    el.title = `source: ${j.source || '-'} · entries: ${n}\n` +
+               (kind === 'chan-proxy'
+                  ? 'chan-proxy override folder เปิดอยู่ — ลบ bin/chan-proxy/*.txt ออกเพื่อกลับไป proxy.txt'
+                  : kind === 'proxy.txt'
+                     ? 'กำลังใช้ bin/proxy.txt หลัก — ใส่ *.txt ใน bin/chan-proxy/ เพื่อ override'
+                     : 'ไม่มีไฟล์ proxy เลย — ทุก job จะใช้ VPN / IP เครื่องตรงๆ');
+  } catch (e) {
+    el.textContent = 'proxy: ?';
+    el.style.color = '#fca5a5';
+  }
+}
+setInterval(refreshProxyPill, 7000);
+refreshProxyPill();
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);
