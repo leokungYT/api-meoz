@@ -2096,9 +2096,23 @@ async function startReroll(){
       && !(payload.banners && payload.banners.some(b=>b.targets))){
     alert('ต้องมีอย่างน้อย 1: targets / presets / min_grade'); return;
   }
-  const r = await API.post('/api/reroll', payload);
-  if (r.job_id){ await viewJob(r.job_id); loadJobs(); }
-  else if (r.err){ alert(r.err); }
+  const jname = document.getElementById('jlog-name');
+  const jlog = document.getElementById('jlog');
+  if (jname) jname.textContent = ' · กำลังเริ่ม...';
+  if (jlog) jlog.textContent = 'กำลังส่งคำสั่งเริ่มงาน...';
+  try {
+    const r = await API.post('/api/reroll', payload);
+    if (r && r.job_id){ await viewJob(r.job_id); loadJobs(); }
+    else {
+      const msg = (r && r.err) || 'เริ่มงานไม่สำเร็จ (ไม่ได้รับ job_id)';
+      if (jlog) jlog.textContent = '[ERROR] ' + msg;
+      alert(msg);
+    }
+  } catch (e) {
+    const msg = e.message || String(e);
+    if (jlog) jlog.textContent = '[ERROR] ' + msg;
+    alert('เริ่มงานไม่สำเร็จ: ' + msg);
+  }
 }
 
 async function runGacha(){
@@ -4169,13 +4183,15 @@ function chkOpenPicker(){
   inp.click();
 }
 
-chkDrop.addEventListener('dragover', e=>{e.preventDefault(); chkDrop.style.background='#13261a';});
-chkDrop.addEventListener('dragleave', ()=>{chkDrop.style.background='#0f1a12';});
-chkDrop.addEventListener('drop', e=>{
-  e.preventDefault(); chkDrop.style.background='#0f1a12';
-  const files = [...(e.dataTransfer.files||[])].filter(f=>f.name.toLowerCase().endsWith('.xml'));
-  chkQueueAdd(files);
-});
+if (chkDrop){
+  chkDrop.addEventListener('dragover', e=>{e.preventDefault(); chkDrop.style.background='#13261a';});
+  chkDrop.addEventListener('dragleave', ()=>{chkDrop.style.background='#0f1a12';});
+  chkDrop.addEventListener('drop', e=>{
+    e.preventDefault(); chkDrop.style.background='#0f1a12';
+    const files = [...(e.dataTransfer.files||[])].filter(f=>f.name.toLowerCase().endsWith('.xml'));
+    chkQueueAdd(files);
+  });
+}
 
 window.chkQueueAdd = chkQueueAdd;
 function chkQueueAdd(files){
