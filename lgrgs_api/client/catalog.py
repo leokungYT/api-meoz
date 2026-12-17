@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from contextlib import closing
+import datetime
 import fnmatch
+import json
 import os
+import re
 import sqlite3
+import time
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import requests
@@ -297,3 +301,150 @@ def match_items(
         "checked": checked,
         "patterns": patterns,
     }
+
+
+_UNIT_CODE_RE = re.compile(r"^(u\d+)([a-z])-(.+)$", re.I)
+
+
+def _find_ndb_path(fname: str, cache_dir: Optional[str] = None) -> Optional[str]:
+    search_dirs = [cache_dir] if cache_dir else [DEFAULT_LANG_CACHE_DIR, "_tmp"]
+    for folder in search_dirs:
+        if not folder:
+            continue
+        p = os.path.join(folder, fname)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def merge_catalog_from_ndb(
+    catalog_path: str,
+    cache_dir: Optional[str] = None,
+    *,
+    img_base: str = "https://rangers.lerico.net/res",
+) -> Dict[str, Any]:
+    """Merge unit names and newly added units from ``lang_unit.ndb`` into ``_catalog.json``.
+
+    Enriches existing entries with ``en`` / ``th`` names from the official game
+    database and appends any newly released ``u<num><form>-<slug>`` units that
+    are not yet present in ``catalog_path``.
+    """
+    ndb_path = _find_ndb_path("lang_unit.ndb", cache_dir=cache_dir)
+    if os.path.exists(catalog_path):
+        with open(catalog_path, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+    else:
+        cat = {"ok": True, "updated": 0, "count": 0, "rangers": 0, "gears": 0,
+               "img_base": img_base, "units": []}
+
+    units: List[Dict[str, Any]] = list(cat.get("units") or [])
+    if not ndb_path:
+        return {"ok": True, "added": 0, "enriched": 0, "total": len(units),
+                "updated": cat.get("updated", 0), "units": units}
+
+    by_code: Dict[str, Dict[str, str]] = {}
+    with closing(sqlite3.connect(ndb_path)) as con:
+        rows = con.execute(
+            "SELECT dataCode, language, msg FROM lang_unit "
+            "WHERE dataCode LIKE '%_nm' AND language IN ('en', 'th')"
+        ).fetchall()
+    for dc, lang, msg in rows:
+        if not dc or not msg:
+            continue
+        code = str(dc)[:-3]
+        if code.endswith("_") or not _UNIT_CODE_RE.match(code):
+            continue
+        by_code.setdefault(code.lower(), {"_raw_code": code})[lang] = str(msg).replace("\n", " ").strip()
+
+    # Track highest normal sequential unit number (e.g. u1657 -> 1657; skip u2030/u3001 special IDs).
+    max_seq_n = 0
+    existing_map: Dict[str, Dict[str, Any]] = {}
+    for u in units:
+        c = str(u.get("code") or "")
+        if not c:
+            continue
+        existing_map[c.lower()] = u
+        m = re.match(r"^u(\d+)", c, re.I)
+        if m:
+            num = int(m.group(1))
+            if num < 2000 and num > max_seq_n:
+                max_seq_n = num
+
+    enriched = 0
+    for c_low, u in existing_map.items():
+        ndb_names = by_code.get(c_low)
+        if not ndb_names:
+            continue
+        changed = False
+        for lang in ("en", "th"):
+            val = ndb_names.get(lang)
+            if val and u.get(lang) != val:
+                u[lang] = val
+                changed = True
+        if changed:
+            enriched += 1
+
+    today_str = datetime.date.today().isoformat()
+    new_units: List[Dict[str, Any]] = []
+    for c_low, ndb_names in by_code.items():
+        if c_low in existing_map:
+            continue
+        raw_code = ndb_names.get("_raw_code") or c_low
+        m = re.match(r"^u(\d+)", raw_code, re.I)
+        num = int(m.group(1)) if m else 0
+        # Newly released sequential units get today's date so they sort at the top.
+        rel = today_str if (max_seq_n < num < 2000) else ""
+        en_name = ndb_names.get("en") or ""
+        th_name = ndb_names.get("th") or ""
+        new_units.append({
+            "name": en_name or th_name or raw_code,
+            "en": en_name,
+            "th": th_name,
+            "code": raw_code,
+            "kind": "ranger",
+            "release": rel,
+            "img": f"{img_base}/{raw_code}/{raw_code}-thum.png",
+        })
+
+    if new_units:
+        # Sort new units newest-first by unit number descending, then prepend.
+        new_units.sort(
+            key=lambda x: int((re.match(r"^u(\d+)", x["code"], re.I) or [0, 0])[1]),
+            reverse=True,
+        )
+        units = new_units + units
+
+    now_ts = int(time.time())
+    if new_units or enriched:
+        cat["ok"] = True
+        cat["updated"] = now_ts
+        cat["count"] = len(units)
+        cat["rangers"] = len(units)
+        cat["units"] = units
+        os.makedirs(os.path.dirname(os.path.abspath(catalog_path)), exist_ok=True)
+        tmp_path = catalog_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(cat, fh, ensure_ascii=False)
+        os.replace(tmp_path, catalog_path)
+
+    return {
+        "ok": True,
+        "added": len(new_units),
+        "enriched": enriched,
+        "total": len(units),
+        "updated": cat.get("updated", now_ts),
+        "units": units,
+    }
+
+
+def sync_catalog(
+    api: Any,
+    catalog_path: str,
+    cache_dir: str = DEFAULT_LANG_CACHE_DIR,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """Download latest ``lang_unit.ndb`` / ``lang_equip.ndb`` and merge into ``_catalog.json``."""
+    saved = sync_lang_dbs(api, cache_dir=cache_dir, timeout=timeout)
+    out = merge_catalog_from_ndb(catalog_path, cache_dir=cache_dir)
+    out["saved"] = saved
+    return out

@@ -1427,13 +1427,15 @@
   <div class="mbox">
     <div class="mhead">
       <h3>🎯 เลือก hero เป้าหมาย</h3>
-      <input id="tp-q" placeholder="ค้นหาชื่อ/code..." style="width:260px" oninput="renderPicker()">
+      <input id="tp-q" placeholder="ค้นหาชื่อ (ไทย/EN) หรือ code..." style="width:260px" oninput="renderPicker()">
       <select id="tp-form" style="width:auto" onchange="renderPicker()">
         <option value="">ทุกร่าง</option>
         <option value="e">e (ปกติ)</option>
         <option value="h">h (ขั้น 2)</option>
         <option value="u">u (UR)</option>
       </select>
+      <button class="small ghost" id="tp-sync-btn" style="margin:0" onclick="syncCatalog(false)" title="อัปเดตรายชื่อตัวละครล่าสุดจากเซิร์ฟเวอร์เกม">🔄 อัปเดตตัวใหม่</button>
+      <span class="muted" id="tp-sync-status" style="font-size:12px"></span>
       <button class="small ghost" style="margin:0" onclick="closeTargetPicker()">✕</button>
     </div>
     <div class="mbody">
@@ -2121,25 +2123,60 @@ let CAT_NAME_MAP = {};  // normalized name(lower alnum) -> unit
 function _normHeroKey(s){
   return String(s || '').toLowerCase().replace(/[^a-z0-9ก-๙]+/g, '');
 }
+let CATALOG_SYNCED = false;
+let CATALOG_SYNCING = false;
+function _applyCatalogData(c){
+  if (!c) return;
+  CATALOG = c;
+  const list = (c.units||c.rangers||c||[]);
+  CAT_MAP = {};
+  CAT_NAME_MAP = {};
+  list.forEach(u=>{
+    if (!u) return;
+    if (u.code) CAT_MAP[String(u.code).toLowerCase()] = u;
+    for (const field of [u.name, u.title, u.en, u.th]){
+      const k = _normHeroKey(field);
+      if (k && !CAT_NAME_MAP[k]) CAT_NAME_MAP[k] = u;
+    }
+  });
+  renderChips();
+  if (ACCS && ACCS.length) renderAccounts();
+  if (typeof tmRenderSlots === 'function') tmRenderSlots();
+  if (typeof xgRenderChips === 'function') xgRenderChips();
+}
 async function loadCatalog(){
   try{
-    const c = await API.get('/api/catalog'); CATALOG = c;
-    const list = (c.units||c.rangers||c||[]);
-    CAT_MAP = {};
-    CAT_NAME_MAP = {};
-    list.forEach(u=>{
-      if (!u) return;
-      if (u.code) CAT_MAP[String(u.code).toLowerCase()] = u;
-      for (const field of [u.name, u.title, u.en, u.th]){
-        const k = _normHeroKey(field);
-        if (k && !CAT_NAME_MAP[k]) CAT_NAME_MAP[k] = u;
-      }
-    });
-    renderChips();
-    if (ACCS && ACCS.length) renderAccounts();
-    if (typeof tmRenderSlots === 'function') tmRenderSlots();
-    if (typeof xgRenderChips === 'function') xgRenderChips();
+    const c = await API.get('/api/catalog');
+    _applyCatalogData(c);
   }catch(e){}
+}
+async function syncCatalog(silent = false){
+  if (CATALOG_SYNCING) return;
+  CATALOG_SYNCING = true;
+  const btn = document.getElementById('tp-sync-btn');
+  const st = document.getElementById('tp-sync-status');
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = 'กำลังอัปเดต...';
+  try{
+    const r = await API.post('/api/catalog/sync', {});
+    if (r && r.ok){
+      CATALOG_SYNCED = true;
+      _applyCatalogData(r);
+      if (document.getElementById('tp-modal')?.classList.contains('on')) renderPicker();
+      if (st){
+        st.textContent = (r.added > 0)
+          ? `✅ เพิ่ม ${r.added} ตัวใหม่ (รวม ${r.total} ตัว)`
+          : `✅ ล่าสุดแล้ว (${r.total} ตัว)`;
+      }
+    } else if (st){
+      st.textContent = silent ? '' : `❌ ${(r && r.err) || 'อัปเดตไม่สำเร็จ'}`;
+    }
+  }catch(e){
+    if (st) st.textContent = silent ? '' : `❌ ${e.message || e}`;
+  }finally{
+    CATALOG_SYNCING = false;
+    if (btn) btn.disabled = false;
+  }
 }
 function unitForHero(code, rawName){
   if (code){
@@ -2162,11 +2199,15 @@ function imgFor(code){
 // ---------- target picker modal ----------
 let TP_SEL = new Set();
 let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team' | 'xmlgacha'
+function _maybeAutoSyncCatalog(){
+  if (!CATALOG_SYNCED && !CATALOG_SYNCING) syncCatalog(true);
+}
 function openTargetPicker(){
   TP_MODE = 'reroll';
   TP_SEL = new Set(targetList().map(s=>s.toLowerCase()));
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
+  _maybeAutoSyncCatalog();
 }
 function openCheckPicker(){
   TP_MODE = 'check';
@@ -2175,6 +2216,7 @@ function openCheckPicker(){
   TP_SEL = new Set(cur);
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
+  _maybeAutoSyncCatalog();
 }
 function openTeamPicker(){
   TP_MODE = 'team';
@@ -2183,6 +2225,7 @@ function openTeamPicker(){
   TP_SEL = new Set(cur);
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
+  _maybeAutoSyncCatalog();
 }
 function openXmlGachaPicker(){
   TP_MODE = 'xmlgacha';
@@ -2191,6 +2234,7 @@ function openXmlGachaPicker(){
   TP_SEL = new Set(cur);
   document.getElementById('tp-modal').classList.add('on');
   renderPicker();
+  _maybeAutoSyncCatalog();
 }
 function closeTargetPicker(){ document.getElementById('tp-modal').classList.remove('on'); }
 function clearPickerSelection(){ TP_SEL = new Set(); renderPicker(); }
@@ -2235,7 +2279,8 @@ function renderPicker(){
     if (formFilter && form !== formFilter) return;
     const base = m[1] + '-' + m[3];
     if (q){
-      if (!(u.code.toLowerCase().includes(q) || (u.name||'').toLowerCase().includes(q))) return;
+      const hay = [u.code, u.name, u.en, u.th].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return;
     }
     (groups[base] = groups[base] || []).push({...u, _form: form});
   });
@@ -2257,11 +2302,13 @@ function renderPicker(){
     const vs = groups[b].sort((a,b)=>a._form.localeCompare(b._form));
     return vs.map(u=>{
       const on = TP_SEL.has(u.code.toLowerCase()) ? ' on' : '';
-      return `<div class="ucell${on}" data-c="${u.code}">
+      const dispName = u.en || u.name || u.code;
+      const subTxt = (u.th && u.th !== dispName) ? `${u.th} · ${u.code}` : u.code;
+      return `<div class="ucell${on}" data-c="${u.code}" title="${dispName}${u.th ? ' / '+u.th : ''}">
         <img src="${u.img||''}" onerror="this.style.visibility='hidden'">
         <div style="min-width:0;flex:1">
-          <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${u.name||u.code}<span class="formtag ${u._form}">${u._form}</span></div>
-          <div class="sub">${u.code}</div>
+          <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${dispName}<span class="formtag ${u._form}">${u._form}</span></div>
+          <div class="sub">${subTxt}</div>
         </div>
       </div>`;
     }).join('');

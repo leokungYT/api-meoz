@@ -4291,6 +4291,30 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         raise RuntimeError(err_msg)
 
 
+_CATALOG_SYNC_LOCK = threading.Lock()
+
+
+def _sync_catalog_from_api(account_name: str = "") -> dict:
+    """Download latest lang_unit.ndb from game CDN and merge into web/_catalog.json."""
+    from lgrgs_api.client import catalog as _cat
+    from lgrgs_api.client.api import LgrgsApi
+
+    fp = os.path.join(WEB_DIR, "_catalog.json")
+    with _CATALOG_SYNC_LOCK:
+        name = _resolve_name(account_name) if account_name else ""
+        acc = store.load(name) if name else None
+        if acc is None:
+            pool = store.list_accounts()
+            if pool:
+                acc = pool[0]
+        if acc is not None:
+            api = runner.open_session(acc)
+            api.login()
+        else:
+            api = LgrgsApi()
+        return _cat.sync_catalog(api, fp)
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
@@ -4366,6 +4390,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/catalog":
             fp = os.path.join(WEB_DIR, "_catalog.json")
+            if q("sync") in ("1", "true"):
+                try:
+                    out = _sync_catalog_from_api(q("id") or q("name"))
+                    self._send(200, _json(out)); return
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": str(exc)})); return
+            try:
+                from lgrgs_api.client import catalog as _cat
+                ndb_fp = _cat._find_ndb_path("lang_unit.ndb")
+                if ndb_fp and (not os.path.exists(fp) or os.path.getmtime(ndb_fp) > os.path.getmtime(fp)):
+                    with _CATALOG_SYNC_LOCK:
+                        _cat.merge_catalog_from_ndb(fp)
+            except Exception:
+                pass
             if os.path.exists(fp):
                 with open(fp, "rb") as fh:
                     self._send(200, fh.read(), "application/json; charset=utf-8")
@@ -5029,6 +5067,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิวไก่บี้"})); return
             self._send(200, buf.getvalue(), "application/zip",
                        headers={"content-disposition": f'attachment; filename="farm_ruby_{ok_n}ok_{total_n}total.zip"'})
+            return
+
+        if path == "/api/catalog/sync":
+            try:
+                out = _sync_catalog_from_api(str(body.get("id") or body.get("name") or ""))
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
             return
 
         self._send(404, _json({"err": f"no route {path}"}))
@@ -6179,6 +6225,14 @@ class Handler(BaseHTTPRequestHandler):
                     presets=body.get("presets") or None,
                     min_grade=int(body.get("min_grade") or 0))
                 out["ok"] = True
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/catalog/sync":
+            try:
+                out = _sync_catalog_from_api(str(body.get("id") or body.get("name") or ""))
                 self._send(200, _json(out))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
