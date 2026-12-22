@@ -1401,7 +1401,6 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 minted = _bstep("mint", _do_batch_mint, max_tries=3)
                 if minted is None:
                     rec["error"] = "mint failed"
-                    _job_wlog(jid, wid, f"[{i}] FAIL mint", fail_inc=1)
                     _record(rec)
                     continue
                 _bstep("tutorial", lambda p: runner.run_tutorial(name, proxy=p), max_tries=4)
@@ -1435,7 +1434,6 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 else:
                     rec["error"] = "no xml on disk"
                     _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
-                    _job_wlog(jid, wid, f"[{i}] FAIL no xml", fail_inc=1)
                 _record(rec)
             finally:
                 proxy_bal.release(px[0])
@@ -1763,12 +1761,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 if not ok:
                     _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
                     _job_log(jid, f"  mint failed after retries{_err_txt}")
-                    _job_wlog(jid, wid, f"[{i}] FAIL mint", fail_inc=1)
                     runner.drop_session(name)
                     proxy_bal.release(g_proxy[0])
                     g_proxy[0] = None
-                    with cond: counter["done"] += 1
-                    _bump_progress(miss=True)
                     continue
             except BaseException:
                 proxy_bal.release(g_proxy[0])
