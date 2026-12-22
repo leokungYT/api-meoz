@@ -739,6 +739,8 @@ def _normalize_hero_list(items) -> list[dict]:
     return out
 
 
+_UI_GACHA_INFO_CACHE: dict = {"ts": 0.0, "groups": None}
+_UI_GACHA_INFO_LOCK = threading.Lock()
 _ACCOUNTS_SNAP_LOCK = threading.Lock()
 _ACCOUNTS_SNAP_CACHE: dict = {"ts": 0.0, "sig": None, "rows": [], "stats": {}, "heroes": []}
 
@@ -4738,15 +4740,33 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/gacha/info":
+            force_refresh = q("force") in ("1", "true")
+            with _UI_GACHA_INFO_LOCK:
+                if (not force_refresh
+                        and _UI_GACHA_INFO_CACHE["groups"] is not None
+                        and (time.time() - _UI_GACHA_INFO_CACHE["ts"]) < 120.0):
+                    self._send(200, _json({"ok": True, "key": q("id"),
+                                           "groups": _UI_GACHA_INFO_CACHE["groups"]})); return
+
             raw_id = q("id") or q("name")
-            name = _resolve_name(raw_id) or raw_id
-            acc = store.load(name) if name else None
-            if acc is None and name:
-                for sub in (HIT_DIR, NORAND_DIR, CHECKED_DIR):
-                    cand = os.path.join(sub, f"{name}.json")
-                    if os.path.isfile(cand):
-                        acc = store.load(name, sub)
-                        if acc is not None:
+            acc = None
+            name = raw_id
+            # O(1) direct load across all 4 buckets before scanning 68k+ files.
+            if raw_id:
+                for sub in (ACCOUNTS_DIR, NORAND_DIR, HIT_DIR, CHECKED_DIR):
+                    a = store.load(raw_id, sub)
+                    if a is not None and a.has_session:
+                        acc = a
+                        name = a.name
+                        break
+            if acc is None and raw_id:
+                resolved = _resolve_name(raw_id)
+                if resolved and resolved != raw_id:
+                    for sub in (ACCOUNTS_DIR, NORAND_DIR, HIT_DIR, CHECKED_DIR):
+                        a = store.load(resolved, sub)
+                        if a is not None and a.has_session:
+                            acc = a
+                            name = a.name
                             break
             if acc is None:
                 # Pick first valid account via O(1) scandir instead of scanning 68k+ files.
@@ -4771,14 +4791,24 @@ class Handler(BaseHTTPRequestHandler):
                         break
             if acc is None:
                 self._send(200, _json({"ok": False, "err": "no accounts in store — create guest first"})); return
+            px = None
+            if _chan_proxy_has_content():
+                px_path, _ = _resolve_proxy_source()
+                px_pool = runner.load_proxy_pool(px_path)
+                if px_pool:
+                    px = px_pool[0]
             try:
-                api = runner.open_session(acc)
+                api = runner.open_session(acc, proxy=px)
+                api.timeout = 10.0
+                api.retries = 1
                 try:
                     api.login()
                 except Exception as login_exc:
                     if "401" in str(login_exc) and getattr(acc, "refresh_user_token", ""):
-                        acc = runner.renew_session(acc)
-                        api = runner.open_session(acc, fresh=True)
+                        acc = runner.renew_session(acc, proxy=px)
+                        api = runner.open_session(acc, proxy=px, fresh=True)
+                        api.timeout = 10.0
+                        api.retries = 1
                         api.login()
                     else:
                         raise
@@ -4810,6 +4840,9 @@ class Handler(BaseHTTPRequestHandler):
                             "needEventTicket": gi.get("displayEventTicketPrice") or gi.get("needEventTicket", 0),
                             "ticketPayableType": gi.get("ticketPayableType") or "",
                         })
+                with _UI_GACHA_INFO_LOCK:
+                    _UI_GACHA_INFO_CACHE["ts"] = time.time()
+                    _UI_GACHA_INFO_CACHE["groups"] = groups
                 self._send(200, _json({"ok": True, "key": q("id"),
                                        "groups": groups}))
             except Exception as exc:

@@ -2548,15 +2548,20 @@ async function loadBanners(){
   const name = document.getElementById('bn-name').value;
   const box = document.getElementById('bn-list');
   box.textContent = 'กำลังโหลด...';
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), 20000);
   try{
     const qs = name ? ('?id=' + encodeURIComponent(name)) : '';
-    const d = await API.get('/api/gacha/info' + qs);
+    const r = await fetch('/api/gacha/info' + qs, {signal: ac.signal});
+    const d = await r.json();
     if (!d || !d.ok){ box.textContent = 'โหลดตู้ไม่ได้: ' + ((d && d.err)||'unknown'); return; }
     BANNERS = d.groups || [];
     syncSave();
     renderBanners();
   }catch(e){
-    box.textContent = 'โหลดตู้ไม่ได้: ' + (e.message || e);
+    box.textContent = 'โหลดตู้ไม่ได้: ' + (e.name === 'AbortError' ? 'หมดเวลา (timeout 20s)' : (e.message || e));
+  }finally{
+    clearTimeout(tm);
   }
 }
 
