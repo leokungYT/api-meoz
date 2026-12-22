@@ -1150,19 +1150,49 @@ def _get_gacha_overview_cached(name: str, proxy=None, force: bool = False, ttl: 
     return rows
 
 
-class _ProxyBalancer:
-    """Least-in-flight + per-gateway cooldown proxy balancer.
+def _proxy_host_key(proxy: str) -> str:
+    """Extract gateway ``host:port`` from a proxy URL so 600 sticky sessions
+    sharing 3 hosts (eu / eu-1 / na) balance & rate-limit per gateway host."""
+    s = str(proxy or "").strip()
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    if "@" in s:
+        s = s.rsplit("@", 1)[1]
+    return s.split("/", 1)[0].lower() or "default"
 
-    Spreads workers evenly across gateways (e.g. eu / eu-1 / na) by always
-    picking the gateway with the fewest active workers, and temporarily cools
-    down any gateway that throws ProxyError/timeout/429/403 so retries land on
-    a different healthy gateway instead of piling onto the overloaded one.
+
+class _ProxyBalancer:
+    """Host-aware least-in-flight + per-session cooldown proxy balancer.
+
+    When a user pastes 200 EU + 200 EU-1 + 200 NA sticky lines in blocks,
+    naive round-robin sends the first 100 workers all to EU and creates 600
+    independent semaphores (no real gateway cap). This balancer:
+      1. Interleaves sessions across gateway hosts (eu, eu-1, na, ...).
+      2. Picks the least-loaded gateway host first, then least-used session.
+      3. Enforces per-gateway-host mint concurrency semaphores.
     """
-    def __init__(self, proxies, cooldown_sec: float = 3.0, mint_per_gateway: int = 80):
-        self._proxies = list(dict.fromkeys(p for p in (proxies or []) if p))
+    def __init__(self, proxies, cooldown_sec: float = 10.0, mint_per_gateway: int = 20):
+        raw = list(dict.fromkeys(p for p in (proxies or []) if p))
+        by_host: dict[str, list[str]] = {}
+        for p in raw:
+            by_host.setdefault(_proxy_host_key(p), []).append(p)
+        interleaved: list[str] = []
+        hosts = list(by_host.keys())
+        max_len = max((len(v) for v in by_host.values()), default=0)
+        for idx in range(max_len):
+            for h in hosts:
+                bucket = by_host[h]
+                if idx < len(bucket):
+                    interleaved.append(bucket[idx])
+        self._proxies = interleaved
+        self._by_host = by_host
+        self._hosts = hosts
+        self._host_of = {p: _proxy_host_key(p) for p in self._proxies}
         self._inflight = {p: 0 for p in self._proxies}
+        self._host_inflight = {h: 0 for h in hosts}
+        self._host_rr = {h: 0 for h in hosts}
         self._cooldown_until = {p: 0.0 for p in self._proxies}
-        self._mint_sems = {p: threading.Semaphore(max(1, int(mint_per_gateway))) for p in self._proxies}
+        self._mint_sems = {h: threading.Semaphore(max(1, int(mint_per_gateway))) for h in hosts}
         self._rr = 0
         self._cooldown_sec = cooldown_sec
         self._lock = threading.Lock()
@@ -1173,27 +1203,44 @@ class _ProxyBalancer:
     def __bool__(self) -> bool:
         return bool(self._proxies)
 
+    @property
+    def host_count(self) -> int:
+        return len(self._hosts)
+
     def acquire(self, exclude=None):
         if not self._proxies:
             return None
         now = time.time()
+        excl_host = self._host_of.get(exclude) if exclude else None
         with self._lock:
-            n = len(self._proxies)
-            ordered = [self._proxies[(self._rr + k) % n] for k in range(n)]
-            self._rr = (self._rr + 1) % n
-            candidates = [p for p in ordered if p != exclude] if (exclude and n > 1) else ordered
-            healthy = [p for p in candidates if self._cooldown_until.get(p, 0.0) <= now]
-            pool = healthy if healthy else candidates
+            nh = len(self._hosts)
+            ordered_hosts = [self._hosts[(self._rr + k) % nh] for k in range(nh)]
+            self._rr = (self._rr + 1) % nh
+            host_cands = [h for h in ordered_hosts if h != excl_host] if (excl_host and nh > 1) else ordered_hosts
+            chosen_host = min(host_cands, key=lambda h: self._host_inflight.get(h, 0))
+            bucket = self._by_host[chosen_host]
+            nb = len(bucket)
+            off = self._host_rr[chosen_host] % nb
+            self._host_rr[chosen_host] = (off + 1) % nb
+            step_n = min(nb, 16)
+            sample = [bucket[(off + k) % nb] for k in range(step_n)]
+            cands = [p for p in sample if p != exclude] if (exclude and step_n > 1) else sample
+            healthy = [p for p in cands if self._cooldown_until.get(p, 0.0) <= now]
+            pool = healthy if healthy else cands
             chosen = min(pool, key=lambda p: self._inflight.get(p, 0))
             self._inflight[chosen] = self._inflight.get(chosen, 0) + 1
+            self._host_inflight[chosen_host] = self._host_inflight.get(chosen_host, 0) + 1
             return chosen
 
     def release(self, proxy) -> None:
         if not proxy:
             return
+        h = self._host_of.get(proxy)
         with self._lock:
             if proxy in self._inflight:
                 self._inflight[proxy] = max(0, self._inflight[proxy] - 1)
+            if h and h in self._host_inflight:
+                self._host_inflight[h] = max(0, self._host_inflight[h] - 1)
 
     def report_fail(self, proxy, cooldown_sec=None) -> None:
         if not proxy or len(self._proxies) <= 1:
@@ -1210,8 +1257,9 @@ class _ProxyBalancer:
         return self.acquire(exclude=old_proxy)
 
     def mint_sem(self, proxy, fallback_sem):
-        if proxy and proxy in self._mint_sems:
-            return self._mint_sems[proxy]
+        h = self._host_of.get(proxy) if proxy else None
+        if h and h in self._mint_sems:
+            return self._mint_sems[h]
         return fallback_sem
 
 
@@ -1221,12 +1269,13 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
     if use_proxy_pool or _chan_proxy_has_content():
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
-    _per_gw_mint = min(max(30, int(workers) // max(1, len(proxy_pool) * 3)), 90) if proxy_pool else 20
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=3.0, mint_per_gateway=_per_gw_mint)
+    _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
+    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 4)), 40) if proxy_pool else 20
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _pstat = _proxy_status()
-        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries (least-conn balancer, {_per_gw_mint} mint/gw)")
+        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts ({_per_gw_mint} mint/host)")
 
     def step(label, fn):
         t0 = time.time()
@@ -1394,8 +1443,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
     if use_proxy_pool or _override:
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
-    _per_gw_mint = min(max(30, int(workers) // max(1, len(proxy_pool) * 3)), 90) if proxy_pool else 20
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=3.0, mint_per_gateway=_per_gw_mint)
+    _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
+    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 4)), 40) if proxy_pool else 20
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
     if keep_miss:
