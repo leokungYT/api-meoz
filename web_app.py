@@ -1010,6 +1010,31 @@ def _job_log(jid: str, msg: str) -> None:
                 del log[:-500]
 
 
+def _job_wlog(jid: str, wid: int, line: str = "", ok_inc: int = 0,
+              fail_inc: int = 0, hit_inc: int = 0) -> None:
+    """Append a compact per-worker log line for the Live Workers grid view."""
+    with JOBS_LOCK:
+        j = JOBS.get(jid)
+        if j is None:
+            return
+        wmap = j.setdefault("workers", {})
+        w = wmap.get(wid)
+        if w is None:
+            w = {"id": wid, "ok": 0, "fail": 0, "hit": 0, "lines": []}
+            wmap[wid] = w
+        if ok_inc:
+            w["ok"] += ok_inc
+        if fail_inc:
+            w["fail"] += fail_inc
+        if hit_inc:
+            w["hit"] += hit_inc
+        if line:
+            lines = w["lines"]
+            lines.append(line)
+            if len(lines) > 8:
+                del lines[:-8]
+
+
 def _job_done(jid: str, result=None, error=None) -> None:
     with JOBS_LOCK:
         j = JOBS.get(jid)
@@ -1229,7 +1254,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
     _batch_mint_cap = min(max(60, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
     batch_mint_sem = threading.Semaphore(_batch_mint_cap)
 
-    def _one():
+    def _one(wid: int = 0):
         while True:
             with lock:
                 if counter["i"] >= count:
@@ -1240,6 +1265,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
             rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
             px = proxy_bal.acquire()
             _job_log(jid, f"[{i}/{count}] mint {name}")
+            _job_wlog(jid, wid, f"[{i}] mint...")
             try:
                 minted = None
                 for _attempt in range(5 if proxy_pool else 1):
@@ -1257,6 +1283,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                         time.sleep(0.35 * (_attempt + 1) + _random.uniform(0.1, 0.45))
                 if minted is None:
                     rec["error"] = "mint failed"
+                    _job_wlog(jid, wid, f"[{i}] FAIL mint", fail_inc=1)
                     _record(rec)
                     continue
                 step("tutorial", lambda: runner.run_tutorial(name, proxy=px))
@@ -1298,9 +1325,11 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                     rec["xml"] = os.path.basename(xp)
                     rec["ok"] = True
                     _job_log(jid, f"     → {xp} ({os.path.getsize(xp)} bytes)")
+                    _job_wlog(jid, wid, f"[{i}] OK {name[-9:]} lv={rec.get('level') or 1}", ok_inc=1)
                 else:
                     rec["error"] = "no xml on disk"
                     _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
+                    _job_wlog(jid, wid, f"[{i}] FAIL no xml", fail_inc=1)
                 _record(rec)
             finally:
                 proxy_bal.release(px)
@@ -1313,7 +1342,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         n_threads = min(max(1, int(workers)), max(1, int(count)))
         ts = []
         for idx in range(n_threads):
-            t = threading.Thread(target=_one, daemon=True)
+            t = threading.Thread(target=_one, args=(idx,), daemon=True)
             t.start(); ts.append(t)
             # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
             if n_threads > 50 and (idx + 1) % 25 == 0:
@@ -1585,7 +1614,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
     _mint_cap = min(max(40, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
     mint_sem = threading.Semaphore(_mint_cap)
 
-    def _one_run():
+    def _one_run(wid: int = 0):
         while True:
             with cond:
                 if counter["i"] >= max_attempts:
@@ -1627,6 +1656,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 if not ok:
                     _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
                     _job_log(jid, f"  mint failed after retries{_err_txt}")
+                    _job_wlog(jid, wid, f"[{i}] FAIL mint", fail_inc=1)
                     runner.drop_session(name)
                     proxy_bal.release(g_proxy[0])
                     g_proxy[0] = None
@@ -1638,6 +1668,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 g_proxy[0] = None
                 raise
             _job_log(jid, "  mint ok")
+            _job_wlog(jid, wid, f"[{i}] mint ok → grind/pull")
 
             _t_phase = time.time()
             _job_step(jid, "tutorial")
@@ -2127,6 +2158,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                **({"error": final_error[:120]} if final_error and not all_picked else {})})
             with cond: counter["done"] += 1
             _bump_progress(hit=final_keep, miss=not final_keep)
+            if final_keep:
+                _hm = ",".join(str(m.get("name") or m.get("code") or m) if isinstance(m, dict) else str(m) for m in (all_matched or []))[:40]
+                _job_wlog(jid, wid, f"[{i}] ★ HIT {_hm or 'target'} r={pulls_done}", ok_inc=1, hit_inc=1)
+            else:
+                _job_wlog(jid, wid, f"[{i}] OK miss r={pulls_done} rb={left_ruby if left_ruby is not None else '?'}", ok_inc=1)
             proxy_bal.release(g_proxy[0])
             g_proxy[0] = None
 
@@ -2138,7 +2174,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         n_threads = min(max(1, int(workers)), max(1, int(max_attempts)))
         ts = []
         for idx in range(n_threads):
-            t = threading.Thread(target=_one_run, daemon=True)
+            t = threading.Thread(target=_one_run, args=(idx,), daemon=True)
             t.start(); ts.append(t)
             # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
             if n_threads > 50 and (idx + 1) % 25 == 0:
@@ -5102,11 +5138,58 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/job":
             jid = q("id")
+            try:
+                woffset = max(0, int(q("woffset") or 0))
+            except Exception:
+                woffset = 0
+            try:
+                wlimit = max(1, min(100, int(q("wlimit") or 25)))
+            except Exception:
+                wlimit = 25
             with JOBS_LOCK:
                 j = JOBS.get(jid)
-            if not j:
-                self._send(404, _json({"err": "no such job"})); return
-            self._send(200, _json(j)); return
+                if not j:
+                    self._send(404, _json({"err": "no such job"})); return
+                # Snapshot mutable fields inside JOBS_LOCK so concurrent
+                # _job_log / _bump_progress mutations never crash json.dumps.
+                prog = j.get("progress")
+                wmap = j.get("workers") or {}
+                w_keys = sorted(wmap.keys())
+                w_ok_total = sum(int(wmap[k].get("ok") or 0) for k in w_keys)
+                w_fail_total = sum(int(wmap[k].get("fail") or 0) for k in w_keys)
+                w_hit_total = sum(int(wmap[k].get("hit") or 0) for k in w_keys)
+                w_slice = [
+                    {
+                        "id": wmap[k]["id"],
+                        "ok": wmap[k]["ok"],
+                        "fail": wmap[k]["fail"],
+                        "hit": wmap[k]["hit"],
+                        "lines": list(wmap[k]["lines"]),
+                    }
+                    for k in w_keys[woffset:woffset + wlimit]
+                ]
+                snap = {
+                    "id": j.get("id"),
+                    "kind": j.get("kind"),
+                    "state": j.get("state"),
+                    "payload": j.get("payload"),
+                    "started_at": j.get("started_at"),
+                    "finished_at": j.get("finished_at"),
+                    "error": j.get("error"),
+                    "result": j.get("result"),
+                    "log": list(j.get("log") or []),
+                    "worker_total": len(w_keys),
+                    "worker_ok": w_ok_total,
+                    "worker_fail": w_fail_total,
+                    "worker_hit": w_hit_total,
+                    "workers": w_slice,
+                }
+                if isinstance(prog, dict):
+                    snap["progress"] = {
+                        **prog,
+                        "rows": list(prog.get("rows") or []),
+                    }
+            self._send(200, _json(snap)); return
 
         if path == "/api/livereload":
             # Server-Sent Events: emits "reload" when any watched file changes.

@@ -187,6 +187,34 @@
   .formtag.e{background:#dcfce7;color:#15803d}
   .formtag.h{background:#fef3c7;color:#b45309}
   .formtag.u{background:#fae8ff;color:#a21caf}
+  /* Live Workers Grid (dark terminal dashboard) */
+  .lw-wrap{background:#0b0e14;border:1px solid #1e2533;border-radius:12px;padding:14px;color:#e2e8f0;margin-bottom:10px}
+  .lw-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .lw-title{font-weight:700;font-size:13px;color:#f1f5f9}
+  .lw-meta{font-size:11.5px;color:#94a3b8;font-family:ui-monospace,Consolas,monospace}
+  .lw-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+  .lw-stat{background:#111622;border:1px solid #1f2937;border-radius:9px;padding:10px 12px}
+  .lw-stat .v{font-size:22px;font-weight:800;line-height:1.1;font-family:ui-monospace,Consolas,monospace}
+  .lw-stat .k{font-size:11px;color:#94a3b8;margin-top:3px}
+  .lw-stat.ok .v{color:#22c55e}
+  .lw-stat.fail .v{color:#ef4444}
+  .lw-stat.time .v{color:#f8fafc}
+  .lw-stat.wrk .v{color:#60a5fa}
+  .lw-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+  @media (max-width:1280px){.lw-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media (max-width:780px){.lw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.lw-stats{grid-template-columns:repeat(2,1fr)}}
+  .lw-card{background:#0f131c;border:1px solid #1e293b;border-radius:8px;padding:7px 8px;display:flex;flex-direction:column;min-height:126px}
+  .lw-head{display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;padding-bottom:4px;border-bottom:1px solid #1e293b}
+  .lw-wid{color:#94a3b8;font-weight:600;font-family:ui-monospace,Consolas,monospace}
+  .lw-ok{color:#22c55e;font-weight:700;font-family:ui-monospace,Consolas,monospace}
+  .lw-lines{font-family:ui-monospace,Consolas,monospace;font-size:10.5px;line-height:1.38;overflow:hidden;white-space:nowrap}
+  .lw-ln{overflow:hidden;text-overflow:ellipsis;color:#94a3b8}
+  .lw-ln.ok{color:#4ade80}
+  .lw-ln.hit{color:#facc15;font-weight:700}
+  .lw-ln.err{color:#f87171}
+  .lw-pager{display:flex;align-items:center;gap:6px}
+  .lw-pager button{margin:0;padding:3px 9px;font-size:11px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;cursor:pointer}
+  .lw-pager button:disabled{opacity:.4;cursor:default}
 </style>
 </head>
 <body>
@@ -557,12 +585,15 @@
     </div>
 
     <div class="card" data-page="reroll">
-      <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:12px;margin-bottom:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:12px;margin-bottom:16px;gap:8px;flex-wrap:wrap">
         <h2 style="border:none;padding:0;margin:0">job log / ผล <span id="jlog-name" class="muted"></span></h2>
-        <label class="sw" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (HIT) ตัดตัวไม่เจอออกจากตาราง">
-          <input type="checkbox" id="rr-hit-only" onchange="settingsSave(); if(selJob) viewJob(selJob)"><i></i>
-          <span>แสดงเฉพาะ ★ HIT</span>
-        </label>
+        <div class="flex" style="gap:10px;align-items:center">
+          <button type="button" id="btn-lw-mode" class="small ghost" style="margin:0;padding:4px 10px" onclick="toggleLiveWorkersMode()">🧱 Live Workers</button>
+          <label class="sw" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (HIT) ตัดตัวไม่เจอออกจากตาราง">
+            <input type="checkbox" id="rr-hit-only" onchange="settingsSave(); if(selJob) viewJob(selJob)"><i></i>
+            <span>แสดงเฉพาะ ★ HIT</span>
+          </label>
+        </div>
       </div>
       <div id="jprog" style="display:none;margin-bottom:8px">
         <div class="flex" style="justify-content:space-between">
@@ -584,6 +615,26 @@
           </tr></thead>
           <tbody id="jtab-body"></tbody>
         </table>
+      </div>
+      <div id="jworkers" class="lw-wrap" style="display:none">
+        <div class="lw-top">
+          <span class="lw-title">Live Workers</span>
+          <div class="flex" style="gap:10px;align-items:center">
+            <span id="lw-speed" class="lw-meta"></span>
+            <div class="lw-pager">
+              <button type="button" id="lw-prev" onclick="lwPageMove(-1)">◀</button>
+              <span id="lw-page-lbl" class="lw-meta">1/1</span>
+              <button type="button" id="lw-next" onclick="lwPageMove(1)">▶</button>
+            </div>
+          </div>
+        </div>
+        <div class="lw-stats">
+          <div class="lw-stat ok"><div class="v" id="lw-ok">0</div><div class="k">สำเร็จ</div></div>
+          <div class="lw-stat fail"><div class="v" id="lw-fail">0</div><div class="k">ล้มเหลว</div></div>
+          <div class="lw-stat time"><div class="v" id="lw-time">00:00</div><div class="k">เวลา</div></div>
+          <div class="lw-stat wrk"><div class="v" id="lw-cnt">0</div><div class="k">workers</div></div>
+        </div>
+        <div id="lw-grid" class="lw-grid"></div>
       </div>
       <pre id="jlog" class="log">(เลือกงานจากทางซ้ายเพื่อดู log)</pre>
     </div>
@@ -1904,9 +1955,82 @@ async function loadJobs(){
   });
 }
 
+let _viewJobInFlight = false;
+let _lwMode = true; // true = Live Workers grid, false = classic combined log
+let _lwPage = 0;
+const _LW_PER_PAGE = 25;
+let _lwTotalPages = 1;
+
+function toggleLiveWorkersMode(){
+  _lwMode = !_lwMode;
+  const btn = document.getElementById('btn-lw-mode');
+  if (btn) btn.textContent = _lwMode ? '🧱 Live Workers' : '📜 Log รวม';
+  if (selJob) viewJob(selJob);
+}
+function lwPageMove(delta){
+  _lwPage = Math.max(0, Math.min(_lwTotalPages - 1, _lwPage + delta));
+  if (selJob) viewJob(selJob);
+}
+function _fmtMMSS(sec){
+  sec = Math.max(0, Math.floor(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+}
+function renderLiveWorkers(d){
+  const wrap = document.getElementById('jworkers');
+  const jlog = document.getElementById('jlog');
+  if (!wrap) return;
+  const wlist = d.workers || [];
+  const wtotal = d.worker_total || 0;
+  if (!_lwMode || !wtotal){
+    wrap.style.display = 'none';
+    if (jlog) jlog.style.display = '';
+    return;
+  }
+  wrap.style.display = '';
+  if (jlog) jlog.style.display = 'none';
+  const okN = d.worker_ok || 0;
+  const failN = d.worker_fail || 0;
+  const started = d.started_at || 0;
+  const endTs = d.finished_at || Math.floor(Date.now()/1000);
+  const elapsed = started ? Math.max(1, endTs - started) : 1;
+  const perSec = (okN / elapsed);
+  const perDay = Math.round(perSec * 86400);
+  document.getElementById('lw-ok').textContent = okN.toLocaleString();
+  document.getElementById('lw-fail').textContent = failN.toLocaleString();
+  document.getElementById('lw-time').textContent = _fmtMMSS(elapsed);
+  document.getElementById('lw-cnt').textContent = wtotal.toLocaleString();
+  document.getElementById('lw-speed').textContent =
+    `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน` + (d.worker_hit ? ` · ★ HIT ${d.worker_hit}` : '');
+  _lwTotalPages = Math.max(1, Math.ceil(wtotal / _LW_PER_PAGE));
+  if (_lwPage >= _lwTotalPages) _lwPage = _lwTotalPages - 1;
+  document.getElementById('lw-page-lbl').textContent = `${_lwPage + 1}/${_lwTotalPages}`;
+  document.getElementById('lw-prev').disabled = (_lwPage <= 0);
+  document.getElementById('lw-next').disabled = (_lwPage >= _lwTotalPages - 1);
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const grid = document.getElementById('lw-grid');
+  grid.innerHTML = wlist.map(w=>{
+    const lns = (w.lines||[]).map(ln=>{
+      const cls = ln.includes('★ HIT') ? 'hit'
+                : (ln.includes('FAIL') || ln.includes('ERR')) ? 'err'
+                : (ln.includes('OK ')) ? 'ok' : '';
+      return `<div class="lw-ln ${cls}" title="${esc(ln)}">${esc(ln)}</div>`;
+    }).join('');
+    return `<div class="lw-card">
+      <div class="lw-head"><span class="lw-wid">Worker #${w.id}</span><span class="lw-ok">ok ${w.ok||0}</span></div>
+      <div class="lw-lines">${lns || '<div class="lw-ln">...</div>'}</div>
+    </div>`;
+  }).join('');
+}
+
 async function viewJob(jid){
+  if (selJob !== jid) _lwPage = 0;
   selJob = jid;
-  const d = await API.get('/api/job?id=' + jid);
+  if (_viewJobInFlight) return;
+  _viewJobInFlight = true;
+  try{
+  const d = await API.get(`/api/job?id=${encodeURIComponent(jid)}&woffset=${_lwPage*_LW_PER_PAGE}&wlimit=${_LW_PER_PAGE}`);
+  if (!d || d.err) return;
   document.getElementById('jlog-name').textContent = ' · ' + d.kind + ' · ' + d.state;
   // progress bar
   const pb = document.getElementById('jprog');
@@ -2029,6 +2153,9 @@ async function viewJob(jid){
     tail = `\n— เสร็จ: ${d.result.ok_count||0}/${n} ตัวมี xml —`;
   }
   document.getElementById('jlog').textContent = lines + err + tail;
+  renderLiveWorkers(d);
+  }catch(e){}
+  finally{ _viewJobInFlight = false; }
 }
 
 // Create jobs report one row per minted account. The reroll table's columns
@@ -2831,10 +2958,21 @@ let _loadAllTick = 0;
 function loadAll(){
   _loadAllTick++;
   const tab = document.body.getAttribute('data-tab') || '';
-  if (tab === 'accounts' || _loadAllTick === 1 || (_loadAllTick % 10) === 0){
+  const first = (_loadAllTick === 1);
+  // Only poll the active tab so 10 background endpoints don't choke Chrome's
+  // 6-connection limit per origin and freeze /api/job log updates.
+  if (selJob && (tab === 'reroll' || tab === 'create' || !tab)) viewJob(selJob);
+  if (first || (_loadAllTick % 3) === 0) loadJobs();
+  if (first || (_loadAllTick % 5) === 0) refreshProxyPill();
+  if (tab === 'accounts' || first){
     loadAccounts();
   }
-  loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); refreshProxyPill();
+  if (tab === 'check' || first){ loadChecked(); renderChkChips(); renderChkQueue(); }
+  if ((tab === 'login' || first) && typeof loadLoginBatch === 'function') loadLoginBatch();
+  if ((tab === 'teamshow' || first) && typeof loadTeamShow === 'function') loadTeamShow();
+  if ((tab === 'xmlgacha' || first) && typeof loadXmlGacha === 'function') loadXmlGacha();
+  if ((tab === 'farm' || first) && typeof loadFarm === 'function') loadFarm();
+  if ((tab === 'pvp' || first) && typeof loadPvp === 'function') loadPvp();
 }
 
 async function refreshProxyPill(){
