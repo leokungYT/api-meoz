@@ -481,7 +481,7 @@
         <h2 style="border:none;margin:0;padding:0">บัญชี (<span id="acc-count">0</span>)</h2>
         <label class="sw" title="เปิด = แสดงเฉพาะไอดีที่เจอเป้า (★ HIT) · ปิด = แสดงเฉพาะไอดีที่สุ่มไม่เจอ"
                style="background:#f8fafc;border:1px solid var(--line);border-radius:999px;padding:5px 12px">
-          <input type="checkbox" id="acc-hit-mode" checked onchange="settingsSave(); renderAccounts()"><i></i>
+          <input type="checkbox" id="acc-hit-mode" checked onchange="settingsSave(); _accSig=''; loadAccounts()"><i></i>
           <span id="acc-hit-mode-lbl" style="font-weight:600;font-size:13px">★ แสดงเฉพาะ HIT</span>
         </label>
         <span style="flex:1"></span>
@@ -489,11 +489,11 @@
         <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="deleteSelected()">🗑 ลบที่ติ๊ก (<span id="sel-count">0</span>)</button>
       </div>
       <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
-        <input id="acc-q" placeholder="ค้นหาฮีโร่ (เช่น izuku, katsuki) / UID / ชื่อ / mid ..." style="flex:2;min-width:220px" oninput="renderAccounts()">
-        <select id="acc-hero" style="flex:1;min-width:155px" onchange="renderAccounts()" title="กรองตามชื่อฮีโร่ที่สุ่มเจอ">
+        <input id="acc-q" placeholder="ค้นหาฮีโร่ (เช่น izuku, katsuki) / UID / ชื่อ / mid ..." style="flex:2;min-width:220px" oninput="renderAccounts(); scheduleLoadAccounts()">
+        <select id="acc-hero" style="flex:1;min-width:155px" onchange="_accSig=''; loadAccounts()" title="กรองตามชื่อฮีโร่ที่สุ่มเจอ">
           <option value="">ทุกฮีโร่ที่เจอ</option>
         </select>
-        <select id="acc-min-hit" style="flex:1;min-width:155px" onchange="settingsSave(); renderAccounts()" title="กรองจำนวนตัว HIT ในไอดี">
+        <select id="acc-min-hit" style="flex:1;min-width:155px" onchange="settingsSave(); _accSig=''; loadAccounts()" title="กรองจำนวนตัว HIT ในไอดี">
           <option value="0">จำนวน HIT: ทั้งหมด</option>
           <option value="1">HIT ≥ 1 ตัว</option>
           <option value="2">HIT ≥ 2 ตัวขึ้นไป</option>
@@ -1513,14 +1513,29 @@ let selJob = null;
 
 let ACCS = [];
 let _accSig = '';
+let ACCS_STATS = null;
+let ACCS_HEROES = null;
+let ACCS_FILT_TOTAL = null;
+let _accDebounce = null;
+function scheduleLoadAccounts(){
+  clearTimeout(_accDebounce);
+  _accDebounce = setTimeout(() => { _accSig = ''; loadAccounts(); }, 250);
+}
 async function loadAccounts(){
-  // One failed fetch used to leave the counter at 0 forever: loadAll() fires
-  // this without awaiting, so a rejection skipped renderAccounts entirely and
-  // the header kept claiming there were no accounts while the folder held
-  // hundreds. Retry instead of dying on a single hiccup.
   let d = null;
+  const hitModeEl = document.getElementById('acc-hit-mode');
+  const hitOnly = hitModeEl ? (hitModeEl.checked ? '1' : '0') : '';
+  const qVal = (document.getElementById('acc-q')?.value || '').trim();
+  const heroVal = (document.getElementById('acc-hero')?.value || '').trim();
+  const minHitVal = (document.getElementById('acc-min-hit')?.value || '').trim();
+  const qs = new URLSearchParams({limit: '1000'});
+  if (hitOnly !== '') qs.set('hit_only', hitOnly);
+  if (qVal) qs.set('q', qVal);
+  if (heroVal) qs.set('hero', heroVal);
+  if (minHitVal && minHitVal !== '0') qs.set('min_hit', minHitVal);
+  const url = '/api/accounts?' + qs.toString();
   for (let attempt = 0; attempt < 3; attempt++){
-    try { d = await API.get('/api/accounts'); break; }
+    try { d = await API.get(url); break; }
     catch (e){
       if (attempt === 2){ console.warn('accounts: giving up', e); return; }
       await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
@@ -1532,11 +1547,13 @@ async function loadAccounts(){
   const pathEl = document.getElementById('acc-dir-path');
   if (pathEl && d.dir) pathEl.textContent = d.dir;
   const next = d.accounts || [];
-  // loadAll() polls every 3s. Rebuilding the table for identical data was pure
-  // work, so only redraw when the list actually changed.
-  const sig = next.length + '|' + (next[0]?.file_stem || next[0]?.name || '') + '|' +
-              (next[next.length - 1]?.file_stem || next[next.length - 1]?.name || '') + '|' +
-              next.reduce((a, r) => a + (r.xml_exists || r.has_xml ? 1 : 0) + (r.hit ? 100000 : 0) + (r.hit_count || 0), 0);
+  ACCS_STATS = d.stats || null;
+  ACCS_HEROES = Array.isArray(d.heroes) ? d.heroes : null;
+  ACCS_FILT_TOTAL = (typeof d.filtered_total === 'number') ? d.filtered_total : null;
+  const stSig = ACCS_STATS ? `${ACCS_STATS.total}|${ACCS_STATS.hit}|${ACCS_STATS.xml}` : '';
+  const sig = stSig + '|' + (ACCS_FILT_TOTAL ?? next.length) + '|' + next.length + '|' +
+              (next[0]?.file_stem || next[0]?.name || '') + '|' +
+              (next[next.length - 1]?.file_stem || next[next.length - 1]?.name || '');
   ACCS = next;
   if (sig !== _accSig){ _accSig = sig; renderAccounts(); }
 }
@@ -1579,41 +1596,55 @@ function renderAccounts(){
   ACC_BY_KEY = {};
   rows.forEach(r => { ACC_BY_KEY[accRowKey(r)] = r; });
 
+  const stObj = ACCS_STATS;
+  const totalAll = stObj ? stObj.total : rows.length;
   const tn = document.getElementById('tab-acc-n');
-  if (tn) tn.textContent = rows.length;
+  if (tn) tn.textContent = totalAll;
 
   const hitRowsAll = rows.filter(r => !!r.hit);
-  const hit2Count = hitRowsAll.filter(r => (r.hit_count || (r.matched_heroes || []).length || 0) >= 2).length;
-  const hitXmlCount = hitRowsAll.filter(r => r.xml_exists || r.has_xml).length;
-  const elTot = document.getElementById('st-total'); if (elTot) elTot.textContent = rows.length;
-  const elHit = document.getElementById('st-hit');   if (elHit) elHit.textContent = hitRowsAll.length;
+  const hitCountAll = stObj ? stObj.hit : hitRowsAll.length;
+  const hit2Count = stObj ? stObj.hit2 : hitRowsAll.filter(r => (r.hit_count || (r.matched_heroes || []).length || 0) >= 2).length;
+  const xmlCountAll = stObj ? stObj.xml : rows.filter(r => r.xml_exists || r.has_xml).length;
+  const hitXmlCount = stObj ? stObj.hit_xml : hitRowsAll.filter(r => r.xml_exists || r.has_xml).length;
+  const elTot = document.getElementById('st-total'); if (elTot) elTot.textContent = totalAll;
+  const elHit = document.getElementById('st-hit');   if (elHit) elHit.textContent = hitCountAll;
   const elH2  = document.getElementById('st-hit2');  if (elH2)  elH2.textContent  = hit2Count;
-  const elXml = document.getElementById('st-xml');   if (elXml) elXml.textContent = rows.filter(r => r.xml_exists || r.has_xml).length;
+  const elXml = document.getElementById('st-xml');   if (elXml) elXml.textContent = xmlCountAll;
   const elDlHit = document.getElementById('acc-dl-hit-n'); if (elDlHit) elDlHit.textContent = hitXmlCount;
 
   // Populate hero quick-filter dropdown from all saved HIT accounts
   const heroSel = document.getElementById('acc-hero');
   if (heroSel){
     const prevHero = heroSel.value;
-    const heroCounts = new Map();
-    hitRowsAll.forEach(r => {
-      const seenInAcc = new Set();
-      (r.matched_heroes || []).forEach(h => {
-        const info = _accHeroInfo(h);
-        const key = (info.name || '').toLowerCase();
-        if (!key || seenInAcc.has(key)) return;
-        seenInAcc.add(key);
-        const cur = heroCounts.get(key) || {label: info.name, count: 0};
-        cur.count += 1;
-        heroCounts.set(key, cur);
+    let sortedHeroes = [];
+    const heroKeys = new Set();
+    if (ACCS_HEROES && ACCS_HEROES.length){
+      sortedHeroes = ACCS_HEROES.map(h => {
+        heroKeys.add(h.key);
+        return [h.key, {label: h.label, count: h.count}];
       });
-    });
-    const sortedHeroes = Array.from(heroCounts.entries()).sort((a, b) => b[1].count - a[1].count || a[1].label.localeCompare(b[1].label));
+    } else {
+      const heroCounts = new Map();
+      hitRowsAll.forEach(r => {
+        const seenInAcc = new Set();
+        (r.matched_heroes || []).forEach(h => {
+          const info = _accHeroInfo(h);
+          const key = (info.name || '').toLowerCase();
+          if (!key || seenInAcc.has(key)) return;
+          seenInAcc.add(key);
+          const cur = heroCounts.get(key) || {label: info.name, count: 0};
+          cur.count += 1;
+          heroCounts.set(key, cur);
+        });
+      });
+      sortedHeroes = Array.from(heroCounts.entries()).sort((a, b) => b[1].count - a[1].count || a[1].label.localeCompare(b[1].label));
+      sortedHeroes.forEach(([k]) => heroKeys.add(k));
+    }
     const opts = ['<option value="">ทุกฮีโร่ที่เจอ</option>'].concat(
       sortedHeroes.map(([k, v]) => `<option value="${_escHtml(k)}">${_escHtml(v.label)} (${v.count})</option>`)
     );
     heroSel.innerHTML = opts.join('');
-    if (prevHero && heroCounts.has(prevHero)) heroSel.value = prevHero;
+    if (prevHero && heroKeys.has(prevHero)) heroSel.value = prevHero;
   }
 
   // Toggle switch: ON = show ONLY HIT, OFF = show ONLY non-HIT (miss)
@@ -1675,7 +1706,9 @@ function renderAccounts(){
 
   ACC_FILT = filt;
   const filtXmlCount = filt.filter(r => r.xml_exists || r.has_xml).length;
-  document.getElementById('acc-count').textContent = filt.length;
+  document.getElementById('acc-count').textContent = (ACCS_FILT_TOTAL != null && ACCS_FILT_TOTAL > filt.length)
+    ? `${filt.length} / ${ACCS_FILT_TOTAL}`
+    : filt.length;
   const elDlFilt = document.getElementById('acc-dl-filt-n');
   if (elDlFilt) elDlFilt.textContent = filtXmlCount;
 
@@ -2777,7 +2810,15 @@ loadAccounts = async function(){
   syncBnAccounts(ACCS || []);
 };
 
-function loadAll(){ loadAccounts(); loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); refreshProxyPill(); }
+let _loadAllTick = 0;
+function loadAll(){
+  _loadAllTick++;
+  const tab = document.body.getAttribute('data-tab') || '';
+  if (tab === 'accounts' || _loadAllTick === 1 || (_loadAllTick % 10) === 0){
+    loadAccounts();
+  }
+  loadJobs(); if(selJob) viewJob(selJob); loadChecked(); renderChkChips(); renderChkQueue(); if (typeof loadLoginBatch === 'function') loadLoginBatch(); if (typeof loadTeamShow === 'function') loadTeamShow(); if (typeof loadXmlGacha === 'function') loadXmlGacha(); if (typeof loadFarm === 'function') loadFarm(); if (typeof loadPvp === 'function') loadPvp(); refreshProxyPill();
+}
 
 async function refreshProxyPill(){
   const el = document.getElementById('proxy-pill');
@@ -2875,6 +2916,7 @@ function showTab(name){
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
   if (name === 'pvp' && typeof loadPvp === 'function') loadPvp();
+  if (name === 'accounts' && typeof loadAccounts === 'function') loadAccounts();
 }
 showTab(localStorage.getItem('activeTab') || 'create');
 

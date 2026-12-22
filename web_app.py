@@ -737,29 +737,114 @@ def _normalize_hero_list(items) -> list[dict]:
     return out
 
 
+_ACCOUNTS_SNAP_LOCK = threading.Lock()
+_ACCOUNTS_SNAP_CACHE: dict = {"ts": 0.0, "sig": None, "rows": [], "stats": {}, "heroes": []}
+
+
+def _dir_sig() -> tuple:
+    sig = []
+    for d in (HIT_DIR, ACCOUNTS_DIR, NORAND_DIR, CHECKED_DIR):
+        try:
+            st = os.stat(d)
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
+def _list_accounts_snapshot(force: bool = False) -> tuple[list[dict], dict, list[dict]]:
+    now = time.time()
+    sig = _dir_sig()
+    with _ACCOUNTS_SNAP_LOCK:
+        if (not force
+                and _ACCOUNTS_SNAP_CACHE["sig"] == sig
+                and (now - _ACCOUNTS_SNAP_CACHE["ts"]) < 5.0):
+            return (
+                _ACCOUNTS_SNAP_CACHE["rows"],
+                _ACCOUNTS_SNAP_CACHE["stats"],
+                _ACCOUNTS_SNAP_CACHE["heroes"],
+            )
+    rows = _list_accounts_uncached()
+    hit_n = 0
+    hit2_n = 0
+    xml_n = 0
+    hit_xml_n = 0
+    hero_counts: dict[str, list] = {}
+    for r in rows:
+        has_xml = bool(r.get("xml_exists") or r.get("has_xml"))
+        if has_xml:
+            xml_n += 1
+        if r.get("hit"):
+            hit_n += 1
+            if has_xml:
+                hit_xml_n += 1
+            hc = int(r.get("hit_count") or len(r.get("matched_heroes") or []) or 1)
+            if hc >= 2:
+                hit2_n += 1
+            seen_h = set()
+            for h in (r.get("matched_heroes") or []):
+                nm = str((h.get("name") if isinstance(h, dict) else h) or "").strip()
+                k = nm.lower()
+                if not k or k in seen_h:
+                    continue
+                seen_h.add(k)
+                cur = hero_counts.get(k)
+                if cur is None:
+                    hero_counts[k] = [nm, 1]
+                else:
+                    cur[1] += 1
+    stats = {
+        "total": len(rows),
+        "hit": hit_n,
+        "hit2": hit2_n,
+        "xml": xml_n,
+        "hit_xml": hit_xml_n,
+    }
+    heroes = sorted(
+        ({"key": k, "label": v[0], "count": v[1]} for k, v in hero_counts.items()),
+        key=lambda x: (-x["count"], x["label"]),
+    )
+    with _ACCOUNTS_SNAP_LOCK:
+        _ACCOUNTS_SNAP_CACHE["ts"] = time.time()
+        _ACCOUNTS_SNAP_CACHE["sig"] = sig
+        _ACCOUNTS_SNAP_CACHE["rows"] = rows
+        _ACCOUNTS_SNAP_CACHE["stats"] = stats
+        _ACCOUNTS_SNAP_CACHE["heroes"] = heroes
+    return rows, stats, heroes
+
+
 def _list_accounts() -> list[dict]:
+    rows, _, _ = _list_accounts_snapshot()
+    return rows
+
+
+def _list_accounts_uncached() -> list[dict]:
     rows = []
     seen = set()
     # Walk HIT first so HIT metadata wins over any stale copy in accounts/ root.
-    # Read JSON files directly (store.load() sanitizes +, [, ] into _ which made
-    # renamed HIT files like `Katsuki+[20f5d515]+.json` vanish completely!).
     for bucket, src_dir in (("HIT", HIT_DIR),
                             ("", ACCOUNTS_DIR),
                             ("NORANDOM", NORAND_DIR),
                             ("CHECKED", CHECKED_DIR)):
         if not os.path.isdir(src_dir):
             continue
+        json_entries = []
+        xml_files_in_dir = set()
         try:
-            entries = sorted(os.listdir(src_dir))
+            with os.scandir(src_dir) as it:
+                for de in it:
+                    fn = de.name
+                    low = fn.lower()
+                    if low.endswith(".xml"):
+                        xml_files_in_dir.add(fn)
+                    elif low.endswith(".json") and not fn.startswith("_"):
+                        json_entries.append((fn, de.path, de))
         except OSError:
             continue
-        xml_files_in_dir = {fn for fn in entries if fn.lower().endswith(".xml")}
+        json_entries.sort(key=lambda x: x[0])
         seen_xml_in_dir = set()
-        for entry in entries:
-            if not entry.endswith(".json") or entry.startswith("_"):
-                continue
+        for entry, fp, de in json_entries:
             stem = entry[:-5]
-            fp = os.path.join(src_dir, entry)
             data = _read_account_json_cached(fp)
             if not data:
                 continue
@@ -770,18 +855,22 @@ def _list_accounts() -> list[dict]:
             seen.add(dedup_key)
             seen.add(acc_name)
 
-            # Locate XML by recorded xml_file, exact file stem, or internal acc_name.
-            xml_candidates = []
-            if data.get("xml_file"):
-                xml_candidates.append(os.path.join(src_dir, os.path.basename(str(data["xml_file"]))))
-            xml_candidates.extend([
-                os.path.join(src_dir, f"{stem}_LINE_COCOS_PREF_KEY.xml"),
-                os.path.join(src_dir, f"{acc_name}_LINE_COCOS_PREF_KEY.xml"),
-                _xml_path(acc_name),
-            ])
-            xml_fp = next((p for p in xml_candidates if os.path.exists(p)), "")
-            if xml_fp and os.path.dirname(xml_fp) == src_dir:
-                seen_xml_in_dir.add(os.path.basename(xml_fp))
+            # Fast O(1) XML lookup in memory before falling back to disk stat.
+            xml_fp = ""
+            rec_xml = os.path.basename(str(data["xml_file"])) if data.get("xml_file") else ""
+            for cand_fn in (
+                rec_xml,
+                f"{stem}_LINE_COCOS_PREF_KEY.xml",
+                f"{acc_name}_LINE_COCOS_PREF_KEY.xml",
+            ):
+                if cand_fn and cand_fn in xml_files_in_dir:
+                    xml_fp = os.path.join(src_dir, cand_fn)
+                    seen_xml_in_dir.add(cand_fn)
+                    break
+            if not xml_fp and bucket != "":
+                root_cand = _xml_path(acc_name)
+                if os.path.exists(root_cand):
+                    xml_fp = root_cand
             xml_rel = os.path.relpath(xml_fp, ACCOUNTS_DIR).replace("\\", "/") if xml_fp else ""
 
             is_hit = bool(data.get("hit")) or bucket == "HIT" or ("HIT" in stem.upper())
@@ -804,7 +893,7 @@ def _list_accounts() -> list[dict]:
             saved_at = str(data.get("reroll_at") or data.get("saved_at") or "").strip()
             if not saved_at:
                 try:
-                    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(fp)))
+                    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(de.stat().st_mtime))
                 except OSError:
                     saved_at = ""
 
@@ -876,24 +965,15 @@ def _list_accounts() -> list[dict]:
 def _resolve_name(key: str) -> str | None:
     if not key:
         return None
-    for src_dir in (ACCOUNTS_DIR, HIT_DIR, NORAND_DIR, CHECKED_DIR):
-        if not os.path.isdir(src_dir):
-            continue
-        try:
-            entries = sorted(os.listdir(src_dir))
-        except OSError:
-            continue
-        for entry in entries:
-            if not entry.endswith(".json") or entry.startswith("_"):
-                continue
-            stem = entry[:-5]
-            data = _read_account_json_cached(os.path.join(src_dir, entry))
-            if not data:
-                continue
-            acc_name = str(data.get("name") or stem).strip()
-            user_key = str(data.get("user_key") or "").strip()
-            if key in (stem, acc_name, user_key, str(data.get("uid") or "")):
-                return acc_name
+    direct = os.path.join(ACCOUNTS_DIR, f"{key}.json")
+    if os.path.isfile(direct):
+        data = _read_account_json_cached(direct)
+        if data:
+            return str(data.get("name") or key).strip()
+    rows, _, _ = _list_accounts_snapshot()
+    for r in rows:
+        if key in (r.get("file_stem"), r.get("name"), r.get("user_key"), r.get("uid")):
+            return r.get("name")
     return None
 
 
@@ -4538,10 +4618,52 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_static(path.split("/", 2)[-1]); return
 
         if path == "/api/accounts":
-            self._send(200, _json({"accounts": _list_accounts(),
-                                   "dir": ACCOUNTS_DIR,
-                                   "hit_dir": HIT_DIR,
-                                   "norand_dir": NORAND_DIR})); return
+            rows, stats, heroes = _list_accounts_snapshot()
+            if q("all") == "1":
+                self._send(200, _json({"accounts": rows, "total": len(rows),
+                                       "filtered_total": len(rows),
+                                       "stats": stats, "heroes": heroes,
+                                       "dir": ACCOUNTS_DIR,
+                                       "hit_dir": HIT_DIR,
+                                       "norand_dir": NORAND_DIR})); return
+            limit = max(1, min(10000, int(q("limit") or 1000)))
+            hit_only = q("hit_only")
+            q_str = q("q").lower().strip()
+            hero_q = q("hero").lower().strip()
+            min_hit = int(q("min_hit") or 0)
+            filt = rows
+            if hit_only in ("1", "true", "0", "false"):
+                want_hit = hit_only in ("1", "true")
+                filt = [r for r in filt if bool(r.get("hit")) == want_hit]
+            if min_hit > 0:
+                filt = [r for r in filt if int(r.get("hit_count") or len(r.get("matched_heroes") or []) or (1 if r.get("hit") else 0)) >= min_hit]
+            if hero_q:
+                filt = [r for r in filt if any(
+                    hero_q in str((h.get("name") if isinstance(h, dict) else h) or "").lower()
+                    or hero_q in str((h.get("code") if isinstance(h, dict) else "") or "").lower()
+                    for h in (r.get("matched_heroes") or [])
+                )]
+            if q_str:
+                filt = [r for r in filt if (
+                    q_str in str(r.get("display_name") or "").lower()
+                    or q_str in str(r.get("uid") or "").lower()
+                    or q_str in str(r.get("name") or "").lower()
+                    or q_str in str(r.get("file_stem") or "").lower()
+                    or q_str in str(r.get("mid") or "").lower()
+                    or any(q_str in str((h.get("name") if isinstance(h, dict) else h) or "").lower()
+                           or q_str in str((h.get("code") if isinstance(h, dict) else "") or "").lower()
+                           for h in (r.get("matched_heroes") or []))
+                )]
+            self._send(200, _json({
+                "accounts": filt[:limit],
+                "total": len(rows),
+                "filtered_total": len(filt),
+                "stats": stats,
+                "heroes": heroes,
+                "dir": ACCOUNTS_DIR,
+                "hit_dir": HIT_DIR,
+                "norand_dir": NORAND_DIR,
+            })); return
 
         if path == "/api/catalog":
             fp = os.path.join(WEB_DIR, "_catalog.json")
