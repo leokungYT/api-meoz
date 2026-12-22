@@ -107,8 +107,14 @@ def load(name: str, directory: str = DEFAULT_DIR) -> Optional[Account]:
     path = _path(directory, name)
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        return Account.from_dict(json.load(fh))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return None
+        return Account.from_dict(data)
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def list_accounts(directory: str = DEFAULT_DIR) -> List[Account]:
@@ -116,7 +122,7 @@ def list_accounts(directory: str = DEFAULT_DIR) -> List[Account]:
         return []
     out: List[Account] = []
     for entry in sorted(os.listdir(directory)):
-        if entry.endswith(".json"):
+        if entry.endswith(".json") and not entry.startswith("_"):
             acc = load(entry[:-5], directory)
             if acc is not None:
                 out.append(acc)

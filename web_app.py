@@ -4757,7 +4757,10 @@ class Handler(BaseHTTPRequestHandler):
                         with os.scandir(sub) as it:
                             for de in it:
                                 if de.name.endswith(".json") and not de.name.startswith("_"):
-                                    a = store.load(de.name[:-5], sub)
+                                    try:
+                                        a = store.load(de.name[:-5], sub)
+                                    except Exception:
+                                        a = None
                                     if a is not None and a.has_session:
                                         acc = a
                                         name = a.name
