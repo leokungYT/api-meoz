@@ -226,10 +226,12 @@ def _lr_watcher():
         try:
             web, py = _lr_scan_files()
             if py > py0 + 0.1:
-                print(f"[livereload] .py changed → restarting process")
+                print("[livereload] .py changed → restarting process")
                 LIVERELOAD_TICK[0] += 1   # bump so last SSE client sees change
                 time.sleep(0.3)
-                os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+                import subprocess as _sp_lr
+                _sp_lr.Popen([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+                os._exit(0)
             if web > web0 + 0.1:
                 print(f"[livereload] web asset changed → notify clients")
                 LIVERELOAD_TICK[0] += 1
