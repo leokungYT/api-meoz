@@ -6913,7 +6913,7 @@ def main():
     print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
-    print(f"[web_app] serving {url} (panel v1.2.0)")
+    print(f"[web_app] serving {url} (panel v1.3.0)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
