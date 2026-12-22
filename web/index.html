@@ -192,10 +192,11 @@
   .lw-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
   .lw-title{font-weight:700;font-size:13px;color:#f1f5f9}
   .lw-meta{font-size:11.5px;color:#94a3b8;font-family:ui-monospace,Consolas,monospace}
-  .lw-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+  .lw-stats{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px}
   .lw-stat{background:#111622;border:1px solid #1f2937;border-radius:9px;padding:10px 12px}
   .lw-stat .v{font-size:22px;font-weight:800;line-height:1.1;font-family:ui-monospace,Consolas,monospace}
   .lw-stat .k{font-size:11px;color:#94a3b8;margin-top:3px}
+  .lw-stat.hit .v{color:#facc15}
   .lw-stat.ok .v{color:#22c55e}
   .lw-stat.fail .v{color:#ef4444}
   .lw-stat.time .v{color:#f8fafc}
@@ -591,11 +592,15 @@
     <div class="card" data-page="reroll">
       <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:12px;margin-bottom:16px;gap:8px;flex-wrap:wrap">
         <h2 style="border:none;padding:0;margin:0">job log / ผล <span id="jlog-name" class="muted"></span></h2>
-        <div class="flex" style="gap:10px;align-items:center">
+        <div class="flex" style="gap:10px;align-items:center;flex-wrap:wrap">
           <button type="button" id="btn-lw-mode" class="small ghost" style="margin:0;padding:4px 10px" onclick="toggleLiveWorkersMode()">🧱 Live Workers</button>
-          <label class="sw" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (HIT) ตัดตัวไม่เจอออกจากตาราง">
+          <label class="sw" title="เปิดเพื่อแสดงรายชื่อตัวที่เจอและตาราง HIT · ปิดเพื่อซ่อนไว้ให้ดูแค่เลขใน Live Workers">
+            <input type="checkbox" id="rr-show-hits" onchange="toggleShowHitDetails(this.checked)"><i></i>
+            <span>ดูรายชื่อ HIT</span>
+          </label>
+          <label class="sw" id="rr-hit-only-wrap" style="display:none" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (HIT) ตัดตัวไม่เจอออกจากตาราง">
             <input type="checkbox" id="rr-hit-only" onchange="settingsSave(); if(selJob) viewJob(selJob)"><i></i>
-            <span>แสดงเฉพาะ ★ HIT</span>
+            <span>เฉพาะ ★ HIT</span>
           </label>
         </div>
       </div>
@@ -634,6 +639,7 @@
           </div>
         </div>
         <div class="lw-stats">
+          <div class="lw-stat hit"><div class="v" id="lw-hit">0</div><div class="k">★ HIT</div></div>
           <div class="lw-stat ok"><div class="v" id="lw-ok">0</div><div class="k">สำเร็จ</div></div>
           <div class="lw-stat fail"><div class="v" id="lw-fail">0</div><div class="k">ล้มเหลว</div></div>
           <div class="lw-stat time"><div class="v" id="lw-time">00:00</div><div class="k">เวลา</div></div>
@@ -1962,11 +1968,19 @@ async function loadJobs(){
 
 let _viewJobInFlight = false;
 let _lwMode = true; // true = Live Workers grid, false = classic combined log
-let _showHitTable = false; // compact hero counter chips by default so Live Workers never gets pushed down
+let _showHitDetails = false; // OFF by default: keep Live Workers clean at top with ★ HIT count box inside
+let _showHitTable = false;
 let _lwPage = 0;
 const _LW_PER_PAGE = 25;
 let _lwTotalPages = 1;
 
+function toggleShowHitDetails(on){
+  _showHitDetails = !!on;
+  const wrap = document.getElementById('rr-hit-only-wrap');
+  if (wrap) wrap.style.display = _showHitDetails ? '' : 'none';
+  if (!_showHitDetails) _showHitTable = false;
+  if (selJob) viewJob(selJob);
+}
 function toggleHitTable(){
   _showHitTable = !_showHitTable;
   if (selJob) viewJob(selJob);
@@ -1974,6 +1988,10 @@ function toggleHitTable(){
 function renderHitSummaryBar(rows, totalHits){
   const bar = document.getElementById('jhitbar');
   if (!bar) return;
+  if (!_showHitDetails){
+    bar.style.display = 'none';
+    return;
+  }
   const hitRows = (rows || []).filter(r => r && r.hit);
   const countNum = Math.max(Number(totalHits || 0), hitRows.length);
   if (!countNum){
@@ -2037,17 +2055,20 @@ function renderLiveWorkers(d){
   if (jlog) jlog.style.display = 'none';
   const okN = d.worker_ok || 0;
   const failN = d.worker_fail || 0;
+  const hitN = Math.max(Number(d.worker_hit || 0), Number((d.progress && d.progress.hits) || 0), Number((d.result && d.result.hit_count) || 0));
   const started = d.started_at || 0;
   const endTs = d.finished_at || Math.floor(Date.now()/1000);
   const elapsed = started ? Math.max(1, endTs - started) : 1;
   const perSec = (okN / elapsed);
   const perDay = Math.round(perSec * 86400);
+  const hitEl = document.getElementById('lw-hit');
+  if (hitEl) hitEl.textContent = hitN.toLocaleString();
   document.getElementById('lw-ok').textContent = okN.toLocaleString();
   document.getElementById('lw-fail').textContent = failN.toLocaleString();
   document.getElementById('lw-time').textContent = _fmtMMSS(elapsed);
   document.getElementById('lw-cnt').textContent = wtotal.toLocaleString();
   document.getElementById('lw-speed').textContent =
-    `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน` + (d.worker_hit ? ` · ★ HIT ${d.worker_hit}` : '');
+    `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน`;
   _lwTotalPages = Math.max(1, Math.ceil(wtotal / _LW_PER_PAGE));
   if (_lwPage >= _lwTotalPages) _lwPage = _lwTotalPages - 1;
   document.getElementById('lw-page-lbl').textContent = `${_lwPage + 1}/${_lwTotalPages}`;
@@ -2115,7 +2136,7 @@ async function viewJob(jid){
   if (rows && hitOnly){
     rows = rows.filter(r => r.hit);
   }
-  if (!_showHitTable){
+  if (!_showHitDetails || !_showHitTable){
     tbw.style.display = 'none';
   } else if (rows && rows.length){
     tbw.style.display = '';
