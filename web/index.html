@@ -215,6 +215,10 @@
   .lw-pager{display:flex;align-items:center;gap:6px}
   .lw-pager button{margin:0;padding:3px 9px;font-size:11px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;cursor:pointer}
   .lw-pager button:disabled{opacity:.4;cursor:default}
+  .hitbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;margin-bottom:10px;background:#f8fafc;border:1px solid var(--line);border-radius:10px}
+  .hitbar-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px 3px 4px;border-radius:999px;background:#dcfce7;border:1px solid #86efac;color:#14532d;font-size:12px;font-weight:600}
+  .hitbar-chip img{width:20px;height:20px;border-radius:50%;object-fit:cover}
+  .hitbar-cnt{background:#16a34a;color:#fff;font-size:11px;font-weight:800;padding:1px 6px;border-radius:999px}
 </style>
 </head>
 <body>
@@ -606,6 +610,7 @@
                background:linear-gradient(90deg,#4f8cff,#30d158);transition:.25s"></div>
         </div>
       </div>
+      <div id="jhitbar" class="hitbar" style="display:none"></div>
       <div id="jtab" style="display:none;overflow-x:auto;margin-bottom:10px">
         <table>
           <thead><tr>
@@ -1957,9 +1962,50 @@ async function loadJobs(){
 
 let _viewJobInFlight = false;
 let _lwMode = true; // true = Live Workers grid, false = classic combined log
+let _showHitTable = false; // compact hero counter chips by default so Live Workers never gets pushed down
 let _lwPage = 0;
 const _LW_PER_PAGE = 25;
 let _lwTotalPages = 1;
+
+function toggleHitTable(){
+  _showHitTable = !_showHitTable;
+  if (selJob) viewJob(selJob);
+}
+function renderHitSummaryBar(rows, totalHits){
+  const bar = document.getElementById('jhitbar');
+  if (!bar) return;
+  const hitRows = (rows || []).filter(r => r && r.hit);
+  const countNum = Math.max(Number(totalHits || 0), hitRows.length);
+  if (!countNum){
+    bar.style.display = 'none';
+    return;
+  }
+  const byHero = {};
+  const codeOf = x => (typeof x === 'object' && x) ? (x.code||x.id||x.name||'') : String(x||'');
+  hitRows.forEach(r=>{
+    const seenInRow = new Set();
+    (r.matched || []).forEach(m=>{
+      const c = codeOf(m);
+      if (!c || seenInRow.has(c)) return;
+      seenInRow.add(c);
+      const nm = (typeof m === 'object' && m.name && m.name !== c) ? m.name : nameFor(c);
+      if (!byHero[c]) byHero[c] = {code: c, name: nm || c, count: 0};
+      byHero[c].count += 1;
+    });
+  });
+  const list = Object.values(byHero).sort((a,b)=>b.count - a.count);
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const chips = list.map(h=>{
+    const im = imgFor(h.code);
+    const imgHtml = im ? `<img src="${im}">` : '';
+    return `<span class="hitbar-chip">${imgHtml}<span>${esc(h.name)}</span><span class="hitbar-cnt">×${h.count}</span></span>`;
+  }).join('');
+  bar.style.display = 'flex';
+  bar.innerHTML =
+    `<span class="pill g" style="font-weight:700">★ HIT ${countNum}</span>` +
+    chips +
+    `<button type="button" class="small ghost" style="margin:0 0 0 auto;padding:3px 9px;font-size:11px" onclick="toggleHitTable()">${_showHitTable ? '▲ ซ่อนตาราง' : '📋 ดูตาราง'}</button>`;
+}
 
 function toggleLiveWorkersMode(){
   _lwMode = !_lwMode;
@@ -2053,18 +2099,25 @@ async function viewJob(jid){
   // table view for reroll (live rows from progress, or final hits+misses)
   const tbw = document.getElementById('jtab');
   const tbb = document.getElementById('jtab-body');
-  if (d.kind === 'create'){ renderCreateResult(d); }
-  else{
-  let rows = (d.progress && d.progress.rows) || null;
-  if (!rows && d.result){
-    rows = [...(d.result.hits||[]).map(r=>({...r,hit:true})),
-            ...(d.result.misses||[]).map(r=>({...r,hit:false}))];
+  if (d.kind === 'create'){
+    const hb = document.getElementById('jhitbar'); if (hb) hb.style.display = 'none';
+    renderCreateResult(d);
   }
+  else{
+  let allRows = (d.progress && d.progress.rows) || null;
+  if (!allRows && d.result){
+    allRows = [...(d.result.hits||[]).map(r=>({...r,hit:true})),
+               ...(d.result.misses||[]).map(r=>({...r,hit:false}))];
+  }
+  renderHitSummaryBar(allRows, (p && p.hits) || (d.result && d.result.hit_count) || 0);
+  let rows = allRows ? [...allRows] : null;
   const hitOnly = !!(document.getElementById('rr-hit-only') && document.getElementById('rr-hit-only').checked);
   if (rows && hitOnly){
     rows = rows.filter(r => r.hit);
   }
-  if (rows && rows.length){
+  if (!_showHitTable){
+    tbw.style.display = 'none';
+  } else if (rows && rows.length){
     tbw.style.display = '';
     tbb.innerHTML = rows.map(r=>{
       const st = r.hit ? '<span class="pill g">★ HIT</span>'
@@ -2135,7 +2188,7 @@ async function viewJob(jid){
       const tk = fmt(r.pre_tickets, r.tickets);
       return `<tr><td title="${rawTip}"><b>${nm}</b></td><td>${st}</td><td>${rnd}</td><td>${rb}</td><td>${tk}</td><td>${mt}</td><td>${pl}</td><td>${dl}</td></tr>`;
     }).join('');
-  } else if (hitOnly && p && p.done > 0) {
+  } else if (_showHitTable && hitOnly && p && p.done > 0) {
     tbw.style.display = '';
     tbb.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:14px">ยังไม่มีตัว ★ HIT (ซ่อนตัว miss อยู่)</td></tr>';
   } else {
