@@ -1308,20 +1308,35 @@ class _ProxyBalancer:
 
 
 # ---------- workers ----------
+def _short_err_tag(exc) -> str:
+    s = str(exc).lower()
+    if "429" in s or "too many requests" in s: return "429"
+    if "403" in s or "forbidden" in s: return "403"
+    if "407" in s: return "407-auth"
+    if "502" in s or "bad gateway" in s: return "502"
+    if "503" in s: return "503"
+    if "timed out" in s or "timeout" in s: return "timeout"
+    if "proxy" in s: return "ProxyErr"
+    if "ssl" in s: return "SSL"
+    if "reset" in s or "closed" in s or "eof" in s: return "closed"
+    return "net"
+
+
 def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use_proxy_pool=False):
     proxy_pool = []
     if use_proxy_pool or _chan_proxy_has_content():
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    # Full concurrency across all hosts — no artificial mint queue throttling
-    _per_gw_mint = max(1, int(workers))
+    # Cap concurrent mints per gateway host (~20/host = 60 across 3 hosts) so
+    # high worker counts don't flood Nettify into a swap#20 retry storm.
+    _per_gw_mint = min(max(12, int(workers) // max(1, _n_hosts * 2)), 25) if proxy_pool else 20
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=60.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _kill_all_vpns(log=lambda m: _job_log(jid, m))
         _pstat = _proxy_status()
-        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts (full parallel)")
+        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts ({_per_gw_mint} mint/host)")
 
     def step(label, fn):
         t0 = time.time()
@@ -1486,7 +1501,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    _per_gw_mint = max(1, int(workers))
+    _per_gw_mint = min(max(12, int(workers) // max(1, _n_hosts * 2)), 25) if proxy_pool else 20
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=60.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
@@ -1731,8 +1746,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             runner.drop_session(name)
                             g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
                             if (attempt + 1) in (3, 8, 20, 50):
-                                _job_wlog(jid, wid, f"[{i}] {label} swap#{attempt+1}")
-                            time.sleep(0.1 if attempt < 10 else 0.3)
+                                _job_wlog(jid, wid, f"[{i}] {label} swap#{attempt+1} ({_short_err_tag(exc)})")
+                            time.sleep(0.2 if attempt < 5 else (0.5 if attempt < 15 else 1.0))
                             continue
                         return False, exc
                 return False, None
