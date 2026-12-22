@@ -2204,6 +2204,7 @@ function _applyCatalogData(c){
     }
   });
   renderChips();
+  if (typeof renderPick === 'function') renderPick();
   if (ACCS && ACCS.length) renderAccounts();
   if (typeof tmRenderSlots === 'function') tmRenderSlots();
   if (typeof xgRenderChips === 'function') xgRenderChips();
@@ -2262,7 +2263,8 @@ function imgFor(code){
 
 // ---------- target picker modal ----------
 let TP_SEL = new Set();
-let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team' | 'xmlgacha'
+let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team' | 'xmlgacha' | 'banner'
+let TP_BANNER_IDX = -1;
 function _maybeAutoSyncCatalog(){
   if (!CATALOG_SYNCED && !CATALOG_SYNCING) syncCatalog(true);
 }
@@ -2300,6 +2302,15 @@ function openXmlGachaPicker(){
   renderPicker();
   _maybeAutoSyncCatalog();
 }
+function openBannerPicker(i){
+  if (!PICKED_LIST[i]) return;
+  TP_MODE = 'banner';
+  TP_BANNER_IDX = i;
+  TP_SEL = new Set((PICKED_LIST[i].targets || []).map(s=>String(s).trim().toLowerCase()).filter(Boolean));
+  document.getElementById('tp-modal').classList.add('on');
+  renderPicker();
+  _maybeAutoSyncCatalog();
+}
 function closeTargetPicker(){ document.getElementById('tp-modal').classList.remove('on'); }
 function clearPickerSelection(){ TP_SEL = new Set(); renderPicker(); }
 function applyPicker(){
@@ -2321,6 +2332,14 @@ function applyPicker(){
     if (el) el.value = vals.join(',');
     settingsSave();
     if (typeof xgRenderChips === 'function') xgRenderChips();
+    closeTargetPicker();
+    return;
+  }
+  if (TP_MODE === 'banner' && TP_BANNER_IDX >= 0 && PICKED_LIST[TP_BANNER_IDX]){
+    PICKED_LIST[TP_BANNER_IDX].targets = vals;
+    PICKED_LIST[TP_BANNER_IDX].star = true;
+    syncSave();
+    renderPick();
     closeTargetPicker();
     return;
   }
@@ -2647,33 +2666,56 @@ function renderPick(){
     const cost = parts.length ? parts.join(' / ') : 'free';
     const img = g.bg ? `<img src="${g.bg}" style="width:38px;height:38px;object-fit:cover;border-radius:6px" onerror="this.style.display='none'">` : '';
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:10px;background:#f8fafc';
+    row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#f8fafc;width:100%;box-sizing:border-box';
     const roleLbl = i===0 ? 'ตู้หลัก' : (i===1 ? 'ตู้รอง' : `ตู้ ${i+1}`);
     const roleColor = i===0 ? '#2563eb' : (i===1 ? '#9333ea' : '#64748b');
     const isStar = item.star !== false;
     const starStyle = isStar
       ? 'background:#fef3c7;color:#b45309;border:1px solid #f59e0b;font-weight:700'
       : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1';
+    const tgts = item.targets || [];
+    const chipsHtml = tgts.length
+      ? tgts.map((c, ci)=>{
+          const im = imgFor(c);
+          const nm = nameFor(c);
+          return `<span class="chip" data-brm="${i}:${ci}" title="คลิกเพื่อลบ ${c}" style="cursor:pointer;font-size:11px;padding:2px 7px">${im?`<img src="${im}">`:''}${nm} ✕</span>`;
+        }).join('')
+      : '<span class="muted" style="font-size:11px">(ยังไม่ระบุ — ใช้เป้าหลักด้านล่าง)</span>';
     row.innerHTML = `
-      <div style="min-width:52px;text-align:center;font-weight:700;color:#fff;background:${roleColor};
-                  padding:4px 6px;border-radius:6px;font-size:11px">${roleLbl}</div>
-      ${img}
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600;color:#1f2937;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.name||g.groupId}</div>
-        <div style="color:#6b7684;font-size:11px">${g.groupId} / ${g.gachaId} · idx=${g.index||1} · x${g.count||1} · ${cost}</div>
-        <input class="rr-pick-targets" data-i="${i}"
-               value="${(item.targets||[]).join(',').replace(/"/g,'&quot;')}"
-               placeholder="เป้าเฉพาะตู้นี้ (เว้น=ใช้เป้าหลักด้านล่าง)"
-               style="margin-top:4px;width:100%;font-size:11px;padding:4px 6px;border:1px solid var(--line);border-radius:6px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap">
+        <div style="min-width:52px;text-align:center;font-weight:700;color:#fff;background:${roleColor};
+                    padding:4px 6px;border-radius:6px;font-size:11px">${roleLbl}</div>
+        ${img}
+        <div style="flex:1;min-width:120px">
+          <div style="font-weight:600;color:#1f2937;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.name||g.groupId}</div>
+          <div style="color:#6b7684;font-size:11px;word-break:break-all">${g.groupId} / ${g.gachaId} · idx=${g.index||1} · x${g.count||1} · ${cost}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+          <button class="small" data-bpick="${i}" title="กดเลือกตัวที่ต้องการจากตู้นี้"
+                  style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap">🎯 เลือกตัว</button>
+          <button class="small" data-star="${i}" title="ติดดาว = เจอตัวที่เลือกแล้วเอาตัวไว้ ไปต่อตู้ถัดไปทันที | ไม่ติด = สุ่มตู้นี้ต่อจนหมด"
+                  style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap;${starStyle}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</button>
+          <button class="small ghost" data-rm="${i}"
+                  style="margin:0;padding:4px 8px;background:#fee2e2;color:#b91c1c;border:none;border-radius:6px;cursor:pointer">✕</button>
+        </div>
       </div>
-      <button class="small" data-star="${i}" title="ติดดาว = เจอ HIT ตู้นี้แล้วเอาตัวไว้ ไปต่อตู้ถัดไปทันที | ไม่ติด = สุ่มตู้นี้ต่อจนหมด"
-              style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap;${starStyle}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</button>
-      <button class="small ghost" data-rm="${i}"
-              style="margin:0;padding:4px 8px;background:#fee2e2;color:#b91c1c;border:none;border-radius:6px;cursor:pointer">✕</button>`;
+      <div class="chips" style="margin:0">${chipsHtml}</div>
+      <input class="rr-pick-targets" data-i="${i}"
+             value="${tgts.join(',').replace(/"/g,'&quot;')}"
+             placeholder="หรือพิมพ์ code ตัวเฉพาะตู้นี้ คั่นด้วย , (เว้น=ใช้เป้าหลักด้านล่าง)"
+             style="width:100%;font-size:11px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;box-sizing:border-box">`;
     el.appendChild(row);
   });
+  el.querySelectorAll('button[data-bpick]').forEach(b=>b.onclick=()=>openBannerPicker(+b.dataset.bpick));
   el.querySelectorAll('button[data-star]').forEach(b=>b.onclick=()=>togglePickStar(+b.dataset.star));
   el.querySelectorAll('button[data-rm]').forEach(b=>b.onclick=()=>removePickAt(+b.dataset.rm));
+  el.querySelectorAll('[data-brm]').forEach(ch=>ch.onclick=()=>{
+    const [bi, ci] = ch.dataset.brm.split(':').map(Number);
+    if (PICKED_LIST[bi] && Array.isArray(PICKED_LIST[bi].targets)){
+      PICKED_LIST[bi].targets.splice(ci, 1);
+      syncSave(); renderPick();
+    }
+  });
   el.querySelectorAll('input.rr-pick-targets').forEach(inp=>{
     inp.oninput = ()=>setPickTargets(+inp.dataset.i, inp.value);
   });
