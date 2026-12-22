@@ -240,7 +240,7 @@ class LgrgsApi:
         self.session.headers.update(DEFAULT_HEADERS)
         if headers:
             self.session.headers.update(dict(headers))
-        self.timeout = timeout
+        self.timeout = (6.0, 12.0) if (proxy and timeout == 30.0) else timeout
         self.retries = retries
         self.min_interval = min_interval
         self._last_call = 0.0
@@ -361,7 +361,9 @@ class LgrgsApi:
                 )
             except requests.RequestException as exc:
                 last_exc = exc
-                if attempt < self.retries:
+                # In proxy mode, fail fast so caller swaps to a fresh IP instead
+                # of burning 4 × 30s = 120s retrying the same dead proxy tunnel.
+                if not self.session.proxies and attempt < self.retries:
                     time.sleep(1.0 + attempt)
                     continue
                 raise RuntimeError(f"{method} {url} failed: {exc}") from exc
