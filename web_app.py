@@ -1328,9 +1328,9 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    # Fast-blast mode: generous per-host concurrency so workers don't queue up
-    _per_gw_mint = min(max(30, int(workers) // max(1, _n_hosts)), 150) if proxy_pool else 20
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=15.0, mint_per_gateway=_per_gw_mint)
+    # Gentle per-host concurrency cap + staggered ramp-up so we don't trip proxy limits
+    _per_gw_mint = min(max(8, int(workers) // max(1, _n_hosts * 4)), 15) if proxy_pool else 15
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _kill_all_vpns(log=lambda m: _job_log(jid, m))
@@ -1448,8 +1448,8 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         for idx in range(n_threads):
             t = threading.Thread(target=_one, args=(idx,), daemon=True)
             t.start(); ts.append(t)
-            if (idx + 1) % 200 == 0:
-                time.sleep(0.01)
+            if n_threads > 30 and (idx + 1) % 15 == 0:
+                time.sleep(0.25)
         for t in ts: t.join()
         with lock:
             done = list(created)
@@ -1498,8 +1498,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    _per_gw_mint = min(max(30, int(workers) // max(1, _n_hosts)), 150) if proxy_pool else 20
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=15.0, mint_per_gateway=_per_gw_mint)
+    _per_gw_mint = min(max(8, int(workers) // max(1, _n_hosts * 4)), 15) if proxy_pool else 15
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
     if keep_miss:
@@ -1728,9 +1728,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             g_proxy = [proxy_bal.acquire()]
 
-            def _retry_step(label, fn_with_proxy, max_tries=5):
-                """Fast-fail proxy swap: quickly try another healthy host a few
-                times, then move on so workers never stall for minutes."""
+            def _retry_step(label, fn_with_proxy, max_tries=4):
+                """Original gentle retry: swap proxy on 429/403/network error with
+                short backoff so we stay under the proxy provider's rate limit."""
                 if not proxy_pool:
                     return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=min(max_tries, 4))
                 for attempt in range(max_tries):
@@ -1741,7 +1741,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
                             g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
-                            time.sleep(0.1)
+                            time.sleep(0.5 * (attempt + 1))
                             continue
                         return False, exc
                 return False, None
@@ -1757,7 +1757,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         return runner.create_guest_account(
                             name=name, auto_claim=False,
                             fast_fail_429=True, verify=False, proxy=px)
-                ok, mint_err = _retry_step("mint", _do_mint, max_tries=3)
+                ok, mint_err = _retry_step("mint", _do_mint, max_tries=4)
                 if not ok:
                     _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
                     _job_log(jid, f"  mint failed after retries{_err_txt}")
@@ -2279,8 +2279,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         for idx in range(n_threads):
             t = threading.Thread(target=_one_run, args=(idx,), daemon=True)
             t.start(); ts.append(t)
-            if (idx + 1) % 200 == 0:
-                time.sleep(0.01)
+            if n_threads > 30 and (idx + 1) % 15 == 0:
+                time.sleep(0.25)
         for t in ts: t.join()
         _job_done(jid, result={
             "attempts": max_attempts, "hits": hits, "misses": misses,

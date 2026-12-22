@@ -228,8 +228,7 @@ def _msgpack_post(
         "Accept-Encoding": "gzip",
     }
     px = _proxies(proxy)
-    req_to = (5.0, min(timeout, 10.0)) if (proxy and isinstance(timeout, (int, float))) else timeout
-    resp = requests.post(url, data=payload, headers=headers, timeout=req_to,
+    resp = requests.post(url, data=payload, headers=headers, timeout=timeout,
                          proxies=px)
     # The auth host rate-limits hard: a burst answers 429 with an HTML page.
     # Back off and try again rather than failing the whole bootstrap.
@@ -455,8 +454,7 @@ def guest_game_signup(
     headers["marketid"] = ""
     headers.update(sig_headers)
 
-    req_to = (5.0, min(timeout, 10.0)) if (proxy and isinstance(timeout, (int, float))) else timeout
-    resp = requests.get(url, headers=headers, timeout=req_to,
+    resp = requests.get(url, headers=headers, timeout=timeout,
                         proxies=_proxies(proxy))
     if resp.status_code != 200:
         raise GuestError(f"signup/guest: HTTP {resp.status_code} {resp.text[:300]}")
@@ -527,8 +525,7 @@ def guest_login_cc(
     headers["marketid"] = ""
     headers["x-linegame-timestamp"] = str(int(time.time() * 1000))
 
-    req_to = (5.0, min(timeout, 10.0)) if (proxy and isinstance(timeout, (int, float))) else timeout
-    resp = requests.get(url, headers=headers, timeout=req_to,
+    resp = requests.get(url, headers=headers, timeout=timeout,
                         proxies=_proxies(proxy))
     if resp.status_code != 200:
         raise GuestError(f"login: HTTP {resp.status_code} {resp.text[:300]}")
