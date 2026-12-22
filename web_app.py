@@ -1311,59 +1311,58 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
-            px = proxy_bal.acquire()
+            px = [proxy_bal.acquire()]
             _job_log(jid, f"[{i}/{count}] mint {name}")
             _job_wlog(jid, wid, f"[{i}] mint...")
+
+            def _bstep(label, fn_px, max_tries=10):
+                tries = max_tries if proxy_pool else 1
+                t0 = time.time()
+                for _att in range(tries):
+                    try:
+                        r = fn_px(px[0])
+                        _job_log(jid, f"  {label} ok ({time.time()-t0:.1f}s)")
+                        return r
+                    except Exception as exc:
+                        if proxy_pool and (_is_ipban(exc) or _is_transient(exc)) and _att < tries - 1:
+                            runner.drop_session(name)
+                            px[0] = proxy_bal.swap(px[0], failed=True)
+                            time.sleep(0.15 if _att < 3 else 0.3)
+                            continue
+                        _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {str(exc)[:150]}")
+                        return None
+                return None
+
             try:
-                minted = None
-                for _attempt in range(5 if proxy_pool else 1):
-                    def _do_batch_mint():
-                        with proxy_bal.mint_sem(px, batch_mint_sem):
-                            return runner.create_guest_account(
-                                name=name, auto_claim=False, verify=False,
-                                fast_fail_429=bool(proxy_pool), proxy=px)
-                    minted = step("mint", _do_batch_mint)
-                    if minted is not None:
-                        break
-                    if proxy_pool:
-                        runner.drop_session(name)
-                        px = proxy_bal.swap(px, failed=True)
-                        time.sleep(0.35 * (_attempt + 1) + _random.uniform(0.1, 0.45))
+                def _do_batch_mint(p):
+                    with proxy_bal.mint_sem(p, batch_mint_sem):
+                        return runner.create_guest_account(
+                            name=name, auto_claim=False, verify=False,
+                            fast_fail_429=bool(proxy_pool), proxy=p)
+                minted = _bstep("mint", _do_batch_mint, max_tries=12)
                 if minted is None:
                     rec["error"] = "mint failed"
                     _job_wlog(jid, wid, f"[{i}] FAIL mint", fail_inc=1)
                     _record(rec)
                     continue
-                step("tutorial", lambda: runner.run_tutorial(name, proxy=px))
+                _bstep("tutorial", lambda p: runner.run_tutorial(name, proxy=p), max_tries=10)
                 if target_level > 1:
-                    g = step(f"grind st01→st02 lv{target_level}",
-                             lambda: runner.grind_to_level(name, target_level=target_level,
-                                                           stage_code="st01",
-                                                           stage_codes=("st01", "st02"),
-                                                           wait_sec=0, max_runs=20, proxy=px))
+                    g = _bstep(f"grind st01→st02 lv{target_level}",
+                               lambda p: runner.grind_to_level(name, target_level=target_level,
+                                                               stage_code="st01",
+                                                               stage_codes=("st01", "st02"),
+                                                               wait_sec=0, max_runs=20, proxy=p),
+                               max_tries=10)
                     if isinstance(g, dict):
                         rec["level"] = g.get("final_level")
                 if do_claim:
                     # Strict order on one session: 7day first -> first-login/popups
                     # (spawn into giftbox without claiming early) -> giftbox all.
-                    sev_res = None
-                    try:
-                        sev_res = runner.sevendays(name, claim=True, proxy=px)
-                    except Exception as exc:
-                        _job_log(jid, f"  sevendays: {str(exc)[:100]}")
-                    try:
-                        runner.trigger_first_login(name, claim_box=False, proxy=px)
-                    except Exception as exc:
-                        _job_log(jid, f"  first-login: {str(exc)[:100]}")
+                    sev_res = _bstep("sevendays", lambda p: runner.sevendays(name, claim=True, proxy=p), max_tries=8)
+                    _bstep("first-login", lambda p: runner.trigger_first_login(name, claim_box=False, proxy=p), max_tries=8)
                     if not (isinstance(sev_res, dict) and sev_res.get("claimed_ok")):
-                        try:
-                            runner.sevendays(name, claim=True, proxy=px)
-                        except Exception as exc:
-                            _job_log(jid, f"  sevendays(2): {str(exc)[:100]}")
-                    try:
-                        runner.claim_giftbox(name, box_type="all", proxy=px)
-                    except Exception as exc:
-                        _job_log(jid, f"  giftbox all: {str(exc)[:100]}")
+                        _bstep("sevendays(2)", lambda p: runner.sevendays(name, claim=True, proxy=p), max_tries=6)
+                    _bstep("giftbox all", lambda p: runner.claim_giftbox(name, box_type="all", proxy=p), max_tries=8)
                 xp = _xml_path(name)
                 step("export xml",
                      lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
@@ -1380,7 +1379,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                     _job_wlog(jid, wid, f"[{i}] FAIL no xml", fail_inc=1)
                 _record(rec)
             finally:
-                proxy_bal.release(px)
+                proxy_bal.release(px[0])
                 runner.drop_session(name)
     try:
         try:
@@ -1671,11 +1670,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             g_proxy = [proxy_bal.acquire()]
 
-            def _retry_step(label, fn_with_proxy, max_tries=4):
-                """When proxy_pool is active, swap to a different healthy gateway on
-                429/403/network error with short jittered backoff."""
+            def _retry_step(label, fn_with_proxy, max_tries=10):
+                """When proxy_pool is active, immediately swap to a fresh IP on a
+                different healthy gateway and resume the exact same step without
+                abandoning the account."""
                 if not proxy_pool:
-                    return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=max_tries)
+                    return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=min(max_tries, 4))
                 for attempt in range(max_tries):
                     last = attempt >= max_tries - 1
                     try:
@@ -1684,7 +1684,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
                             g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
-                            time.sleep(0.35 * (attempt + 1) + _random.uniform(0.1, 0.45))
+                            time.sleep(0.15 if attempt < 3 else 0.3)
                             continue
                         return False, exc
                 return False, None
@@ -1700,7 +1700,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         return runner.create_guest_account(
                             name=name, auto_claim=False,
                             fast_fail_429=True, verify=False, proxy=px)
-                ok, mint_err = _retry_step("mint", _do_mint, max_tries=6)
+                ok, mint_err = _retry_step("mint", _do_mint, max_tries=12)
                 if not ok:
                     _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
                     _job_log(jid, f"  mint failed after retries{_err_txt}")
