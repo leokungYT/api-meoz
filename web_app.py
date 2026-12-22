@@ -358,6 +358,48 @@ def _vpn_harden_settings():
         except Exception:
             pass
 
+
+_VPN_KILL_LOCK = threading.Lock()
+_VPN_KILL_PROCS = (
+    "ExpressVPN.exe", "ExpressVPN.AppService.exe", "ExpressVPN.NotificationService.exe",
+    "expressvpn-lightway.exe", "expressvpn-lightway-client.exe", "expressvpn-lightway-rs.exe",
+    "expressvpn-openvpn.exe", "expressvpn-wireguard-client.exe", "expressvpn-unbound.exe",
+    "NordVPN.exe", "nordvpn-service.exe", "Surfshark.exe",
+    "ProtonVPN.exe", "ProtonVPNService.exe", "wireguard.exe",
+    "openvpn.exe", "openvpn-gui.exe", "Cloudflare WARP.exe", "warp-svc.exe",
+    "BullVPN.exe", "VPN4Games.exe", "ExitLag.exe", "HMA.exe", "Windscribe.exe",
+    "Clash for Windows.exe", "clash-verge.exe", "mihomo.exe", "v2rayN.exe",
+)
+
+
+def _kill_all_vpns(log=None):
+    """Cleanly disconnect ExpressVPN (removing Network Lock firewall rules so
+    internet stays alive) and terminate all common VPN processes before running
+    Proxy Pool jobs."""
+    with _VPN_KILL_LOCK:
+        if VPN_CLI:
+            for args in (["disconnect"], ["set", "networklock", "false"], ["remove-firewall"]):
+                try:
+                    _vpn_run(args, timeout=10)
+                except Exception:
+                    pass
+        cmd = ["taskkill", "/F"]
+        for proc in _VPN_KILL_PROCS:
+            cmd.extend(["/IM", proc])
+        try:
+            _sp.run(cmd, capture_output=True, timeout=10, creationflags=0x08000000)
+        except Exception:
+            pass
+        try:
+            _sp.run(["ipconfig", "/flushdns"], capture_output=True, timeout=8, creationflags=0x08000000)
+        except Exception:
+            pass
+        if log:
+            try:
+                log("[vpn-kill] ตัดการเชื่อมต่อและปิด VPN ทั้งหมดก่อนเริ่มแล้ว")
+            except Exception:
+                pass
+
 def _ensure_swap_bot_running():
     _vpn_harden_settings()
     _vpn_fetch_locations()
@@ -1275,6 +1317,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
+        _kill_all_vpns(log=lambda m: _job_log(jid, m))
         _pstat = _proxy_status()
         _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts (full parallel)")
 
@@ -1632,6 +1675,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_desc = "VPN/direct"
     _job_log(jid, f"[config] per_guest={per_desc} · workers={workers} · pay={pay_mode} · claim_first={claim_first} · ไม่เจอ={miss_desc} · net={proxy_desc}")
     if proxy_pool:
+        _kill_all_vpns(log=lambda m: _job_log(jid, m))
         _job_log(jid, f"[proxy] active source: {_pstat['source']} · {_pstat['entries']} entries · sample={_pstat.get('sample','')}")
     elif _chan_proxy_has_content():
         _job_log(jid, f"[proxy] chan-proxy folder present but empty after parsing — falling back to VPN/direct")
