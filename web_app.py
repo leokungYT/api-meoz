@@ -74,6 +74,85 @@ def _resolve_proxy_source():
     return DEFAULT_PROXY_FILE, "none"
 
 
+WEB_PROXY_FILE = os.path.join(CHAN_PROXY_DIR, "web_proxies.txt")
+
+
+def _normalize_proxy_lines(raw_text: str, protocol: str = "http") -> list[str]:
+    proto = "socks5" if str(protocol or "").lower().strip() == "socks5" else "http"
+    out = []
+    for raw in str(raw_text or "").splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith(("#", ";")):
+            continue
+        if " " in ln or "\t" in ln or ":" not in ln:
+            continue
+        if "://" in ln:
+            out.append(ln)
+            continue
+        parts = ln.split(":")
+        if "@" not in ln and len(parts) == 4 and parts[1].isdigit():
+            host, port, user, pwd = parts
+            out.append(f"{proto}://{user}:{pwd}@{host}:{port}")
+        else:
+            out.append(f"{proto}://{ln}")
+    return out
+
+
+def _read_proxy_text() -> tuple[str, str]:
+    if os.path.isfile(WEB_PROXY_FILE):
+        try:
+            with open(WEB_PROXY_FILE, "r", encoding="utf-8") as fh:
+                return fh.read(), "chan-proxy"
+        except OSError:
+            pass
+    path, kind = _resolve_proxy_source()
+    if kind == "chan-proxy" and os.path.isdir(path):
+        chunks = []
+        for fn in sorted(os.listdir(path)):
+            low = fn.lower()
+            if not low.endswith(".txt") or low in ("readme.txt", "notes.txt") or low.startswith("readme."):
+                continue
+            try:
+                with open(os.path.join(path, fn), "r", encoding="utf-8") as fh:
+                    txt = fh.read().strip()
+                    if txt:
+                        chunks.append(txt)
+            except OSError:
+                continue
+        return "\n".join(chunks), "chan-proxy"
+    if os.path.isfile(DEFAULT_PROXY_FILE):
+        try:
+            with open(DEFAULT_PROXY_FILE, "r", encoding="utf-8") as fh:
+                return fh.read(), "proxy.txt"
+        except OSError:
+            pass
+    return "", "chan-proxy"
+
+
+def _save_proxy_text(raw_text: str, protocol: str = "http", target: str = "chan-proxy") -> dict:
+    tgt = "proxy.txt" if str(target or "").strip() == "proxy.txt" else "chan-proxy"
+    lines = _normalize_proxy_lines(raw_text, protocol=protocol)
+    if tgt == "proxy.txt":
+        os.makedirs(os.path.dirname(DEFAULT_PROXY_FILE), exist_ok=True)
+        with open(DEFAULT_PROXY_FILE, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + ("\n" if lines else ""))
+    else:
+        os.makedirs(CHAN_PROXY_DIR, exist_ok=True)
+        if lines:
+            with open(WEB_PROXY_FILE, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        elif os.path.isfile(WEB_PROXY_FILE):
+            try:
+                os.remove(WEB_PROXY_FILE)
+            except OSError:
+                pass
+    st = _proxy_status()
+    st["ok"] = True
+    st["saved_count"] = len(lines)
+    st["target"] = tgt
+    return st
+
+
 def _proxy_status():
     """Snapshot of the active proxy source for the UI badge."""
     path, kind = _resolve_proxy_source()
@@ -751,24 +830,28 @@ def _list_accounts() -> list[dict]:
                 "xml_rel": xml_rel,
             })
 
-        # Also surface orphan HIT XMLs that have no paired .json file.
+        # Also surface orphan HIT XMLs (including per-hero subfolders) that have no paired .json file.
         if bucket == "HIT":
-            for fn in sorted(xml_files_in_dir - seen_xml_in_dir):
-                if not fn.endswith("_LINE_COCOS_PREF_KEY.xml"):
-                    continue
-                stem = fn[:-len("_LINE_COCOS_PREF_KEY.xml")]
-                xml_fp = os.path.join(src_dir, fn)
-                matched_heroes, parsed_uid = _parse_heroes_from_stem(stem)
-                xml_rel = os.path.relpath(xml_fp, ACCOUNTS_DIR).replace("\\", "/")
-                try:
-                    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(xml_fp)))
-                except OSError:
-                    saved_at = ""
-                h_txt = " + ".join(h["name"] for h in matched_heroes) or stem
-                rows.append({
-                    "key": stem,
-                    "user_key": "",
-                    "name": stem,
+            for root_dir, _, fns in os.walk(src_dir):
+                for fn in sorted(fns):
+                    if not fn.endswith("_LINE_COCOS_PREF_KEY.xml"):
+                        continue
+                    xml_fp = os.path.join(root_dir, fn)
+                    rel_from_hit = os.path.relpath(xml_fp, src_dir).replace("\\", "/")
+                    if rel_from_hit in seen_xml_in_dir or fn in seen_xml_in_dir:
+                        continue
+                    stem = fn[:-len("_LINE_COCOS_PREF_KEY.xml")]
+                    matched_heroes, parsed_uid = _parse_heroes_from_stem(stem)
+                    xml_rel = os.path.relpath(xml_fp, ACCOUNTS_DIR).replace("\\", "/")
+                    try:
+                        saved_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(xml_fp)))
+                    except OSError:
+                        saved_at = ""
+                    h_txt = " + ".join(h["name"] for h in matched_heroes) or stem
+                    rows.append({
+                        "key": stem,
+                        "user_key": "",
+                        "name": stem,
                     "file_stem": stem,
                     "uid": parsed_uid,
                     "display_name": f"{h_txt} [{parsed_uid}]" if parsed_uid else h_txt,
@@ -785,7 +868,7 @@ def _list_accounts() -> list[dict]:
                     "has_xml": True,
                     "xml_exists": True,
                     "xml_rel": xml_rel,
-                })
+                    })
     rows.sort(key=lambda r: r.get("saved_at") or "", reverse=True)
     return rows
 
@@ -834,7 +917,10 @@ def _job_log(jid: str, msg: str) -> None:
     with JOBS_LOCK:
         j = JOBS.get(jid)
         if j is not None:
-            j["log"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            log = j["log"]
+            log.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            if len(log) > 500:
+                del log[:-500]
 
 
 def _job_done(jid: str, result=None, error=None) -> None:
@@ -953,7 +1039,26 @@ def _get_gacha_overview_cached(name: str, proxy=None, force: bool = False, ttl: 
 
 
 # ---------- workers ----------
-def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
+def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use_proxy_pool=False):
+    proxy_pool = []
+    if use_proxy_pool or _chan_proxy_has_content():
+        proxy_path, _ = _resolve_proxy_source()
+        proxy_pool = runner.load_proxy_pool(proxy_path)
+    px_cursor = [0]
+    px_lock = threading.Lock()
+
+    def _next_proxy():
+        if not proxy_pool:
+            return None
+        with px_lock:
+            p = proxy_pool[px_cursor[0] % len(proxy_pool)]
+            px_cursor[0] += 1
+            return p
+
+    if proxy_pool:
+        _pstat = _proxy_status()
+        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries")
+
     def step(label, fn):
         t0 = time.time()
         try:
@@ -963,9 +1068,17 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
         except Exception as exc:
             _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {str(exc)[:150]}")
             return None
-    counter = {"i": 0}
+    counter = {"i": 0, "ok": 0}
     lock = threading.Lock()
-    created = []   # per-account results, surfaced on the create tab
+    created = []   # recent per-account results, surfaced on the create tab (capped at 500)
+
+    def _record(rec):
+        with lock:
+            if rec.get("ok"):
+                counter["ok"] += 1
+            created.append(rec)
+            if len(created) > 500:
+                del created[:-500]
 
     def _one():
         while True:
@@ -976,64 +1089,84 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1):
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
+            px = _next_proxy()
             _job_log(jid, f"[{i}/{count}] mint {name}")
-            if step("mint", lambda: runner.create_guest_account(name=name, auto_claim=False)) is None:
-                rec["error"] = "mint failed"
-                with lock: created.append(rec)
-                continue
-            step("tutorial", lambda: runner.run_tutorial(name))
-            if target_level > 1:
-                g = step(f"grind st01→st02 lv{target_level}",
-                         lambda: runner.grind_to_level(name, target_level=target_level,
-                                                       stage_code="st01",
-                                                       stage_codes=("st01", "st02"),
-                                                       wait_sec=0, max_runs=20))
-                if isinstance(g, dict):
-                    rec["level"] = g.get("final_level")
-            if do_claim:
-                # Strict order on one session: 7day first -> first-login/popups
-                # (spawn into giftbox without claiming early) -> giftbox all.
-                sev_res = None
-                try:
-                    sev_res = runner.sevendays(name, claim=True)
-                except Exception as exc:
-                    _job_log(jid, f"  sevendays: {str(exc)[:100]}")
-                try:
-                    runner.trigger_first_login(name, claim_box=False)
-                except Exception as exc:
-                    _job_log(jid, f"  first-login: {str(exc)[:100]}")
-                if not (isinstance(sev_res, dict) and sev_res.get("claimed_ok")):
+            try:
+                minted = None
+                for _attempt in range(3 if proxy_pool else 1):
+                    minted = step("mint", lambda: runner.create_guest_account(
+                        name=name, auto_claim=False, verify=False,
+                        fast_fail_429=bool(proxy_pool), proxy=px))
+                    if minted is not None:
+                        break
+                    if proxy_pool:
+                        runner.drop_session(name)
+                        px = _next_proxy()
+                if minted is None:
+                    rec["error"] = "mint failed"
+                    _record(rec)
+                    continue
+                step("tutorial", lambda: runner.run_tutorial(name, proxy=px))
+                if target_level > 1:
+                    g = step(f"grind st01→st02 lv{target_level}",
+                             lambda: runner.grind_to_level(name, target_level=target_level,
+                                                           stage_code="st01",
+                                                           stage_codes=("st01", "st02"),
+                                                           wait_sec=0, max_runs=20, proxy=px))
+                    if isinstance(g, dict):
+                        rec["level"] = g.get("final_level")
+                if do_claim:
+                    # Strict order on one session: 7day first -> first-login/popups
+                    # (spawn into giftbox without claiming early) -> giftbox all.
+                    sev_res = None
                     try:
-                        runner.sevendays(name, claim=True)
+                        sev_res = runner.sevendays(name, claim=True, proxy=px)
                     except Exception as exc:
-                        _job_log(jid, f"  sevendays(2): {str(exc)[:100]}")
-                try:
-                    runner.claim_giftbox(name, box_type="all")
-                except Exception as exc:
-                    _job_log(jid, f"  giftbox all: {str(exc)[:100]}")
-            xp = _xml_path(name)
-            step("export xml",
-                 lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
-            # Say where the file landed. "export xml ok" without a path is how a
-            # successful job still ends with nobody able to find its output.
-            if os.path.exists(xp):
-                rec["xml"] = os.path.basename(xp)
-                rec["ok"] = True
-                _job_log(jid, f"     → {xp} ({os.path.getsize(xp)} bytes)")
-            else:
-                rec["error"] = "no xml on disk"
-                _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
-            with lock: created.append(rec)
+                        _job_log(jid, f"  sevendays: {str(exc)[:100]}")
+                    try:
+                        runner.trigger_first_login(name, claim_box=False, proxy=px)
+                    except Exception as exc:
+                        _job_log(jid, f"  first-login: {str(exc)[:100]}")
+                    if not (isinstance(sev_res, dict) and sev_res.get("claimed_ok")):
+                        try:
+                            runner.sevendays(name, claim=True, proxy=px)
+                        except Exception as exc:
+                            _job_log(jid, f"  sevendays(2): {str(exc)[:100]}")
+                    try:
+                        runner.claim_giftbox(name, box_type="all", proxy=px)
+                    except Exception as exc:
+                        _job_log(jid, f"  giftbox all: {str(exc)[:100]}")
+                xp = _xml_path(name)
+                step("export xml",
+                     lambda: runner.export_xml(name, nation_code="TH", out_path=xp))
+                # Say where the file landed. "export xml ok" without a path is how a
+                # successful job still ends with nobody able to find its output.
+                if os.path.exists(xp):
+                    rec["xml"] = os.path.basename(xp)
+                    rec["ok"] = True
+                    _job_log(jid, f"     → {xp} ({os.path.getsize(xp)} bytes)")
+                else:
+                    rec["error"] = "no xml on disk"
+                    _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
+                _record(rec)
+            finally:
+                runner.drop_session(name)
     try:
+        try:
+            threading.stack_size(256 * 1024)
+        except Exception:
+            pass
+        n_threads = min(max(1, int(workers)), max(1, int(count)))
         ts = []
-        for _ in range(max(1, int(workers))):
+        for _ in range(n_threads):
             t = threading.Thread(target=_one, daemon=True)
             t.start(); ts.append(t)
         for t in ts: t.join()
         with lock:
             done = list(created)
+            ok_total = counter["ok"]
         _job_done(jid, result={"count": count, "accounts": done,
-                               "ok_count": sum(1 for r in done if r["ok"])})
+                               "ok_count": ok_total})
     except Exception as exc:
         _job_done(jid, error=f"{exc}\n{traceback.format_exc()[:400]}")
 
@@ -1171,55 +1304,67 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             extra["display_name"] = game_uid or name
 
         if keep or keep_miss:
-            # HIT file naming: <HeroName>+[gameUid]+_LINE_COCOS_PREF_KEY.xml
+            # HIT: save ONLY .xml inside HIT/<hero_folder>/<HeroName>+[gameUid]+_LINE_COCOS_PREF_KEY.xml
             xml_base = name  # default (NORANDOM keeps account name)
+            dest_dir = bucket
             if keep:
                 hero_slug = "+".join(_safe(h) for h in hero_names) or "HIT"
                 xml_base = f"{hero_slug}+[{_safe(game_uid)}]+" if game_uid else hero_slug
+                dest_dir = os.path.join(HIT_DIR, hero_slug)
+                os.makedirs(dest_dir, exist_ok=True)
             xml_exported = ""
             try:
                 xml = runner.export_xml(
-                    name, out_path=os.path.join(bucket, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
+                    name, out_path=os.path.join(dest_dir, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
                 xml_exported = os.path.basename(xml)
-                extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR)
+                extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR).replace("\\", "/")
             except Exception as exc:
                 extra["xml_error"] = str(exc)[:120]
-            try:
-                if os.path.exists(jpath):
-                    json_name = f"{xml_base}.json" if keep else f"{name}.json"
-                    dest_json = os.path.join(bucket, json_name)
+            if keep:
+                # Keep HIT/ clean with .xml files only: remove temporary .json in accounts/
+                for fp in (jpath, _xml_path(name)):
                     try:
-                        with open(jpath, "r", encoding="utf-8") as fh:
-                            acc_data = json.load(fh)
-                        if not isinstance(acc_data, dict):
-                            acc_data = {"name": name}
-                    except Exception:
-                        acc_data = {"name": name}
-                    acc_data["hit"] = bool(keep)
-                    acc_data["hit_count"] = len(saved_matched) if keep else 0
-                    acc_data["matched_heroes"] = saved_matched
-                    acc_data["pulled_heroes"] = pulled_norm
-                    acc_data["uid"] = game_uid
-                    acc_data["display_name"] = extra["display_name"]
-                    if isinstance(extra.get("level"), int) and extra["level"] > int(acc_data.get("level") or 0):
-                        acc_data["level"] = extra["level"]
-                    if isinstance(extra.get("ruby"), int):
-                        acc_data["ruby"] = extra["ruby"]
-                    if xml_exported:
-                        acc_data["xml_file"] = xml_exported
-                    acc_data["reroll_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-                    tmp_j = dest_json + ".tmp"
-                    with open(tmp_j, "w", encoding="utf-8") as fh:
-                        json.dump(acc_data, fh, ensure_ascii=False, indent=2)
-                    os.replace(tmp_j, dest_json)
-                    if os.path.abspath(jpath) != os.path.abspath(dest_json):
+                        if os.path.exists(fp):
+                            os.remove(fp)
+                    except OSError:
+                        pass
+            else:
+                try:
+                    if os.path.exists(jpath):
+                        json_name = f"{name}.json"
+                        dest_json = os.path.join(bucket, json_name)
                         try:
-                            os.remove(jpath)
-                        except OSError:
-                            pass
-                    extra["json"] = os.path.join(tag, json_name)
-            except Exception as exc:
-                extra["move_error"] = str(exc)[:120]
+                            with open(jpath, "r", encoding="utf-8") as fh:
+                                acc_data = json.load(fh)
+                            if not isinstance(acc_data, dict):
+                                acc_data = {"name": name}
+                        except Exception:
+                            acc_data = {"name": name}
+                        acc_data["hit"] = False
+                        acc_data["hit_count"] = 0
+                        acc_data["matched_heroes"] = []
+                        acc_data["pulled_heroes"] = pulled_norm
+                        acc_data["uid"] = game_uid
+                        acc_data["display_name"] = extra["display_name"]
+                        if isinstance(extra.get("level"), int) and extra["level"] > int(acc_data.get("level") or 0):
+                            acc_data["level"] = extra["level"]
+                        if isinstance(extra.get("ruby"), int):
+                            acc_data["ruby"] = extra["ruby"]
+                        if xml_exported:
+                            acc_data["xml_file"] = xml_exported
+                        acc_data["reroll_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                        tmp_j = dest_json + ".tmp"
+                        with open(tmp_j, "w", encoding="utf-8") as fh:
+                            json.dump(acc_data, fh, ensure_ascii=False, indent=2)
+                        os.replace(tmp_j, dest_json)
+                        if os.path.abspath(jpath) != os.path.abspath(dest_json):
+                            try:
+                                os.remove(jpath)
+                            except OSError:
+                                pass
+                        extra["json"] = os.path.join(tag, json_name)
+                except Exception as exc:
+                    extra["move_error"] = str(exc)[:120]
         else:
             # User opted to keep HITs only: delete non-HIT temp files immediately.
             extra["discarded"] = True
@@ -1464,8 +1609,6 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 guest_chain.extend(auto_ev)
             for b_idx, banner in enumerate(guest_chain):
                 if stop_guest: break
-                if banner.get("auto") and final_keep and not keep_rolling:
-                    break
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
                 b_index  = int(banner.get("index") or 1)
                 b_tgts   = banner.get("targets") or targets
@@ -1492,6 +1635,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 # cap is skipped in that mode and said out loud, so a guest is
                 # never cut off with currency still on the table.
                 banner_per = per
+                banner_round_n = 0
                 if b_pay == "all" and per:
                     _job_log(jid, f"     pay=all → ไม่จำกัดรอบ/ไอดี (ข้าม per_guest={per})")
                     banner_per = 0
@@ -1538,6 +1682,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         break
 
                     round_n += 1
+                    banner_round_n += 1
                     if round_n > 300:
                         _job_log(jid, f"  [r{round_n}] ถึงเพดานรอบสุ่ม — หยุดกันลูปค้าง")
                         stop_guest = True
@@ -1751,11 +1896,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         banner_hit_here = True
                         banner_hits += 1
                         if not keep_rolling:
-                            _job_log(jid, f"     ✓ ตู้{role} hit — สลับไปตู้ถัดไป")
+                            if b_idx + 1 < len(guest_chain):
+                                _job_log(jid, f"     ★ ตู้{role} HIT! ติดดาวเก็บตัวไว้แล้ว → ไปต่อตู้ถัดไป")
+                            else:
+                                _job_log(jid, f"     ★ ตู้{role} HIT! ติดดาวเก็บตัวไว้เรียบร้อย")
                             break   # advance to next banner on same guest
-                    if banner_per and round_n >= banner_per:
-                        _job_log(jid, f"  หยุดที่เพดาน {banner_per} รอบ/ไอดี (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
-                        stop_guest = True
+                    if banner_per and banner_round_n >= banner_per:
+                        _job_log(jid, f"  หยุดตู้{role}ที่เพดาน {banner_per} รอบ (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
+                        if b_idx + 1 >= len(guest_chain):
+                            stop_guest = True
                         break
             if capped:
                 _job_log(jid, f"  ⚠ ไอดีนี้หยุดที่เพดาน 300 รอบ — ยังเหลือทรัพย์ "
@@ -1813,8 +1962,13 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             _bump_progress(hit=final_keep, miss=not final_keep)
 
     try:
+        try:
+            threading.stack_size(256 * 1024)
+        except Exception:
+            pass
+        n_threads = min(max(1, int(workers)), max(1, int(max_attempts)))
         ts = []
-        for _ in range(max(1, int(workers))):
+        for _ in range(n_threads):
             t = threading.Thread(target=_one_run, daemon=True)
             t.start(); ts.append(t)
         for t in ts: t.join()
@@ -4547,9 +4701,15 @@ class Handler(BaseHTTPRequestHandler):
             if len(ids) > 1 or q("zip"):
                 return self._zip_xml(ids or [key])
             raw_key = ids[0] if ids else key
-            # try HIT / NORANDOM subdirs first — reroll puts XMLs there
+            # try HIT (including per-hero subfolders) / NORANDOM / accounts
             for sub in (HIT_DIR, NORAND_DIR, ACCOUNTS_DIR):
                 fp = os.path.join(sub, f"{raw_key}_LINE_COCOS_PREF_KEY.xml")
+                if not os.path.exists(fp) and sub == HIT_DIR and os.path.isdir(sub):
+                    target_fn = f"{raw_key}_LINE_COCOS_PREF_KEY.xml"
+                    for rdir, _, fns in os.walk(sub):
+                        if target_fn in fns:
+                            fp = os.path.join(rdir, target_fn)
+                            break
                 if os.path.exists(fp):
                     with open(fp, "rb") as fh:
                         self._send(200, fh.read(),
@@ -4597,19 +4757,21 @@ class Handler(BaseHTTPRequestHandler):
                 for src_dir in dirs:
                     if not os.path.isdir(src_dir):
                         continue
-                    for fn in sorted(os.listdir(src_dir)):
-                        if not fn.lower().endswith(".xml"):
-                            continue
-                        arc = fn
-                        if arc in used_names:
-                            base, ext = os.path.splitext(fn)
-                            n = 2
-                            while f"{base}_{n}{ext}" in used_names:
-                                n += 1
-                            arc = f"{base}_{n}{ext}"
-                        used_names.add(arc)
-                        zf.write(os.path.join(src_dir, fn), arcname=arc)
-                        count += 1
+                    for rdir, _, fns in os.walk(src_dir):
+                        for fn in sorted(fns):
+                            if not fn.lower().endswith(".xml"):
+                                continue
+                            rel = os.path.relpath(os.path.join(rdir, fn), src_dir).replace("\\", "/")
+                            arc = rel
+                            if arc in used_names:
+                                base, ext = os.path.splitext(rel)
+                                n = 2
+                                while f"{base}_{n}{ext}" in used_names:
+                                    n += 1
+                                arc = f"{base}_{n}{ext}"
+                            used_names.add(arc)
+                            zf.write(os.path.join(rdir, fn), arcname=arc)
+                            count += 1
             self._send(200, buf.getvalue(), "application/zip", headers={
                 "content-disposition":
                     f'attachment; filename="{label}_xml_{count}.zip"'})
@@ -4645,6 +4807,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/proxy-status":
             self._send(200, _json(_proxy_status())); return
+
+        if path == "/api/proxy":
+            txt, tgt = _read_proxy_text()
+            st = _proxy_status()
+            st["ok"] = True
+            st["text"] = txt
+            st["target"] = tgt
+            self._send(200, _json(st)); return
 
         if path == "/api/jobs":
             with JOBS_LOCK:
@@ -5067,6 +5237,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิวไก่บี้"})); return
             self._send(200, buf.getvalue(), "application/zip",
                        headers={"content-disposition": f'attachment; filename="farm_ruby_{ok_n}ok_{total_n}total.zip"'})
+            return
+
+        if path == "/api/proxy":
+            try:
+                out = _save_proxy_text(
+                    str(body.get("text") or ""),
+                    protocol=str(body.get("protocol") or "http"),
+                    target=str(body.get("target") or "chan-proxy"),
+                )
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
             return
 
         if path == "/api/catalog/sync":
@@ -6128,16 +6310,17 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/create":
-            count = int(body.get("count") or 1)
+            count = max(1, int(body.get("count") or 1))
             prefix = str(body.get("prefix") or "guest")
             level = int(body.get("level") or 1)
             do_claim = bool(body.get("claim", True))
-            w = int(body.get("workers") or 1)
+            w = max(1, min(5000, int(body.get("workers") or 1)))
+            use_px = bool(body.get("use_proxy_pool", False))
             jid = _job_new("create", {"count": count, "prefix": prefix,
                                       "level": level, "claim": do_claim,
-                                      "workers": w})
+                                      "workers": w, "use_proxy_pool": use_px})
             threading.Thread(target=_run_batch_create,
-                             args=(jid, count, prefix, level, do_claim, w),
+                             args=(jid, count, prefix, level, do_claim, w, use_px),
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 
@@ -6156,7 +6339,7 @@ class Handler(BaseHTTPRequestHandler):
             index = int(body.get("index") or 1)
             prefix = str(body.get("prefix") or "rr").strip() or "rr"
             attempts = int(body.get("attempts") or body.get("max") or 10)
-            workers = max(1, min(256, int(body.get("workers") or 1)))
+            workers = max(1, min(5000, int(body.get("workers") or 1)))
             min_grade = int(body.get("min_grade") or 0)
             pay_mode = str(body.get("pay") or "all").lower()
             if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "all"
@@ -6225,6 +6408,18 @@ class Handler(BaseHTTPRequestHandler):
                     presets=body.get("presets") or None,
                     min_grade=int(body.get("min_grade") or 0))
                 out["ok"] = True
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/proxy":
+            try:
+                out = _save_proxy_text(
+                    str(body.get("text") or ""),
+                    protocol=str(body.get("protocol") or "http"),
+                    target=str(body.get("target") or "chan-proxy"),
+                )
                 self._send(200, _json(out))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
@@ -6702,6 +6897,10 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
 
 
 def main():
+    try:
+        threading.stack_size(256 * 1024)
+    except Exception:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")

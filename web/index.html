@@ -195,11 +195,12 @@
   <span class="brandsub">guest factory</span>
   <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.2.0</span>
   <span style="flex:1"></span>
-  <span id="proxy-pill" class="pill" title="แหล่ง proxy ที่กำลังใช้งาน · คลิกเพื่อรีเฟรช"
-        onclick="refreshProxyPill()"
+  <span id="proxy-pill" class="pill" title="คลิกเพื่อกรอก/จัดการ Proxy"
+        onclick="openProxyModal()"
         style="cursor:pointer;font-size:11.5px;font-weight:700;padding:3px 10px;letter-spacing:.03em;margin-right:6px">
     proxy: …
   </span>
+  <button class="small ghost" style="margin:0 6px 0 0" onclick="openProxyModal()" title="กรอก / วางรายการ Proxy เพื่อดึงมาใช้งาน">🌐 กรอก Proxy</button>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
 </header>
@@ -349,7 +350,7 @@
       <div class="row">
         <div>
           <label>จำนวน</label>
-          <input id="c-count" type="number" min="1" max="100" value="5">
+          <input id="c-count" type="number" min="1" max="1000000" value="5">
         </div>
         <div>
           <label>prefix ชื่อ</label>
@@ -363,7 +364,7 @@
         </div>
         <div>
           <label>พร้อมกัน (workers)</label>
-          <input id="c-workers" type="number" min="1" max="8" value="3">
+          <input id="c-workers" type="number" min="1" max="5000" value="3">
         </div>
       </div>
       <label>&nbsp;</label>
@@ -371,6 +372,13 @@
         <option value="1" selected>claim ทุกอย่าง (giftbox+7day+popup)</option>
         <option value="0">ไม่ claim</option>
       </select>
+      <div style="margin:8px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <label class="sw" style="flex:1;justify-content:space-between">
+          <span>ใช้ Proxy Pool (ดึงจาก Proxy ที่กรอก / chan-proxy / proxy.txt)</span>
+          <input type="checkbox" id="c-proxy-pool"><i></i>
+        </label>
+        <button type="button" class="small ghost" style="margin:0" onclick="openProxyModal()">🌐 กรอก Proxy</button>
+      </div>
       <button onclick="createBatch()">▶ สร้าง + claim + export XML</button>
       <div id="c-result" style="display:none;margin-top:14px"></div>
     </div>
@@ -397,7 +405,7 @@
         <div><label>จำนวน guest สูงสุด</label><input id="rr-attempts" type="number" value="20" min="1" max="100000"></div>
       </div>
       <div class="row">
-        <div><label>พร้อมกัน (workers)</label><input id="rr-workers" type="number" min="1" max="256" value="10"></div>
+        <div><label>พร้อมกัน (workers)</label><input id="rr-workers" type="number" min="1" max="5000" value="10"></div>
         <div><label title="0 = all in (สุ่มจนทรัพย์หมด หรือ เจอเป้า) · >0 = สุ่มไม่เกินจำนวนรอบนี้">รอบ/ไอดี (0=all in)</label><input id="rr-per" type="number" min="0" max="500" value="0"></div>
       </div>
       <div class="row">
@@ -1423,6 +1431,46 @@
   </div>
 </section>
 
+<div class="modal" id="px-modal">
+  <div class="mbox" style="max-width:720px">
+    <div class="mhead">
+      <h3>🌐 กรอก / จัดการ Proxy</h3>
+      <span id="px-modal-badge" class="pill" style="font-size:11px">...</span>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeProxyModal()">✕</button>
+    </div>
+    <div class="mbody">
+      <div class="row" style="margin-bottom:8px">
+        <div>
+          <label>Protocol (สำหรับบรรทัดที่ไม่มี http:// หรือ socks5://)</label>
+          <select id="px-proto">
+            <option value="http" selected>HTTP</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </div>
+        <div>
+          <label>บันทึกไปที่</label>
+          <select id="px-target">
+            <option value="chan-proxy" selected>bin/chan-proxy/web_proxies.txt (เปิดใช้งานทันทีอัตโนมัติ)</option>
+            <option value="proxy.txt">bin/proxy.txt (pool หลัก)</option>
+          </select>
+        </div>
+      </div>
+      <label>วางรายการ Proxy (1 บรรทัดต่อ 1 proxy)</label>
+      <textarea id="px-text" rows="10" style="width:100%;font-family:monospace;font-size:12px"
+        placeholder="รองรับทุกรูปแบบ เช่น:&#10;user:pass@ip:port (เช่น nmxyfxclydrjw:267Vn5mZv46qN5Pb@eu.nettify.xyz:8080)&#10;ip:port:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port&#10;ip:port"></textarea>
+      <div id="px-status" class="muted" style="font-size:12px;margin-top:6px"></div>
+    </div>
+    <div class="mfoot">
+      <button class="small ghost" style="margin:0" onclick="loadProxyModal()">↻ โหลดจากไฟล์</button>
+      <button class="small danger" style="margin:0" onclick="clearProxyModal()">🗑 ล้าง Proxy</button>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeProxyModal()">ปิด</button>
+      <button class="small" style="margin:0" onclick="saveProxyModal()">💾 บันทึก & ใช้งานทันที</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="tp-modal">
   <div class="mbox">
     <div class="mhead">
@@ -2007,6 +2055,7 @@ async function createBatch(){
     level: parseInt(document.getElementById('c-level').value||1,10),
     workers: parseInt(document.getElementById('c-workers').value||1,10),
     claim: document.getElementById('c-claim').value === '1',
+    use_proxy_pool: !!(document.getElementById('c-proxy-pool') && document.getElementById('c-proxy-pool').checked),
   };
   const r = await API.post('/api/create', payload);
   if (r.job_id){
@@ -2710,6 +2759,55 @@ async function refreshProxyPill(){
 }
 setInterval(refreshProxyPill, 7000);
 refreshProxyPill();
+
+async function openProxyModal(){
+  document.getElementById('px-modal').classList.add('on');
+  await loadProxyModal();
+}
+function closeProxyModal(){
+  document.getElementById('px-modal').classList.remove('on');
+}
+async function loadProxyModal(){
+  const st = document.getElementById('px-status');
+  const badge = document.getElementById('px-modal-badge');
+  if (st) st.textContent = 'กำลังโหลด...';
+  try{
+    const r = await API.get('/api/proxy');
+    const ta = document.getElementById('px-text');
+    if (ta) ta.value = r.text || '';
+    const tgt = document.getElementById('px-target');
+    if (tgt && r.target) tgt.value = r.target;
+    if (badge) badge.textContent = `${r.kind || 'none'} · ${r.entries || 0} รายการ`;
+    if (st) st.textContent = r.entries ? `กำลังใช้งาน ${r.entries} รายการ จาก ${r.source}` : 'ยังไม่มี proxy ในรายการ';
+  }catch(e){
+    if (st) st.textContent = 'โหลดไม่สำเร็จ: ' + (e.message || e);
+  }
+}
+async function saveProxyModal(){
+  const st = document.getElementById('px-status');
+  const text = document.getElementById('px-text')?.value || '';
+  const protocol = document.getElementById('px-proto')?.value || 'http';
+  const target = document.getElementById('px-target')?.value || 'chan-proxy';
+  if (st) st.textContent = 'กำลังบันทึก...';
+  try{
+    const r = await API.post('/api/proxy', {text, protocol, target});
+    if (r && r.ok){
+      await refreshProxyPill();
+      const badge = document.getElementById('px-modal-badge');
+      if (badge) badge.textContent = `${r.kind || 'none'} · ${r.entries || 0} รายการ`;
+      if (st) st.textContent = `✅ บันทึกแล้ว ${r.saved_count || 0} รายการ (${r.source}) — พร้อมใช้งานทันที`;
+    } else if (st){
+      st.textContent = '❌ ' + ((r && r.err) || 'บันทึกไม่สำเร็จ');
+    }
+  }catch(e){
+    if (st) st.textContent = '❌ ' + (e.message || e);
+  }
+}
+async function clearProxyModal(){
+  const ta = document.getElementById('px-text');
+  if (ta) ta.value = '';
+  await saveProxyModal();
+}
 
 function showTab(name){
   document.body.setAttribute('data-tab', name);

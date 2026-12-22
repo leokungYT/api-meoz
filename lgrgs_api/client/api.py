@@ -104,6 +104,8 @@ class LoginResult:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "LoginResult":
+        ts = payload.get("tutorialStep")
+        slim_raw = {"tutorialStep": ts} if ts is not None else {}
         return cls(
             user_key=str(payload.get("id", "")),
             mid=str(payload.get("mid", "")),
@@ -115,7 +117,7 @@ class LoginResult:
             token=str(payload.get("token", "")),
             guild_name=str(payload.get("guildName", "")),
             last_stage=str(payload.get("lastStageCode", "")),
-            raw=dict(payload),
+            raw=slim_raw,
         )
 
 
@@ -168,7 +170,7 @@ class GachaPull:
             units=units,
             used_tickets=int(payload.get("usedTickets") or 0),
             used_rubies=int(payload.get("usedRubies") or 0),
-            raw=dict(payload),
+            raw={},
         )
 
 
@@ -229,7 +231,7 @@ class LgrgsApi:
                  proxy: Optional[str] = None):
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
-        _adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32)
+        _adapter = requests.adapters.HTTPAdapter(pool_connections=2, pool_maxsize=4)
         self.session.mount("https://", _adapter)
         self.session.mount("http://", _adapter)
         if proxy:

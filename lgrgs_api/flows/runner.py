@@ -44,10 +44,16 @@ def open_session(account: store.Account, proxy: Optional[str] = None,
 
 
 def drop_session(name: str) -> None:
-    """Forget the cached client for ``name`` (call when the account is deleted)."""
+    """Forget the cached client for ``name`` and close its HTTP session."""
     with _SESSIONS_LOCK:
         for key in [k for k in _SESSIONS if k[0] == name]:
-            _SESSIONS.pop(key, None)
+            api = _SESSIONS.pop(key, None)
+            if api is not None:
+                try:
+                    api.session.close()
+                except Exception:
+                    pass
+    _PERSISTED.pop(name, None)
 
 
 def _cache_session(name: str, api: LgrgsApi) -> None:
@@ -157,6 +163,8 @@ def _persist(name: str, api: LgrgsApi, account: store.Account,
         if _PERSISTED.get(name) == key:
             return
         store.save(fresh, directory)
+        if len(_PERSISTED) > 2000:
+            _PERSISTED.clear()
         _PERSISTED[name] = key
     except Exception:
         # Persisting is a durability nicety; never let it mask the real result.
@@ -326,6 +334,8 @@ def create_guest_account(
         if isinstance(raw_res, Mapping) and raw_res.get("id"):
             api = open_session(stored, proxy=proxy, fresh=True)
             api.login_result = LoginResult.from_payload(raw_res)
+        if hasattr(account, "raw_login"):
+            account.raw_login = {}
     except Exception:
         pass
     if auto_claim:
