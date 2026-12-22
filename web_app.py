@@ -1316,7 +1316,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
     # Full concurrency across all hosts — no artificial mint queue throttling
     _per_gw_mint = max(1, int(workers))
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=60.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _kill_all_vpns(log=lambda m: _job_log(jid, m))
@@ -1372,7 +1372,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                         if proxy_pool and (_is_ipban(exc) or _is_transient(exc)) and _att < tries - 1:
                             runner.drop_session(name)
                             px[0] = proxy_bal.swap(px[0], failed=True)
-                            time.sleep(0.2 if _att < 5 else (0.5 if _att < 15 else 1.0))
+                            time.sleep(0.1 if _att < 10 else 0.3)
                             continue
                         _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {str(exc)[:150]}")
                         return None
@@ -1487,7 +1487,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
     _per_gw_mint = max(1, int(workers))
-    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=60.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
     if keep_miss:
@@ -1730,7 +1730,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
                             g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
-                            time.sleep(0.2 if attempt < 5 else (0.5 if attempt < 15 else 1.0))
+                            if (attempt + 1) in (3, 8, 20, 50):
+                                _job_wlog(jid, wid, f"[{i}] {label} swap#{attempt+1}")
+                            time.sleep(0.1 if attempt < 10 else 0.3)
                             continue
                         return False, exc
                 return False, None
