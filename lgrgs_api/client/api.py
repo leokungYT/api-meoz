@@ -240,7 +240,7 @@ class LgrgsApi:
         self.session.headers.update(DEFAULT_HEADERS)
         if headers:
             self.session.headers.update(dict(headers))
-        self.timeout = (6.0, 14.0) if (proxy and timeout == 30.0) else timeout
+        self.timeout = (5.0, 10.0) if (proxy and timeout == 30.0) else timeout
         self.retries = retries
         self.min_interval = min_interval
         self._last_call = 0.0
