@@ -1125,26 +1125,83 @@ def _get_gacha_overview_cached(name: str, proxy=None, force: bool = False, ttl: 
     return rows
 
 
+class _ProxyBalancer:
+    """Least-in-flight + per-gateway cooldown proxy balancer.
+
+    Spreads workers evenly across gateways (e.g. eu / eu-1 / na) by always
+    picking the gateway with the fewest active workers, and temporarily cools
+    down any gateway that throws ProxyError/timeout/429/403 so retries land on
+    a different healthy gateway instead of piling onto the overloaded one.
+    """
+    def __init__(self, proxies, cooldown_sec: float = 3.0, mint_per_gateway: int = 80):
+        self._proxies = list(dict.fromkeys(p for p in (proxies or []) if p))
+        self._inflight = {p: 0 for p in self._proxies}
+        self._cooldown_until = {p: 0.0 for p in self._proxies}
+        self._mint_sems = {p: threading.Semaphore(max(1, int(mint_per_gateway))) for p in self._proxies}
+        self._rr = 0
+        self._cooldown_sec = cooldown_sec
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._proxies)
+
+    def __bool__(self) -> bool:
+        return bool(self._proxies)
+
+    def acquire(self, exclude=None):
+        if not self._proxies:
+            return None
+        now = time.time()
+        with self._lock:
+            n = len(self._proxies)
+            ordered = [self._proxies[(self._rr + k) % n] for k in range(n)]
+            self._rr = (self._rr + 1) % n
+            candidates = [p for p in ordered if p != exclude] if (exclude and n > 1) else ordered
+            healthy = [p for p in candidates if self._cooldown_until.get(p, 0.0) <= now]
+            pool = healthy if healthy else candidates
+            chosen = min(pool, key=lambda p: self._inflight.get(p, 0))
+            self._inflight[chosen] = self._inflight.get(chosen, 0) + 1
+            return chosen
+
+    def release(self, proxy) -> None:
+        if not proxy:
+            return
+        with self._lock:
+            if proxy in self._inflight:
+                self._inflight[proxy] = max(0, self._inflight[proxy] - 1)
+
+    def report_fail(self, proxy, cooldown_sec=None) -> None:
+        if not proxy or len(self._proxies) <= 1:
+            return
+        cd = self._cooldown_sec if cooldown_sec is None else cooldown_sec
+        with self._lock:
+            if proxy in self._cooldown_until:
+                self._cooldown_until[proxy] = time.time() + cd
+
+    def swap(self, old_proxy, failed: bool = True):
+        if failed:
+            self.report_fail(old_proxy)
+        self.release(old_proxy)
+        return self.acquire(exclude=old_proxy)
+
+    def mint_sem(self, proxy, fallback_sem):
+        if proxy and proxy in self._mint_sems:
+            return self._mint_sems[proxy]
+        return fallback_sem
+
+
 # ---------- workers ----------
 def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use_proxy_pool=False):
     proxy_pool = []
     if use_proxy_pool or _chan_proxy_has_content():
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
-    px_cursor = [0]
-    px_lock = threading.Lock()
-
-    def _next_proxy():
-        if not proxy_pool:
-            return None
-        with px_lock:
-            p = proxy_pool[px_cursor[0] % len(proxy_pool)]
-            px_cursor[0] += 1
-            return p
+    _per_gw_mint = min(max(30, int(workers) // max(1, len(proxy_pool) * 3)), 90) if proxy_pool else 20
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=3.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _pstat = _proxy_status()
-        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries")
+        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries (least-conn balancer, {_per_gw_mint} mint/gw)")
 
     def step(label, fn):
         t0 = time.time()
@@ -1181,13 +1238,13 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
-            px = _next_proxy()
+            px = proxy_bal.acquire()
             _job_log(jid, f"[{i}/{count}] mint {name}")
             try:
                 minted = None
                 for _attempt in range(5 if proxy_pool else 1):
                     def _do_batch_mint():
-                        with batch_mint_sem:
+                        with proxy_bal.mint_sem(px, batch_mint_sem):
                             return runner.create_guest_account(
                                 name=name, auto_claim=False, verify=False,
                                 fast_fail_429=bool(proxy_pool), proxy=px)
@@ -1196,7 +1253,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                         break
                     if proxy_pool:
                         runner.drop_session(name)
-                        px = _next_proxy()
+                        px = proxy_bal.swap(px, failed=True)
                         time.sleep(0.35 * (_attempt + 1) + _random.uniform(0.1, 0.45))
                 if minted is None:
                     rec["error"] = "mint failed"
@@ -1246,6 +1303,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                     _job_log(jid, f"     ⚠ export reported ok but no file at {xp}")
                 _record(rec)
             finally:
+                proxy_bal.release(px)
                 runner.drop_session(name)
     try:
         try:
@@ -1307,16 +1365,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
     if use_proxy_pool or _override:
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
-    proxy_cursor = [0]
-    proxy_lock = threading.Lock()
-
-    def _next_proxy():
-        if not proxy_pool:
-            return None
-        with proxy_lock:
-            p = proxy_pool[proxy_cursor[0] % len(proxy_pool)]
-            proxy_cursor[0] += 1
-            return p
+    _per_gw_mint = min(max(30, int(workers) // max(1, len(proxy_pool) * 3)), 90) if proxy_pool else 20
+    proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=3.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
     if keep_miss:
@@ -1543,12 +1593,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 counter["i"] += 1
                 i = counter["i"]
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
-            g_proxy = [_next_proxy()]
+            g_proxy = [proxy_bal.acquire()]
 
             def _retry_step(label, fn_with_proxy, max_tries=4):
-                """When proxy_pool is active, swap to the next proxy on
-                429/403/network error with short jittered backoff so concurrent
-                workers don't hammer the proxy gateway in a 0ms tight loop."""
+                """When proxy_pool is active, swap to a different healthy gateway on
+                429/403/network error with short jittered backoff."""
                 if not proxy_pool:
                     return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=max_tries)
                 for attempt in range(max_tries):
@@ -1558,29 +1607,36 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     except Exception as exc:
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
-                            g_proxy[0] = _next_proxy()
+                            g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
                             time.sleep(0.35 * (attempt + 1) + _random.uniform(0.1, 0.45))
                             continue
                         return False, exc
                 return False, None
 
-            _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
-            _job_step(jid, f"mint {i}/{max_attempts}")
-            # verify=False skips the extra post-signup /stage/last round-trip;
-            # create_guest_account pre-warms _SESSIONS with the signup LoginResult.
-            def _do_mint(px):
-                with mint_sem:
-                    return runner.create_guest_account(
-                        name=name, auto_claim=False,
-                        fast_fail_429=True, verify=False, proxy=px)
-            ok, mint_err = _retry_step("mint", _do_mint, max_tries=6)
-            if not ok:
-                _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
-                _job_log(jid, f"  mint failed after retries{_err_txt}")
-                runner.drop_session(name)
-                with cond: counter["done"] += 1
-                _bump_progress(miss=True)
-                continue
+            try:
+                _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
+                _job_step(jid, f"mint {i}/{max_attempts}")
+                # verify=False skips the extra post-signup /stage/last round-trip;
+                # create_guest_account pre-warms _SESSIONS with the signup LoginResult.
+                def _do_mint(px):
+                    with proxy_bal.mint_sem(px, mint_sem):
+                        return runner.create_guest_account(
+                            name=name, auto_claim=False,
+                            fast_fail_429=True, verify=False, proxy=px)
+                ok, mint_err = _retry_step("mint", _do_mint, max_tries=6)
+                if not ok:
+                    _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
+                    _job_log(jid, f"  mint failed after retries{_err_txt}")
+                    runner.drop_session(name)
+                    proxy_bal.release(g_proxy[0])
+                    g_proxy[0] = None
+                    with cond: counter["done"] += 1
+                    _bump_progress(miss=True)
+                    continue
+            except BaseException:
+                proxy_bal.release(g_proxy[0])
+                g_proxy[0] = None
+                raise
             _job_log(jid, "  mint ok")
 
             _t_phase = time.time()
@@ -1829,7 +1885,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                     break
                                 if proxy_pool:
                                     runner.drop_session(name)
-                                    g_proxy[0] = _next_proxy()
+                                    g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
                                     continue
                                 _job_log(jid, f"  [r{round_n}] pull 403 ({pull_403}/8) — rotate VPN")
                                 rotated = _rotate_ip("web_app:pull-403",
@@ -2071,6 +2127,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                **({"error": final_error[:120]} if final_error and not all_picked else {})})
             with cond: counter["done"] += 1
             _bump_progress(hit=final_keep, miss=not final_keep)
+            proxy_bal.release(g_proxy[0])
+            g_proxy[0] = None
 
     try:
         try:
