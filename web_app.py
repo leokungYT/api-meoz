@@ -625,7 +625,10 @@ _is_403 = _is_ipban  # backward-compat alias
 # legitimately fail — retry it without rotating again.
 _TRANSIENT_HINTS = ("connection", "timed out", "timeout", "temporarily",
                     "reset by peer", "ssl", "eof", "proxy", "max retries",
-                    "failed to establish", "name resolution")
+                    "failed to establish", "name resolution",
+                    "http 500", "http 502", "http 503", "http 504", "http 407",
+                    "remote end closed", "broken pipe", "non-json",
+                    "bad gateway", "service unavailable")
 
 def _is_transient(exc) -> bool:
     s = str(exc).lower()
@@ -1164,6 +1167,11 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
             if len(created) > 500:
                 del created[:-500]
 
+    # Cap concurrent mint bursts so 1,000+ workers pipeline smoothly:
+    # ~25% minting while ~75% run tutorial/grind/claim/export in parallel.
+    _batch_mint_cap = min(max(60, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
+    batch_mint_sem = threading.Semaphore(_batch_mint_cap)
+
     def _one():
         while True:
             with lock:
@@ -1177,15 +1185,19 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
             _job_log(jid, f"[{i}/{count}] mint {name}")
             try:
                 minted = None
-                for _attempt in range(3 if proxy_pool else 1):
-                    minted = step("mint", lambda: runner.create_guest_account(
-                        name=name, auto_claim=False, verify=False,
-                        fast_fail_429=bool(proxy_pool), proxy=px))
+                for _attempt in range(5 if proxy_pool else 1):
+                    def _do_batch_mint():
+                        with batch_mint_sem:
+                            return runner.create_guest_account(
+                                name=name, auto_claim=False, verify=False,
+                                fast_fail_429=bool(proxy_pool), proxy=px)
+                    minted = step("mint", _do_batch_mint)
                     if minted is not None:
                         break
                     if proxy_pool:
                         runner.drop_session(name)
                         px = _next_proxy()
+                        time.sleep(0.35 * (_attempt + 1) + _random.uniform(0.1, 0.45))
                 if minted is None:
                     rec["error"] = "mint failed"
                     _record(rec)
@@ -1242,9 +1254,12 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
             pass
         n_threads = min(max(1, int(workers)), max(1, int(count)))
         ts = []
-        for _ in range(n_threads):
+        for idx in range(n_threads):
             t = threading.Thread(target=_one, daemon=True)
             t.start(); ts.append(t)
+            # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
+            if n_threads > 50 and (idx + 1) % 25 == 0:
+                time.sleep(0.15)
         for t in ts: t.join()
         with lock:
             done = list(created)
@@ -1276,7 +1291,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       min_grade, max_attempts, prefix, use_ticket, workers,
                       pay_mode="all", claim_first=True, per_guest=1,
                       keep_rolling=False, banners_list=None, keep_miss=False,
-                      use_proxy_pool=False):
+                      use_proxy_pool=False, auto_event_banner=False):
     # banners_list: optional [{group, gacha, index, targets, pay}] chain.
     # When set, each guest cycles through the banners in order — hit on one
     # advances to the next on the SAME guest (ตู้หลัก→ตู้รอง).
@@ -1515,6 +1530,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             if hit: p["last_hit"] = True
             if miss: p["last_hit"] = False
 
+    # Cap concurrent mint bursts so 1,000+ workers pipeline smoothly:
+    # ~25% minting while ~75% grind/claim/pull in parallel without flooding the gateway.
+    _mint_cap = min(max(40, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
+    mint_sem = threading.Semaphore(_mint_cap)
+
     def _one_run():
         while True:
             with cond:
@@ -1526,8 +1546,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             g_proxy = [_next_proxy()]
 
             def _retry_step(label, fn_with_proxy, max_tries=4):
-                """When proxy_pool is active, swap to the next proxy instantly on
-                429/403/network error instead of waiting 45s on ExpressVPN."""
+                """When proxy_pool is active, swap to the next proxy on
+                429/403/network error with short jittered backoff so concurrent
+                workers don't hammer the proxy gateway in a 0ms tight loop."""
                 if not proxy_pool:
                     return _retry_on_ipban(jid, label, lambda: fn_with_proxy(None), max_tries=max_tries)
                 for attempt in range(max_tries):
@@ -1538,6 +1559,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
                             g_proxy[0] = _next_proxy()
+                            time.sleep(0.35 * (attempt + 1) + _random.uniform(0.1, 0.45))
                             continue
                         return False, exc
                 return False, None
@@ -1546,12 +1568,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             _job_step(jid, f"mint {i}/{max_attempts}")
             # verify=False skips the extra post-signup /stage/last round-trip;
             # create_guest_account pre-warms _SESSIONS with the signup LoginResult.
-            ok, _ = _retry_step("mint",
-                lambda px: runner.create_guest_account(name=name, auto_claim=False,
-                                                       fast_fail_429=True, verify=False,
-                                                       proxy=px))
+            def _do_mint(px):
+                with mint_sem:
+                    return runner.create_guest_account(
+                        name=name, auto_claim=False,
+                        fast_fail_429=True, verify=False, proxy=px)
+            ok, mint_err = _retry_step("mint", _do_mint, max_tries=6)
             if not ok:
-                _job_log(jid, f"  mint failed after retries")
+                _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
+                _job_log(jid, f"  mint failed after retries{_err_txt}")
                 runner.drop_session(name)
                 with cond: counter["done"] += 1
                 _bump_progress(miss=True)
@@ -1688,9 +1713,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             except Exception as exc:
                 _job_log(jid, f"  (อ่านราคาตู้ไม่ได้: {str(exc)[:80]} — จะเดาจาก error แทน)")
             guest_chain = list(_chain)
-            auto_ev = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, targets)
-            if auto_ev:
-                guest_chain.extend(auto_ev)
+            if auto_event_banner:
+                auto_ev = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, targets)
+                if auto_ev:
+                    guest_chain.extend(auto_ev)
             for b_idx, banner in enumerate(guest_chain):
                 if stop_guest: break
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
@@ -2053,9 +2079,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             pass
         n_threads = min(max(1, int(workers)), max(1, int(max_attempts)))
         ts = []
-        for _ in range(n_threads):
+        for idx in range(n_threads):
             t = threading.Thread(target=_one_run, daemon=True)
             t.start(); ts.append(t)
+            # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
+            if n_threads > 50 and (idx + 1) % 25 == 0:
+                time.sleep(0.15)
         for t in ts: t.join()
         _job_done(jid, result={
             "attempts": max_attempts, "hits": hits, "misses": misses,
@@ -6577,11 +6606,13 @@ class Handler(BaseHTTPRequestHandler):
             keep_rolling = bool(body.get("keep_rolling", False))
             keep_miss = bool(body.get("keep_miss", False))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            auto_event_banner = bool(body.get("auto_event_banner", False))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
                                    min_grade, attempts, prefix, use_ticket, workers,
                                    pay_mode, claim_first, per_guest, keep_rolling,
-                                   banners_list, keep_miss, use_proxy_pool),
+                                   banners_list, keep_miss, use_proxy_pool,
+                                   auto_event_banner),
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 

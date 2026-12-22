@@ -442,6 +442,13 @@
         </div>
         <div style="border-top:1px solid var(--line2);padding-top:8px">
           <label class="sw" style="width:100%;justify-content:space-between">
+            <span>สุ่มตู้ตั๋วอีเวนต์ฟรีอัตโนมัติ (แจกตั๋ว 10 รอบ)</span>
+            <input type="checkbox" id="rr-auto-event"><i></i>
+          </label>
+          <div class="muted" style="font-size:11px;margin-top:2px">ปิด = สุ่มเฉพาะตู้ที่เลือกไว้ (ประหยัดเวลา &amp; GB) · เปิด = สุ่มตู้ตั๋วอีเวนต์ฟรีเพิ่มอัตโนมัติในโหมด All-in</div>
+        </div>
+        <div style="border-top:1px solid var(--line2);padding-top:8px">
+          <label class="sw" style="width:100%;justify-content:space-between">
             <span>ใช้ Proxy Pool (<code>bin/proxy.txt</code>) — ยิงเร็วไม่รอ VPN</span>
             <input type="checkbox" id="rr-proxy-pool"><i></i>
           </label>
@@ -2154,6 +2161,7 @@ async function startReroll(){
     claim_first: document.getElementById('rr-claim').value === '1',
     keep_rolling: document.getElementById('rr-keep').value === '1',
     keep_miss: !!(document.getElementById('rr-keep-miss') && document.getElementById('rr-keep-miss').checked),
+    auto_event_banner: !!(document.getElementById('rr-auto-event') && document.getElementById('rr-auto-event').checked),
     use_proxy_pool: !!(document.getElementById('rr-proxy-pool') && document.getElementById('rr-proxy-pool').checked),
   };
   // multi-banner chain: if >=1 pick in PICKED_LIST, send as banners[]
@@ -2491,7 +2499,7 @@ function syncHydrate(){
 // ---- form settings memory (all rr-* + chk-targets/chk-workers) ----
 const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
                  'rr-workers','rr-per','rr-claim','rr-keep','rr-prefix','rr-pay',
-                 'rr-keep-miss','rr-hit-only','rr-proxy-pool'];
+                 'rr-keep-miss','rr-auto-event','rr-hit-only','rr-proxy-pool'];
 const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
