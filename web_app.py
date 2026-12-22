@@ -4738,17 +4738,47 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/gacha/info":
-            name = _resolve_name(q("id") or q("name"))
+            raw_id = q("id") or q("name")
+            name = _resolve_name(raw_id) or raw_id
             acc = store.load(name) if name else None
+            if acc is None and name:
+                for sub in (HIT_DIR, NORAND_DIR, CHECKED_DIR):
+                    cand = os.path.join(sub, f"{name}.json")
+                    if os.path.isfile(cand):
+                        acc = store.load(name, sub)
+                        if acc is not None:
+                            break
             if acc is None:
-                pool = store.list_accounts()
-                if not pool:
-                    self._send(200, _json({"ok": False, "err": "no accounts in store — create guest first"})); return
-                acc = pool[0]
-                name = acc.name
+                # Pick first valid account via O(1) scandir instead of scanning 68k+ files.
+                for sub in (ACCOUNTS_DIR, NORAND_DIR, HIT_DIR):
+                    if not os.path.isdir(sub):
+                        continue
+                    try:
+                        with os.scandir(sub) as it:
+                            for de in it:
+                                if de.name.endswith(".json") and not de.name.startswith("_"):
+                                    a = store.load(de.name[:-5], sub)
+                                    if a is not None and a.has_session:
+                                        acc = a
+                                        name = a.name
+                                        break
+                    except OSError:
+                        pass
+                    if acc is not None:
+                        break
+            if acc is None:
+                self._send(200, _json({"ok": False, "err": "no accounts in store — create guest first"})); return
             try:
                 api = runner.open_session(acc)
-                api.login()
+                try:
+                    api.login()
+                except Exception as login_exc:
+                    if "401" in str(login_exc) and getattr(acc, "refresh_user_token", ""):
+                        acc = runner.renew_session(acc)
+                        api = runner.open_session(acc, fresh=True)
+                        api.login()
+                    else:
+                        raise
                 payload = api.gacha_info()
                 groups = []
                 for entry in payload.get("gachaGroupResponseList") or []:

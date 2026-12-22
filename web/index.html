@@ -2548,12 +2548,16 @@ async function loadBanners(){
   const name = document.getElementById('bn-name').value;
   const box = document.getElementById('bn-list');
   box.textContent = 'กำลังโหลด...';
-  const qs = name ? ('?id=' + encodeURIComponent(name)) : '';
-  const d = await API.get('/api/gacha/info' + qs);
-  if (!d.ok){ box.textContent = 'โหลดตู้ไม่ได้: ' + (d.err||''); return; }
-  BANNERS = d.groups || [];
-  syncSave();
-  renderBanners();
+  try{
+    const qs = name ? ('?id=' + encodeURIComponent(name)) : '';
+    const d = await API.get('/api/gacha/info' + qs);
+    if (!d || !d.ok){ box.textContent = 'โหลดตู้ไม่ได้: ' + ((d && d.err)||'unknown'); return; }
+    BANNERS = d.groups || [];
+    syncSave();
+    renderBanners();
+  }catch(e){
+    box.textContent = 'โหลดตู้ไม่ได้: ' + (e.message || e);
+  }
 }
 
 function renderBanners(){
