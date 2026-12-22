@@ -1270,12 +1270,13 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 4)), 40) if proxy_pool else 20
+    # Full concurrency across all hosts — no artificial mint queue throttling
+    _per_gw_mint = max(1, int(workers))
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
         _pstat = _proxy_status()
-        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts ({_per_gw_mint} mint/host)")
+        _job_log(jid, f"[proxy] active: {_pstat['source']} · {len(proxy_pool)} entries across {_n_hosts} hosts (full parallel)")
 
     def step(label, fn):
         t0 = time.time()
@@ -1298,9 +1299,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
             if len(created) > 500:
                 del created[:-500]
 
-    # Cap concurrent mint bursts so 1,000+ workers pipeline smoothly:
-    # ~25% minting while ~75% run tutorial/grind/claim/export in parallel.
-    _batch_mint_cap = min(max(60, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
+    _batch_mint_cap = max(1, int(workers)) if proxy_pool else min(max(1, int(workers)), 20)
     batch_mint_sem = threading.Semaphore(_batch_mint_cap)
 
     def _one(wid: int = 0):
@@ -1393,9 +1392,8 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         for idx in range(n_threads):
             t = threading.Thread(target=_one, args=(idx,), daemon=True)
             t.start(); ts.append(t)
-            # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
-            if n_threads > 50 and (idx + 1) % 25 == 0:
-                time.sleep(0.15)
+            if (idx + 1) % 200 == 0:
+                time.sleep(0.01)
         for t in ts: t.join()
         with lock:
             done = list(created)
@@ -1444,7 +1442,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 4)), 40) if proxy_pool else 20
+    _per_gw_mint = max(1, int(workers))
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
@@ -1659,9 +1657,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             if hit: p["last_hit"] = True
             if miss: p["last_hit"] = False
 
-    # Cap concurrent mint bursts so 1,000+ workers pipeline smoothly:
-    # ~25% minting while ~75% grind/claim/pull in parallel without flooding the gateway.
-    _mint_cap = min(max(40, int(workers) // 4), 250) if proxy_pool else min(max(1, int(workers)), 20)
+    # Full parallel minting when proxy_pool is active (no artificial queue bottleneck).
+    _mint_cap = max(1, int(workers)) if proxy_pool else min(max(1, int(workers)), 20)
     mint_sem = threading.Semaphore(_mint_cap)
 
     def _one_run(wid: int = 0):
@@ -1695,6 +1692,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             try:
                 _job_log(jid, f"[{i}/{max_attempts}] mint {name}")
                 _job_step(jid, f"mint {i}/{max_attempts}")
+                _job_wlog(jid, wid, f"[{i}] mint...")
                 # verify=False skips the extra post-signup /stage/last round-trip;
                 # create_guest_account pre-warms _SESSIONS with the signup LoginResult.
                 def _do_mint(px):
@@ -2226,9 +2224,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         for idx in range(n_threads):
             t = threading.Thread(target=_one_run, args=(idx,), daemon=True)
             t.start(); ts.append(t)
-            # Staggered ramp-up: avoid a 1000-SYN cliff at t=0 against the proxy gateway
-            if n_threads > 50 and (idx + 1) % 25 == 0:
-                time.sleep(0.15)
+            if (idx + 1) % 200 == 0:
+                time.sleep(0.01)
         for t in ts: t.join()
         _job_done(jid, result={
             "attempts": max_attempts, "hits": hits, "misses": misses,
