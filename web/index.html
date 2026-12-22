@@ -2130,6 +2130,7 @@ async function startReroll(){
       gacha:   item.g.gachaId,
       index:   item.g.index || 1,
       targets: (item.targets && item.targets.length) ? item.targets.join(',') : payload.targets,
+      star:    item.star !== false,
       pay:     payload.pay === 'all' ? 'all'
                : ((item.g.needTicket || item.g.needEventTicket || item.g.needClassicTicket) ? 'ticket'
                   : (item.g.needRuby ? 'ruby' : payload.pay)),
@@ -2585,7 +2586,7 @@ function pickOption(g){
   BN_SEL = _pickKey(g);
   const k = BN_SEL;
   if (!PICKED_LIST.some(x=>_pickKey(x.g)===k)){
-    PICKED_LIST.push({g:g, targets:[]});
+    PICKED_LIST.push({g:g, targets:[], star:true});
   }
   const setVal = (id, v)=>{ const el = document.getElementById(id); if (el) el.value = v; };
   setVal('rr-group', g.groupId||'');
@@ -2618,6 +2619,12 @@ function setPickTargets(i, csv){
   PICKED_LIST[i].targets = String(csv||'').split(',').map(s=>s.trim()).filter(Boolean);
   syncSave();
 }
+function togglePickStar(i){
+  if (!PICKED_LIST[i]) return;
+  PICKED_LIST[i].star = (PICKED_LIST[i].star === false);
+  syncSave();
+  renderPick();
+}
 
 function renderPick(){
   const el = document.getElementById('rr-pick');
@@ -2643,6 +2650,10 @@ function renderPick(){
     row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:10px;background:#f8fafc';
     const roleLbl = i===0 ? 'ตู้หลัก' : (i===1 ? 'ตู้รอง' : `ตู้ ${i+1}`);
     const roleColor = i===0 ? '#2563eb' : (i===1 ? '#9333ea' : '#64748b');
+    const isStar = item.star !== false;
+    const starStyle = isStar
+      ? 'background:#fef3c7;color:#b45309;border:1px solid #f59e0b;font-weight:700'
+      : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1';
     row.innerHTML = `
       <div style="min-width:52px;text-align:center;font-weight:700;color:#fff;background:${roleColor};
                   padding:4px 6px;border-radius:6px;font-size:11px">${roleLbl}</div>
@@ -2655,10 +2666,13 @@ function renderPick(){
                placeholder="เป้าเฉพาะตู้นี้ (เว้น=ใช้เป้าหลักด้านล่าง)"
                style="margin-top:4px;width:100%;font-size:11px;padding:4px 6px;border:1px solid var(--line);border-radius:6px">
       </div>
+      <button class="small" data-star="${i}" title="ติดดาว = เจอ HIT ตู้นี้แล้วเอาตัวไว้ ไปต่อตู้ถัดไปทันที | ไม่ติด = สุ่มตู้นี้ต่อจนหมด"
+              style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap;${starStyle}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</button>
       <button class="small ghost" data-rm="${i}"
               style="margin:0;padding:4px 8px;background:#fee2e2;color:#b91c1c;border:none;border-radius:6px;cursor:pointer">✕</button>`;
     el.appendChild(row);
   });
+  el.querySelectorAll('button[data-star]').forEach(b=>b.onclick=()=>togglePickStar(+b.dataset.star));
   el.querySelectorAll('button[data-rm]').forEach(b=>b.onclick=()=>removePickAt(+b.dataset.rm));
   el.querySelectorAll('input.rr-pick-targets').forEach(inp=>{
     inp.oninput = ()=>setPickTargets(+inp.dataset.i, inp.value);

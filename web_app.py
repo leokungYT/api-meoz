@@ -1895,7 +1895,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         final_keep = True
                         banner_hit_here = True
                         banner_hits += 1
-                        if not keep_rolling:
+                        stop_this_banner = bool(banner["star"]) if ("star" in banner and banner["star"] is not None) else (not keep_rolling)
+                        if stop_this_banner:
                             if b_idx + 1 < len(guest_chain):
                                 _job_log(jid, f"     ★ ตู้{role} HIT! ติดดาวเก็บตัวไว้แล้ว → ไปต่อตู้ถัดไป")
                             else:
@@ -5618,6 +5619,7 @@ class Handler(BaseHTTPRequestHandler):
                     "group": bg, "gacha": bgc,
                     "index": int(b.get("index") or 1),
                     "targets": bt, "pay": bp,
+                    **({"star": bool(b["star"])} if "star" in b else {}),
                 })
             if not banners_list and group and gacha:
                 banners_list.append({"group": group, "gacha": gacha, "index": index,
@@ -6361,6 +6363,7 @@ class Handler(BaseHTTPRequestHandler):
                     "group": bg, "gacha": bgc,
                     "index": int(b.get("index") or 1),
                     "targets": bt, "pay": bp,
+                    **({"star": bool(b["star"])} if "star" in b else {}),
                 })
             if not (group and gacha):
                 self._send(400, _json({"err": "need group + gacha"})); return
