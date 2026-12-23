@@ -1328,8 +1328,8 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    # Gentle per-host concurrency cap + staggered ramp-up so we don't trip proxy limits
-    _per_gw_mint = min(max(8, int(workers) // max(1, _n_hosts * 4)), 15) if proxy_pool else 15
+    # Scale per-host mint cap smoothly up to 80/host for 1k-10k workers
+    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 10)), 80) if proxy_pool else 15
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     if proxy_pool:
@@ -1440,16 +1440,24 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 runner.drop_session(name)
     try:
         try:
-            threading.stack_size(256 * 1024)
+            threading.stack_size(128 * 1024)
         except Exception:
-            pass
+            try:
+                threading.stack_size(256 * 1024)
+            except Exception:
+                pass
         n_threads = min(max(1, int(workers)), max(1, int(count)))
         ts = []
         for idx in range(n_threads):
             t = threading.Thread(target=_one, args=(idx,), daemon=True)
-            t.start(); ts.append(t)
-            if n_threads > 30 and (idx + 1) % 15 == 0:
-                time.sleep(0.25)
+            try:
+                t.start()
+            except RuntimeError:
+                _job_log(jid, f"[warn] OS thread limit reached at {len(ts)}/{n_threads} — running with {len(ts)} workers")
+                break
+            ts.append(t)
+            if n_threads > 50 and (idx + 1) % 50 == 0:
+                time.sleep(0.05)
         for t in ts: t.join()
         with lock:
             done = list(created)
@@ -1498,7 +1506,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
         proxy_path, _ = _resolve_proxy_source()
         proxy_pool = runner.load_proxy_pool(proxy_path)
     _n_hosts = len({_proxy_host_key(p) for p in proxy_pool}) if proxy_pool else 1
-    _per_gw_mint = min(max(8, int(workers) // max(1, _n_hosts * 4)), 15) if proxy_pool else 15
+    _per_gw_mint = min(max(15, int(workers) // max(1, _n_hosts * 10)), 80) if proxy_pool else 15
     proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=_per_gw_mint)
 
     os.makedirs(HIT_DIR, exist_ok=True)
@@ -2271,16 +2279,24 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
 
     try:
         try:
-            threading.stack_size(256 * 1024)
+            threading.stack_size(128 * 1024)
         except Exception:
-            pass
+            try:
+                threading.stack_size(256 * 1024)
+            except Exception:
+                pass
         n_threads = min(max(1, int(workers)), max(1, int(max_attempts)))
         ts = []
         for idx in range(n_threads):
             t = threading.Thread(target=_one_run, args=(idx,), daemon=True)
-            t.start(); ts.append(t)
-            if n_threads > 30 and (idx + 1) % 15 == 0:
-                time.sleep(0.25)
+            try:
+                t.start()
+            except RuntimeError:
+                _job_log(jid, f"[warn] OS thread limit reached at {len(ts)}/{n_threads} — running with {len(ts)} workers")
+                break
+            ts.append(t)
+            if n_threads > 50 and (idx + 1) % 50 == 0:
+                time.sleep(0.05)
         for t in ts: t.join()
         _job_done(jid, result={
             "attempts": max_attempts, "hits": hits, "misses": misses,
@@ -6778,7 +6794,7 @@ class Handler(BaseHTTPRequestHandler):
             prefix = str(body.get("prefix") or "guest")
             level = int(body.get("level") or 1)
             do_claim = bool(body.get("claim", True))
-            w = max(1, min(5000, int(body.get("workers") or 1)))
+            w = max(1, min(10000, int(body.get("workers") or 1)))
             use_px = bool(body.get("use_proxy_pool", False))
             jid = _job_new("create", {"count": count, "prefix": prefix,
                                       "level": level, "claim": do_claim,
@@ -6803,7 +6819,7 @@ class Handler(BaseHTTPRequestHandler):
             index = int(body.get("index") or 1)
             prefix = str(body.get("prefix") or "rr").strip() or "rr"
             attempts = int(body.get("attempts") or body.get("max") or 10)
-            workers = max(1, min(5000, int(body.get("workers") or 1)))
+            workers = max(1, min(10000, int(body.get("workers") or 1)))
             min_grade = int(body.get("min_grade") or 0)
             pay_mode = str(body.get("pay") or "all").lower()
             if pay_mode not in ("ticket", "ruby", "all"): pay_mode = "all"
