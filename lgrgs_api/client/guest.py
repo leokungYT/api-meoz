@@ -209,6 +209,20 @@ def _proxies(proxy: Optional[str]) -> Optional[Dict[str, str]]:
     return {"http": proxy, "https": proxy}
 
 
+def _guest_session(proxy: Optional[str] = None) -> requests.Session:
+    """Short-lived Session sharing the pre-loaded SSLContext (avoids ~350ms
+    cacert.pem re-parsing per request that pins CPU to 100% at high workers)."""
+    from .api import SharedSSLAdapter
+    sess = requests.Session()
+    adapter = SharedSSLAdapter(pool_connections=2, pool_maxsize=4)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    if proxy:
+        sess.trust_env = False
+        sess.proxies = {"http": proxy, "https": proxy}
+    return sess
+
+
 def _msgpack_post(
     path: str,
     body: Mapping[str, Any],
@@ -228,17 +242,18 @@ def _msgpack_post(
         "Accept-Encoding": "gzip",
     }
     px = _proxies(proxy)
-    resp = requests.post(url, data=payload, headers=headers, timeout=timeout,
+    with _guest_session(proxy) as sess:
+        resp = sess.post(url, data=payload, headers=headers, timeout=timeout,
                          proxies=px)
-    # The auth host rate-limits hard: a burst answers 429 with an HTML page.
-    # Back off and try again rather than failing the whole bootstrap.
-    for attempt in range(retries):
-        if resp.status_code != 429:
-            break
-        wait = 15.0 * (attempt + 1)
-        print(f"[guest] {path}: 429, waiting {wait:.0f}s", flush=True)
-        time.sleep(wait)
-        resp = requests.post(url, data=payload, headers=headers, timeout=timeout,
+        # The auth host rate-limits hard: a burst answers 429 with an HTML page.
+        # Back off and try again rather than failing the whole bootstrap.
+        for attempt in range(retries):
+            if resp.status_code != 429:
+                break
+            wait = 15.0 * (attempt + 1)
+            print(f"[guest] {path}: 429, waiting {wait:.0f}s", flush=True)
+            time.sleep(wait)
+            resp = sess.post(url, data=payload, headers=headers, timeout=timeout,
                              proxies=px)
     if resp.status_code != 200:
         raise GuestError(
@@ -454,7 +469,8 @@ def guest_game_signup(
     headers["marketid"] = ""
     headers.update(sig_headers)
 
-    resp = requests.get(url, headers=headers, timeout=timeout,
+    with _guest_session(proxy) as sess:
+        resp = sess.get(url, headers=headers, timeout=timeout,
                         proxies=_proxies(proxy))
     if resp.status_code != 200:
         raise GuestError(f"signup/guest: HTTP {resp.status_code} {resp.text[:300]}")
@@ -525,7 +541,8 @@ def guest_login_cc(
     headers["marketid"] = ""
     headers["x-linegame-timestamp"] = str(int(time.time() * 1000))
 
-    resp = requests.get(url, headers=headers, timeout=timeout,
+    with _guest_session(proxy) as sess:
+        resp = sess.get(url, headers=headers, timeout=timeout,
                         proxies=_proxies(proxy))
     if resp.status_code != 200:
         raise GuestError(f"login: HTTP {resp.status_code} {resp.text[:300]}")
@@ -581,7 +598,8 @@ def guest_login(
     headers["marketid"] = ""
     headers["x-linegame-timestamp"] = str(int(time.time() * 1000))
 
-    resp = requests.get(url, headers=headers, timeout=timeout)
+    with _guest_session(None) as sess:
+        resp = sess.get(url, headers=headers, timeout=timeout)
     if resp.status_code != 200:
         raise GuestError(f"login: HTTP {resp.status_code} {resp.text[:300]}")
 

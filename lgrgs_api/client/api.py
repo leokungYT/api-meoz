@@ -26,12 +26,45 @@ game API never touches it again.
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
 
 import requests
+
+try:
+    import certifi as _certifi
+    _SHARED_SSL_CTX = ssl.create_default_context(cafile=_certifi.where())
+except Exception:
+    _SHARED_SSL_CTX = ssl.create_default_context()
+
+
+class SharedSSLAdapter(requests.adapters.HTTPAdapter):
+    """HTTPAdapter that reuses a single pre-loaded SSLContext across sessions.
+
+    By default, requests/urllib3 calls ``load_verify_locations(cacert.pem)`` on
+    every fresh session (~350ms of pure C CPU per call on Windows), which pegs
+    even a 64-thread CPU to 100% under 1,000+ workers. Pre-loading the CA store
+    once preserves full CERT_REQUIRED + hostname verification with ~0ms CPU.
+    """
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["ssl_context"] = _SHARED_SSL_CTX
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        proxy_kwargs["ssl_context"] = _SHARED_SSL_CTX
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
+
+    def cert_verify(self, conn, url, verify, cert):
+        if url.lower().startswith("https") and verify is True:
+            conn.cert_reqs = "CERT_REQUIRED"
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+            return
+        return super().cert_verify(conn, url, verify, cert)
 
 from .battle_crypto import build_battle_log
 
@@ -231,7 +264,7 @@ class LgrgsApi:
                  proxy: Optional[str] = None):
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
-        _adapter = requests.adapters.HTTPAdapter(pool_connections=2, pool_maxsize=4)
+        _adapter = SharedSSLAdapter(pool_connections=2, pool_maxsize=4)
         self.session.mount("https://", _adapter)
         self.session.mount("http://", _adapter)
         if proxy:
