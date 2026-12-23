@@ -234,6 +234,7 @@
     proxy: …
   </span>
   <button class="small ghost" style="margin:0 6px 0 0" onclick="openProxyModal()" title="กรอก / วางรายการ Proxy เพื่อดึงมาใช้งาน">🌐 กรอก Proxy</button>
+  <button class="small ghost" style="margin:0 6px 0 0" onclick="serverStatePull(true)" title="ดึงการตั้งค่าตู้, ฮีโร่เป้าหมาย และสวิตช์ทั้งหมดมาจากพอร์ต 8770">📥 ซิงค์ตู้ 8770</button>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
 </header>
@@ -2672,6 +2673,80 @@ let BN_SEL = null;   // currently-highlighted option key
 const SYNC_KEYS = {banners:'ar_banners', picked:'ar_picked', sel:'ar_bn_sel',
                    list:'ar_picked_list', settings:'ar_settings', chk:'ar_chk_settings'};
 window.PICKED_LIST = window.PICKED_LIST || [];   // [{g, targets:[]}]
+let _uiSaveTimer = null;
+function _collectAllSettings(){
+  const dump = {};
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS).forEach(id=>{
+    const el = document.getElementById(id);
+    if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
+  });
+  return dump;
+}
+function serverStateSave(){
+  clearTimeout(_uiSaveTimer);
+  _uiSaveTimer = setTimeout(()=>{
+    try{
+      fetch('/api/ui-state', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({
+          banners: BANNERS || [],
+          picked: PICKED_G || null,
+          sel: BN_SEL || '',
+          list: PICKED_LIST || [],
+          settings: _collectAllSettings(),
+        }),
+      }).catch(()=>{});
+    }catch(e){}
+  }, 250);
+}
+async function serverStatePull(force){
+  try{
+    const r = await fetch('/api/ui-state', {cache:'no-store'});
+    if (!r.ok) return;
+    const st = await r.json();
+    const hasServer = st && ((Array.isArray(st.list) && st.list.length) || (Array.isArray(st.banners) && st.banners.length) || (st.settings && Object.keys(st.settings).length));
+    const isPrimary = (location.port === '8770' || !location.port);
+    if (!hasServer){
+      // First time: push port 8770's existing localStorage setup to shared file
+      if (isPrimary) serverStateSave();
+      return;
+    }
+    const localEmpty = (!PICKED_LIST || !PICKED_LIST.length) && (!BANNERS || !BANNERS.length);
+    if (!force && isPrimary && !localEmpty){
+      // Port 8770 already has local setup; keep shared file in sync
+      serverStateSave();
+      return;
+    }
+    if (Array.isArray(st.banners) && st.banners.length) BANNERS = st.banners;
+    if (st.picked) PICKED_G = st.picked;
+    if (st.sel != null) BN_SEL = st.sel || null;
+    if (Array.isArray(st.list)) PICKED_LIST = st.list;
+    try{
+      localStorage.setItem(SYNC_KEYS.banners, JSON.stringify(BANNERS));
+      localStorage.setItem(SYNC_KEYS.picked,  JSON.stringify(PICKED_G));
+      localStorage.setItem(SYNC_KEYS.sel,     BN_SEL || '');
+      localStorage.setItem(SYNC_KEYS.list,    JSON.stringify(PICKED_LIST));
+    }catch(e){}
+    if (st.settings && typeof st.settings === 'object'){
+      Object.keys(st.settings).forEach(id=>{
+        const el = document.getElementById(id);
+        if (!el || st.settings[id] == null) return;
+        if (el.type === 'checkbox') el.checked = !!st.settings[id];
+        else el.value = st.settings[id];
+      });
+      try{ localStorage.setItem(SYNC_KEYS.settings, JSON.stringify(st.settings)); }catch(e){}
+    }
+    if (typeof renderChips === 'function') renderChips();
+    if (typeof renderPick === 'function') renderPick();
+    if (typeof renderBanners === 'function' && BANNERS.length) renderBanners();
+    if (force){
+      const btn = document.querySelector('button[onclick="serverStatePull(true)"]');
+      if (btn){ const old = btn.textContent; btn.textContent = '✓ ซิงค์แล้ว'; setTimeout(()=>btn.textContent = old, 1400); }
+    }
+  }catch(e){}
+}
+
 function syncSave(){
   try{
     localStorage.setItem(SYNC_KEYS.banners, JSON.stringify(BANNERS));
@@ -2679,6 +2754,7 @@ function syncSave(){
     localStorage.setItem(SYNC_KEYS.sel,     BN_SEL || '');
     localStorage.setItem(SYNC_KEYS.list,    JSON.stringify(PICKED_LIST));
   }catch(e){}
+  serverStateSave();
 }
 function syncHydrate(){
   try{
@@ -2708,13 +2784,10 @@ const FM_IDS  = ['fm-start','fm-end','fm-workers','fm-fill-team5',
                  'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-proxy-pool'];
 function settingsSave(){
   try{
-    const dump = {};
-    RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS).forEach(id=>{
-      const el = document.getElementById(id);
-      if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
-    });
+    const dump = _collectAllSettings();
     localStorage.setItem(SYNC_KEYS.settings, JSON.stringify(dump));
   }catch(e){}
+  serverStateSave();
 }
 function settingsHydrate(){
   try{
@@ -4514,6 +4587,7 @@ function renderFarm(){
   }
   connect();
 })();
+if (location.port) document.title = `[${location.port}] ` + document.title;
 loadCatalog();
 syncHydrate();
 settingsHydrate();
@@ -4522,6 +4596,7 @@ renderChips(); renderPick();
 tmRenderLineups(); tmRenderSlots();
 xgRenderChips(); xgRenderPickedBanners();
 if (BANNERS.length) renderBanners();
+serverStatePull(false);
 loadAll();
 setInterval(loadAll, 3000);
 

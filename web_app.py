@@ -98,6 +98,45 @@ def _normalize_proxy_lines(raw_text: str, protocol: str = "http") -> list[str]:
     return out
 
 
+UI_STATE_FILE = os.path.join(HERE, "bin", "ui_state.json")
+_UI_STATE_LOCK = threading.Lock()
+
+
+def _load_ui_state() -> dict:
+    with _UI_STATE_LOCK:
+        if not os.path.isfile(UI_STATE_FILE):
+            return {}
+        try:
+            with open(UI_STATE_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _save_ui_state(payload: dict) -> dict:
+    with _UI_STATE_LOCK:
+        cur = {}
+        if os.path.isfile(UI_STATE_FILE):
+            try:
+                with open(UI_STATE_FILE, "r", encoding="utf-8") as fh:
+                    old = json.load(fh)
+                if isinstance(old, dict):
+                    cur = old
+            except Exception:
+                pass
+        for k in ("banners", "picked", "sel", "list", "settings"):
+            if k in payload and payload[k] is not None:
+                cur[k] = payload[k]
+        cur["updated_at"] = int(time.time())
+        os.makedirs(os.path.dirname(UI_STATE_FILE), exist_ok=True)
+        tmp = UI_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cur, fh, ensure_ascii=False)
+        os.replace(tmp, UI_STATE_FILE)
+        return cur
+
+
 def _read_proxy_text() -> tuple[str, str]:
     if os.path.isfile(WEB_PROXY_FILE):
         try:
@@ -5240,6 +5279,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/proxy-status":
             self._send(200, _json(_proxy_status())); return
 
+        if path == "/api/ui-state":
+            self._send(200, _json(_load_ui_state())); return
+
         if path == "/api/proxy":
             txt, tgt = _read_proxy_text()
             st = _proxy_status()
@@ -5726,6 +5768,14 @@ class Handler(BaseHTTPRequestHandler):
                     target=str(body.get("target") or "chan-proxy"),
                 )
                 self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/ui-state":
+            try:
+                out = _save_ui_state(body if isinstance(body, dict) else {})
+                self._send(200, _json({"ok": True, "updated_at": out.get("updated_at", 0)}))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             return
@@ -6904,6 +6954,14 @@ class Handler(BaseHTTPRequestHandler):
                     target=str(body.get("target") or "chan-proxy"),
                 )
                 self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/ui-state":
+            try:
+                out = _save_ui_state(body if isinstance(body, dict) else {})
+                self._send(200, _json({"ok": True, "updated_at": out.get("updated_at", 0)}))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             return

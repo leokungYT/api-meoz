@@ -99,3 +99,5 @@ code/bin/session.json
 /code/inputID/
 /code/outputID/
 /code/bin/process/
+
+bin/ui_state.json

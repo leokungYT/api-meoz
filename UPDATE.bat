@@ -166,7 +166,7 @@ robocopy "%SRC%" "%CD%" /E /IS /NJH /NJS /NP /R:2 /W:1 ^
         "inputID" "outputID" ^
         "_tmp" "__pycache__" ".venv" ^
     /XF "bin\proxy.txt" "bin\proxy.ini" "bin\proxy_runtime.json" ^
-        "bin\settings.json" "bin\session.json" "bin\LinkURL.ini" ^
+        "bin\settings.json" "bin\session.json" "bin\LinkURL.ini" "bin\ui_state.json" ^
         "UPDATE.bat" ".update_stamp" >nul 2>&1
 set "RC=!ERRORLEVEL!"
 
