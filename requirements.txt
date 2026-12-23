@@ -8,6 +8,7 @@ Pillow
 # provides `Crypto.Cipher` — imported by lgrgs_api/client/battle_crypto at load
 # time, so it is a hard dependency, not an optional extra
 pycryptodome
+msgpack
 pure-python-adb
 pyperclip
 pystray

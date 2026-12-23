@@ -35,9 +35,16 @@ echo [pip] upgrading pip / setuptools / wheel ...
 if errorlevel 1 goto :fail
 
 echo.
+echo [pip] installing web panel core deps (pycryptodome, msgpack, requests) ...
+"%PY%" -m pip install pycryptodome msgpack requests
+if errorlevel 1 goto :fail
+
+echo.
 echo [pip] installing requirements-dev.txt (includes requirements.txt) ...
 "%PY%" -m pip install -r requirements-dev.txt
-if errorlevel 1 goto :fail
+if errorlevel 1 (
+    echo [warn] some optional packages in requirements-dev.txt failed, but web panel core deps are installed.
+)
 
 echo.
 echo [check] verifying imports ...
