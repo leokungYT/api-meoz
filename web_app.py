@@ -4207,6 +4207,36 @@ def _infer_equip_type(eq: dict) -> str:
     return "WEAPON"
 
 
+def _farm_ensure_exp_boost(api, player_obj: dict | None = None, exp_until_ms: int = 0, short_tag: str = "") -> tuple[bool, int]:
+    """Ensure EXP x2 booster (exp-01) is active without duplicate purchases."""
+    now_ms = int(time.time() * 1000)
+    if exp_until_ms > now_ms + 60_000:
+        return True, exp_until_ms
+    if isinstance(player_obj, dict):
+        rem = int(player_obj.get("remaingExpBoost") or player_obj.get("remainingExpBoost") or 0)
+        end_t = int(player_obj.get("expBoostEndTime") or 0)
+        if rem > 60_000:
+            return True, now_ms + rem
+        if end_t > now_ms + 60_000:
+            return True, end_t
+    try:
+        res = api.call("POST", "/player/item/purchase", json_body={"gameItemCodes": ["exp-01"]})
+        until_ms = now_ms + 55 * 60 * 1000
+        if isinstance(res, dict):
+            rp = res.get("player") if isinstance(res.get("player"), dict) else res
+            rem2 = int(rp.get("remaingExpBoost") or rp.get("remainingExpBoost") or 0)
+            end2 = int(rp.get("expBoostEndTime") or 0)
+            if rem2 > 60_000:
+                until_ms = now_ms + rem2
+            elif end2 > now_ms + 60_000:
+                until_ms = end2
+        if short_tag:
+            _farm_log(f"⚡ [{short_tag}] ซื้อ & เปิดกระป๋อง EXP x2 (exp-01) แล้ว")
+        return True, until_ms
+    except Exception:
+        return False, 0
+
+
 def _farm_upgrade_minerals(api, target_lv: int = 99) -> int:
     """Upgrade ENERGY_PRODUCTION up to target_lv while coins allow; returns levels gained."""
     gained = 0
@@ -4505,6 +4535,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
     team_mode = str(opts.get("team_mode") or "low_first")
     do_special_quest = bool(opts.get("do_special_quest", False))
     upgrade_mineral = bool(opts.get("upgrade_mineral", False))
+    buy_exp_boost = bool(opts.get("buy_exp_boost", False))
     max_level = max(0, int(opts.get("max_level") or 0))
     auto_giftbox = bool(opts.get("auto_giftbox", True))
     rename_xml = bool(opts.get("rename_xml", True))
@@ -4589,6 +4620,10 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         if upgrade_mineral:
             _farm_upgrade_minerals(api, target_lv=99)
 
+        exp_boost_until_ms = 0
+        if buy_exp_boost:
+            _ok_exp, exp_boost_until_ms = _farm_ensure_exp_boost(api, player_obj=player, exp_until_ms=0, short_tag=short_tag)
+
         sq_claimed = 0
         if do_special_quest and (max_level == 0 or cur_level < max_level):
             _farm_log(f"📜 [{short_tag}] เริ่มทำ Special Quest #1→#30...")
@@ -4611,6 +4646,8 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     stop_reason = "stopped"
             except Exception as sq_exc:
                 _farm_log(f"⚠️ [{short_tag}] Special Quest หยุดกลางคัน: {str(sq_exc)[:90]}")
+            if buy_exp_boost and exp_boost_until_ms <= int(time.time() * 1000) + 60_000:
+                _ok_exp, exp_boost_until_ms = _farm_ensure_exp_boost(api, player_obj=None, exp_until_ms=exp_boost_until_ms, short_tag=short_tag)
 
         # Step 2: Auto-detect exact latest stage via GET /stage/last (clearCount tells us
         # whether lastStage was actually cleared or only entered before an interruption)
@@ -4670,7 +4707,13 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         stepped_back: set[int] = set()
 
         def _play_stage_once(stage_no: int, is_progression: bool) -> str:
-            nonlocal cur_level, cur_ruby, cur_last, effective_cleared, stages_done, giftbox_refilled
+            nonlocal cur_level, cur_ruby, cur_last, effective_cleared, stages_done, giftbox_refilled, exp_boost_until_ms
+            if buy_exp_boost:
+                now_ms = int(time.time() * 1000)
+                if exp_boost_until_ms <= now_ms + 60_000 and (exp_boost_until_ms > 0 or stages_done % 10 == 0):
+                    _ok_exp, new_until = _farm_ensure_exp_boost(api, player_obj=None, exp_until_ms=exp_boost_until_ms, short_tag=short_tag)
+                    if _ok_exp:
+                        exp_boost_until_ms = new_until
             sc_code = f"st{stage_no:02d}"
             t_st = time.time()
             while True:
@@ -7493,6 +7536,7 @@ class Handler(BaseHTTPRequestHandler):
                 "team_mode": str(body.get("team_mode") or "high_first"),
                 "do_special_quest": bool(body.get("do_special_quest", True)),
                 "upgrade_mineral": bool(body.get("upgrade_mineral", True)),
+                "buy_exp_boost": bool(body.get("buy_exp_boost", False)),
                 "max_level": max(0, min(999, int(body.get("max_level") or 0))),
                 "auto_giftbox": bool(body.get("auto_giftbox", True)),
                 "rename_xml": bool(body.get("rename_xml", True)),

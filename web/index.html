@@ -829,7 +829,11 @@
               <input type="checkbox" id="fm-repeat-max"><i></i>
               <span>🔥 วนบี้ด่านสูงสุดต่อจนครบ LV/ขนนกหมด (ป้าย U)</span>
             </label>
-            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อวิ่งหลายไฟล์พร้อมกันเร็วสุด">
+            <label class="sw" title="ซื้อและเปิดใช้กระป๋อง EXP x2 (exp-01 ด้วยเหรียญ) ก่อนลงด่าน และเติมซ้ำเมื่อหมดเวลา">
+              <input type="checkbox" id="fm-buy-exp"><i></i>
+              <span>⚡ ซื้อกระป๋อง EXP x2 (exp-01) อัตโนมัติ</span>
+            </label>
+            <label class="sw" style="grid-column:span 2" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อวิ่งหลายไฟล์พร้อมกันเร็วสุด">
               <input type="checkbox" id="fm-proxy-pool"><i></i>
               <span>ใช้ Proxy Pool (bin/proxy.txt) — วิ่งหลายสิบไอดีพร้อมกัน</span>
             </label>
@@ -2896,7 +2900,7 @@ const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-per','xg-pay','xg-workers','xg-keep-rolling',
                  'xg-claim-first','xg-proxy-pool','xg-hit-only'];
 const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode',
-                 'fm-special-quest','fm-upgrade-mineral','fm-fill-team5',
+                 'fm-special-quest','fm-upgrade-mineral','fm-buy-exp','fm-fill-team5',
                  'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-repeat-max','fm-proxy-pool'];
 function settingsSave(){
   try{
@@ -4477,6 +4481,7 @@ async function fmStartRun(rerunAll){
     team_mode: document.getElementById('fm-team-mode')?.value || 'high_first',
     do_special_quest: !!document.getElementById('fm-special-quest')?.checked,
     upgrade_mineral: !!document.getElementById('fm-upgrade-mineral')?.checked,
+    buy_exp_boost: !!document.getElementById('fm-buy-exp')?.checked,
     fill_team5: !!document.getElementById('fm-fill-team5')?.checked,
     skip_cleared: !!document.getElementById('fm-skip-cleared')?.checked,
     auto_giftbox: !!document.getElementById('fm-auto-giftbox')?.checked,
