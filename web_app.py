@@ -5114,10 +5114,8 @@ class Handler(BaseHTTPRequestHandler):
             if _chan_proxy_has_content():
                 px_path, _ = _resolve_proxy_source()
                 px_pool = runner.load_proxy_pool(px_path) or []
-            if acc is None:
-                # Brand-new EXE install with 0 accounts: auto-mint 1 probe guest so
-                # "โหลดตู้" works out-of-the-box without making the user create one manually.
-                last_mint_exc = None
+            def _mint_probe():
+                last_m = None
                 for m_att in range(3 if px_pool else 1):
                     m_px = px_pool[m_att % len(px_pool)] if px_pool else None
                     try:
@@ -5125,20 +5123,29 @@ class Handler(BaseHTTPRequestHandler):
                             name="_banner_probe", auto_claim=False,
                             fast_fail_429=bool(px_pool), verify=False, proxy=m_px,
                         )
-                        acc = store.load("_banner_probe")
-                        if acc is not None and acc.has_session:
-                            name = acc.name
-                            break
+                        a = store.load("_banner_probe")
+                        if a is not None and a.has_session:
+                            return a, None
                     except Exception as exc:
-                        last_mint_exc = exc
-                if acc is None:
+                        last_m = exc
+                return None, last_m
+
+            if acc is None:
+                # Brand-new EXE install with 0 accounts: auto-mint 1 probe guest so
+                # "โหลดตู้" works out-of-the-box without making the user create one manually.
+                acc, last_mint_exc = _mint_probe()
+                if acc is not None:
+                    name = acc.name
+                else:
                     err_hint = f" ({str(last_mint_exc)[:100]})" if last_mint_exc else ""
                     self._send(200, _json({"ok": False, "err": f"ยังไม่มีบัญชีและสร้าง guest อัตโนมัติไม่สำเร็จ{err_hint}"})); return
             try:
                 payload = None
                 last_exc = None
+                minted_fallback = False
                 tries = min(max(len(px_pool), 3), 4) if px_pool else 1
-                for attempt in range(tries):
+                attempt = 0
+                while attempt < tries:
                     px = px_pool[attempt % len(px_pool)] if px_pool else None
                     try:
                         api = runner.open_session(acc, proxy=px, fresh=(attempt > 0))
@@ -5146,22 +5153,33 @@ class Handler(BaseHTTPRequestHandler):
                         api.retries = 1
                         try:
                             api.login()
-                        except Exception as login_exc:
-                            if "401" in str(login_exc) and getattr(acc, "refresh_user_token", ""):
+                            payload = api.gacha_info()
+                        except Exception as call_exc:
+                            if "401" in str(call_exc) and getattr(acc, "refresh_user_token", ""):
                                 acc = runner.renew_session(acc, proxy=px)
+                                store.save(acc)
                                 api = runner.open_session(acc, proxy=px, fresh=True)
                                 api.timeout = (6.0, 12.0) if px else 12.0
                                 api.retries = 1
                                 api.login()
+                                payload = api.gacha_info()
                             else:
                                 raise
-                        payload = api.gacha_info()
                         last_exc = None
                         break
                     except Exception as exc:
                         last_exc = exc
+                        if "401" in str(exc) and not minted_fallback:
+                            minted_fallback = True
+                            runner.drop_session(name)
+                            probe_acc, _ = _mint_probe()
+                            if probe_acc is not None:
+                                acc = probe_acc
+                                name = acc.name
+                                continue
                         if attempt < tries - 1 and (_is_ipban(exc) or _is_transient(exc)):
                             runner.drop_session(name)
+                            attempt += 1
                             continue
                         break
                 if last_exc is not None:
