@@ -28,12 +28,14 @@ if (-not $hubDir) { $hubDir = (Get-Location).Path }
 $cfgPath  = Join-Path $hubDir 'hub_worker.cfg'
 $sentPath = Join-Path $hubDir 'hub_sent.log'
 
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+
 function Normalize-HubUrl([string]$u) {
     if (-not $u) { return '' }
     $u = $u.Trim().TrimEnd('/')
     if (-not $u) { return '' }
     if ($u -notmatch '^https?://') { $u = 'http://' + $u }
-    if ($u -match '^https?://[^/:]+$') { $u = $u + ':8788' }
+    if ($u -match '^http://[^/:]+$') { $u = $u + ':8788' }
     return $u
 }
 
@@ -139,6 +141,9 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 public class LeoHitSenderClient {
+    static LeoHitSenderClient() {
+        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch {}
+    }
     private static readonly Regex RxUdid = new Regex(@"<string\s+name=""(?:_UDID|_DEVICE_UUID_KEY)""[^>]*>([^<]+)</string>", RegexOptions.Compiled);
     private static readonly Regex RxLf   = new Regex(@"<string\s+name=""(?:_ENC_LF_AC_KEY|LF_AC)""[^>]*>([^<]+)</string>", RegexOptions.Compiled);
 
