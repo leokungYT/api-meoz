@@ -22,10 +22,21 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for _s in (sys.stdout, sys.stderr):
+    try:
+        if _s and hasattr(_s, "reconfigure"):
+            _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
+_IS_COMPILED = ("__compiled__" in globals()) or bool(getattr(sys, "frozen", False))
+BUNDLE_DIR = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(sys.argv[0])) if _IS_COMPILED else BUNDLE_DIR
+for _p in (HERE, BUNDLE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import license_client
 from lgrgs_api.flows import runner, session as store
 
 
@@ -205,7 +216,11 @@ def _proxy_status():
     return {"kind": kind, "source": rel, "entries": len(pool), "sample": sample,
             "has_override": _chan_proxy_has_content()}
 
-WEB_DIR = os.path.join(HERE, "web")
+WEB_DIR = (
+    os.path.join(BUNDLE_DIR, "web")
+    if os.path.isdir(os.path.join(BUNDLE_DIR, "web"))
+    else os.path.join(HERE, "web")
+)
 ACCOUNTS_DIR = store.DEFAULT_DIR
 HIT_DIR = os.path.join(ACCOUNTS_DIR, "HIT")
 NORAND_DIR = os.path.join(ACCOUNTS_DIR, "NORANDOM")
@@ -1362,6 +1377,11 @@ def _short_err_tag(exc) -> str:
 
 
 def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use_proxy_pool=False):
+    try:
+        license_client.assert_runtime_ok()
+    except Exception as exc:
+        _job_done(jid, error=str(exc))
+        return
     proxy_pool = []
     if use_proxy_pool or _chan_proxy_has_content():
         proxy_path, _ = _resolve_proxy_source()
@@ -1407,6 +1427,12 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                     return
                 counter["i"] += 1
                 i = counter["i"]
+            if i % 50 == 0:
+                try:
+                    license_client.assert_runtime_ok()
+                except Exception as exc:
+                    _job_log(jid, f"[LICENSE] {exc}")
+                    return
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             rec = {"name": name, "ok": False, "level": None, "xml": None, "error": None}
             px = [proxy_bal.acquire()]
@@ -1529,6 +1555,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       pay_mode="all", claim_first=True, per_guest=1,
                       keep_rolling=False, banners_list=None, keep_miss=False,
                       use_proxy_pool=False, auto_event_banner=False):
+    try:
+        license_client.assert_runtime_ok()
+    except Exception as exc:
+        _job_done(jid, error=str(exc))
+        return
     # banners_list: optional [{group, gacha, index, targets, pay}] chain.
     # When set, each guest cycles through the banners in order — hit on one
     # advances to the next on the SAME guest (ตู้หลัก→ตู้รอง).
@@ -1772,6 +1803,12 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     return
                 counter["i"] += 1
                 i = counter["i"]
+            if i % 50 == 0:
+                try:
+                    license_client.assert_runtime_ok()
+                except Exception as exc:
+                    _job_log(jid, f"[LICENSE] {exc}")
+                    return
             name = f"{prefix}_{int(time.time())}_{i:03d}_{uuid.uuid4().hex[:4]}"
             g_proxy = [proxy_bal.acquire()]
 
@@ -5020,6 +5057,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/gacha/info":
+            try:
+                license_client.assert_runtime_ok()
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)})); return
             force_refresh = q("force") in ("1", "true")
             with _UI_GACHA_INFO_LOCK:
                 if (not force_refresh
@@ -5069,30 +5110,62 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     if acc is not None:
                         break
-            if acc is None:
-                self._send(200, _json({"ok": False, "err": "no accounts in store — create guest first"})); return
-            px = None
+            px_pool = []
             if _chan_proxy_has_content():
                 px_path, _ = _resolve_proxy_source()
-                px_pool = runner.load_proxy_pool(px_path)
-                if px_pool:
-                    px = px_pool[0]
+                px_pool = runner.load_proxy_pool(px_path) or []
+            if acc is None:
+                # Brand-new EXE install with 0 accounts: auto-mint 1 probe guest so
+                # "โหลดตู้" works out-of-the-box without making the user create one manually.
+                last_mint_exc = None
+                for m_att in range(3 if px_pool else 1):
+                    m_px = px_pool[m_att % len(px_pool)] if px_pool else None
+                    try:
+                        runner.create_guest_account(
+                            name="_banner_probe", auto_claim=False,
+                            fast_fail_429=bool(px_pool), verify=False, proxy=m_px,
+                        )
+                        acc = store.load("_banner_probe")
+                        if acc is not None and acc.has_session:
+                            name = acc.name
+                            break
+                    except Exception as exc:
+                        last_mint_exc = exc
+                if acc is None:
+                    err_hint = f" ({str(last_mint_exc)[:100]})" if last_mint_exc else ""
+                    self._send(200, _json({"ok": False, "err": f"ยังไม่มีบัญชีและสร้าง guest อัตโนมัติไม่สำเร็จ{err_hint}"})); return
             try:
-                api = runner.open_session(acc, proxy=px)
-                api.timeout = 10.0
-                api.retries = 1
-                try:
-                    api.login()
-                except Exception as login_exc:
-                    if "401" in str(login_exc) and getattr(acc, "refresh_user_token", ""):
-                        acc = runner.renew_session(acc, proxy=px)
-                        api = runner.open_session(acc, proxy=px, fresh=True)
-                        api.timeout = 10.0
+                payload = None
+                last_exc = None
+                tries = min(max(len(px_pool), 3), 4) if px_pool else 1
+                for attempt in range(tries):
+                    px = px_pool[attempt % len(px_pool)] if px_pool else None
+                    try:
+                        api = runner.open_session(acc, proxy=px, fresh=(attempt > 0))
+                        api.timeout = (6.0, 12.0) if px else 12.0
                         api.retries = 1
-                        api.login()
-                    else:
-                        raise
-                payload = api.gacha_info()
+                        try:
+                            api.login()
+                        except Exception as login_exc:
+                            if "401" in str(login_exc) and getattr(acc, "refresh_user_token", ""):
+                                acc = runner.renew_session(acc, proxy=px)
+                                api = runner.open_session(acc, proxy=px, fresh=True)
+                                api.timeout = (6.0, 12.0) if px else 12.0
+                                api.retries = 1
+                                api.login()
+                            else:
+                                raise
+                        payload = api.gacha_info()
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        if attempt < tries - 1 and (_is_ipban(exc) or _is_transient(exc)):
+                            runner.drop_session(name)
+                            continue
+                        break
+                if last_exc is not None:
+                    raise last_exc
                 groups = []
                 for entry in payload.get("gachaGroupResponseList") or []:
                     gg = entry.get("gachaGroup") or {}
@@ -5281,6 +5354,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ui-state":
             self._send(200, _json(_load_ui_state())); return
+
+        if path == "/api/license-info":
+            self._send(200, _json(license_client.get_active_license())); return
 
         if path == "/api/proxy":
             txt, tgt = _read_proxy_text()
@@ -7445,19 +7521,30 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
+
+    # Enforce online HWID + expiry license check when compiled/enabled
+    license_client.require_license()
 
     _ensure_swap_bot_running()
     _moved = _purge_stray_chk_accounts()
     if _moved: print(f"[web_app] moved {_moved} stray chk_* accounts -> CHECKED/")
-    threading.Thread(target=_lr_watcher, daemon=True).start()
-    print("[web_app] live-reload watcher on (web assets + .py)")
+    if not _IS_COMPILED:
+        threading.Thread(target=_lr_watcher, daemon=True).start()
+        print("[web_app] live-reload watcher on (web assets + .py)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}"
     print(f"[web_app] serving {url} (panel v1.3.0)")
     print(f"[web_app] accounts dir: {ACCOUNTS_DIR}")
     print(f"[web_app] vpn cli: {VPN_CLI or '(none)'}")
     print(f"[web_app] vpn regions: {len(VPN_LOCATIONS)} loaded")
+    if _IS_COMPILED and not args.no_browser:
+        try:
+            import webbrowser
+            threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

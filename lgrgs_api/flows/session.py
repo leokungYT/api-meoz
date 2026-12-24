@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-DEFAULT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "accounts")
+if "__compiled__" in globals() or getattr(sys, "frozen", False):
+    DEFAULT_DIR = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "bin", "accounts")
+else:
+    DEFAULT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "accounts")
 
 #: Cookies the game API actually needs. `cc`/`guestCookie` are kept because the
 #: client sends them and the server may rotate `LF_AC` from them.

@@ -9,13 +9,17 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import requests
 
 CDN_BASE = "https://game.line-scdn.net/inhouse/lgrangers/resources"
-DEFAULT_LANG_CACHE_DIR = os.path.join("lgrgs_api", "_data", "lang_cache")
+if "__compiled__" in globals() or getattr(sys, "frozen", False):
+    DEFAULT_LANG_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "bin", "lang_cache")
+else:
+    DEFAULT_LANG_CACHE_DIR = os.path.join("lgrgs_api", "_data", "lang_cache")
 
 #: Curated unit/equip name table extracted from CDN ``lang_unit.ndb`` / ``lang_equip.ndb``.
 UNIT_CATALOG: Dict[str, Dict[str, str]] = {

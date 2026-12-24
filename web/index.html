@@ -228,6 +228,7 @@
   <span class="brandsub">guest factory</span>
   <span id="app-ver-pill" class="pill b" style="font-size:11.5px;font-weight:700;padding:3px 9px;letter-spacing:.03em" title="เวอร์ชันหน้าเว็บ">v1.3.0</span>
   <span style="flex:1"></span>
+  <span id="lic-pill" class="pill" style="display:none;background:#1e293b;color:#facc15;font-size:11.5px;font-weight:700;padding:3px 10px;margin-right:6px" title="สถานะ License Key"></span>
   <span id="proxy-pill" class="pill" title="คลิกเพื่อกรอก/จัดการ Proxy"
         onclick="openProxyModal()"
         style="cursor:pointer;font-size:11.5px;font-weight:700;padding:3px 10px;letter-spacing:.03em;margin-right:6px">
@@ -3107,6 +3108,7 @@ function loadAll(){
   if (selJob && (tab === 'reroll' || tab === 'create' || !tab)) viewJob(selJob);
   if (first || (_loadAllTick % 3) === 0) loadJobs();
   if (first || (_loadAllTick % 5) === 0) refreshProxyPill();
+  if (first || (_loadAllTick % 10) === 0) refreshLicensePill();
   if (tab === 'accounts' || first){
     loadAccounts();
   }
@@ -3116,6 +3118,18 @@ function loadAll(){
   if ((tab === 'xmlgacha' || first) && typeof loadXmlGacha === 'function') loadXmlGacha();
   if ((tab === 'farm' || first) && typeof loadFarm === 'function') loadFarm();
   if ((tab === 'pvp' || first) && typeof loadPvp === 'function') loadPvp();
+}
+
+async function refreshLicensePill(){
+  const el = document.getElementById('lic-pill');
+  if (!el) return;
+  try{
+    const r = await fetch('/api/license-info', {cache:'no-store'});
+    const j = await r.json();
+    if (!j || !j.enforced){ el.style.display = 'none'; return; }
+    el.style.display = '';
+    el.textContent = `🔑 เหลือ ${j.remaining_text || '?'}`;
+  }catch(e){}
 }
 
 async function refreshProxyPill(){

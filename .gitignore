@@ -101,3 +101,9 @@ code/bin/session.json
 /code/bin/process/
 
 bin/ui_state.json
+
+license_config.env
+license_config.py.bak
+dist_exe/
+
+private_keygen/

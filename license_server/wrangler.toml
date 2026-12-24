@@ -1,0 +1,10 @@
+name = "leonard-license-server"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Create KV namespace once with:
+#   npx wrangler kv namespace create KEYS_KV
+# Then replace the id below with the id returned by wrangler.
+[[kv_namespaces]]
+binding = "KEYS_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
