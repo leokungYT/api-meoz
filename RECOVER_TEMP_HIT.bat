@@ -14,11 +14,12 @@ $outRoot = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RECOVERED_HIT'
 New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$cpuCount = [Environment]::ProcessorCount
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  LEONARD HIT Recovery Tool (Multi-PC + MFT/USN + Carve)' -ForegroundColor Cyan
+Write-Host '  LEONARD HIT Recovery Tool (MAX Multi-Core + MFT/USN + Raw)' -ForegroundColor Cyan
 Write-Host ('  Output : ' + $outRoot)
-Write-Host ('  Admin  : ' + $(if ($isAdmin) { 'YES' } else { 'NO (RIGHT-CLICK -> Run as administrator for MFT/Carve)' }))
+Write-Host ('  CPU    : ' + $cpuCount + ' logical cores | Admin: ' + $(if ($isAdmin) { 'YES' } else { 'NO (Run as admin!)' }))
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -53,7 +54,6 @@ $stats = @{
     mft_files      = 0
     logfile_files  = 0
     carved_files   = 0
-    pagefile_files = 0
 }
 
 # ------------------------------------------------------------
@@ -147,11 +147,13 @@ Write-Host '[2/5] Scanning Recycle Bin...' -ForegroundColor White
 
 $csAll = @'
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 public static class LeonardRbScan {
@@ -219,13 +221,24 @@ public static class LeonardMftScanner {
         public List<long[]> NrRuns;
     }
 
+    class CarvedItem {
+        public bool IsJson;
+        public byte[] Data;
+        public string AccName;
+        public bool RepairedHeader;
+    }
+
     static readonly byte[] XML_HDR = Encoding.ASCII.GetBytes("<?xml version='1.0'");
     static readonly byte[] XML_HDR2 = Encoding.ASCII.GetBytes("<?xml version=\"1.0\"");
+    static readonly byte[] MAP_OPEN = Encoding.ASCII.GetBytes("<map>");
     static readonly byte[] ENC_NEEDLE = Encoding.ASCII.GetBytes("_ENC_LF_AC_KEY");
+    static readonly byte[] ENC_ATTR = Encoding.ASCII.GetBytes("name=\"_ENC_LF_AC_KEY\">");
+    static readonly byte[] DEV_ATTR = Encoding.ASCII.GetBytes("name=\"_DEVICE_UUID_KEY\">");
     static readonly byte[] END_MAP = Encoding.ASCII.GetBytes("</map>");
     static readonly byte[] JSON_TOK = Encoding.ASCII.GetBytes("\"refresh_user_token\"");
-    static readonly byte[] JSON_LF = Encoding.ASCII.GetBytes("\"LF_AC\"");
+    static readonly byte[] JSON_LF = Encoding.ASCII.GetBytes("\"LF_AC\":");
     static readonly byte[] JSON_NAME = Encoding.ASCII.GetBytes("\"name\":");
+    static readonly byte[] XML_PROLOG = Encoding.ASCII.GetBytes("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string ");
 
     static bool SeekRead(SafeFileHandle h, long offset, byte[] buf, int count) {
         long np;
@@ -239,6 +252,20 @@ public static class LeonardMftScanner {
             total += (int)rd;
         }
         return total == count;
+    }
+
+    static int SeekReadPartial(SafeFileHandle h, long offset, byte[] buf, int count) {
+        long np;
+        if (!SetFilePointerEx(h, offset, out np, 0)) return 0;
+        int total = 0;
+        while (total < count) {
+            byte[] tmp = (total == 0) ? buf : new byte[count - total];
+            uint rd = 0;
+            if (!ReadFile(h, tmp, (uint)(count - total), out rd, IntPtr.Zero) || rd == 0) break;
+            if (total > 0) Buffer.BlockCopy(tmp, 0, buf, total, (int)rd);
+            total += (int)rd;
+        }
+        return total;
     }
 
     static bool ApplyFixup(byte[] buf, int off, int recSize) {
@@ -283,19 +310,24 @@ public static class LeonardMftScanner {
         return runs;
     }
 
-    static int FindBytes(byte[] hay, int start, int len, byte[] needle) {
-        if (start < 0 || len < needle.Length) return -1;
-        int lim = Math.Min(hay.Length, start + len) - needle.Length;
+    static int FindBytes(byte[] hay, int start, int endLim, byte[] needle) {
+        int lim = Math.Min(hay.Length, endLim) - needle.Length;
+        if (start < 0 || start > lim) return -1;
         byte first = needle[0];
+        int nLen = needle.Length;
         for (int i = start; i <= lim; i++) {
             if (hay[i] != first) continue;
             bool ok = true;
-            for (int j = 1; j < needle.Length; j++) {
+            for (int j = 1; j < nLen; j++) {
                 if (hay[i + j] != needle[j]) { ok = false; break; }
             }
             if (ok) return i;
         }
         return -1;
+    }
+
+    static int FindBytesLen(byte[] hay, int start, int len, byte[] needle) {
+        return FindBytes(hay, start, start + len, needle);
     }
 
     static string SanitizePart(string s) {
@@ -379,7 +411,6 @@ public static class LeonardMftScanner {
         bool hasKnownAnchor = false;
         while (cur >= 0 && seen.Add(cur) && parts.Count < 16) {
             DirNode node = null;
-            // 1) Try exact (RecIdx, Seq) in USN journal first if MFT slot might be reused
             DirNode mftNode = null;
             dirMap.TryGetValue(cur, out mftNode);
             bool mftSeqOk = false;
@@ -395,9 +426,7 @@ public static class LeonardMftScanner {
             } else {
                 ulong key = ((ulong)curSeq << 48) | ((ulong)cur & 0x0000FFFFFFFFFFFFUL);
                 if (curSeq > 0 && usnExactMap != null && usnExactMap.TryGetValue(key, out node)) {
-                    // matched exact historical folder from USN
                 } else if (usnLastMap != null && usnLastMap.TryGetValue(cur, out node)) {
-                    // matched historical folder by index from USN
                 } else if (mftNode != null) {
                     node = mftNode;
                 }
@@ -430,7 +459,7 @@ public static class LeonardMftScanner {
         return string.Join(@"\", parts);
     }
 
-    static string HashBytes(byte[] data) {
+    public static string HashBytes(byte[] data) {
         using (var sha = SHA256.Create()) {
             byte[] h = sha.ComputeHash(data);
             var sb = new StringBuilder(16);
@@ -460,74 +489,79 @@ public static class LeonardMftScanner {
         } catch { return "XML"; }
     }
 
-    static int CarveBuffer(
-        byte[] buf, int bufLen, long baseCl, int clusterSize, byte[] bmp, bool onlyUnalloc,
-        string outDir, string prefix, HashSet<string> seenHashes, ref int skippedDup) {
-        int carved = 0;
+    static bool IsBase64StartChar(byte b) {
+        return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '/';
+    }
 
-        int scanPos = 0;
-        while (scanPos < bufLen - 64) {
-            int pos = FindBytes(buf, scanPos, bufLen - scanPos, XML_HDR);
-            if (pos < 0) pos = FindBytes(buf, scanPos, bufLen - scanPos, XML_HDR2);
-            if (pos < 0) break;
+    static List<CarvedItem> ScanSliceParallel(byte[] buf, int sliceStart, int sliceEnd, int totalValidLen) {
+        var found = new List<CarvedItem>();
 
-            if (onlyUnalloc && bmp != null && baseCl >= 0) {
-                long lcn = baseCl + (pos / clusterSize);
-                if ((lcn >> 3) < bmp.Length && (bmp[lcn >> 3] & (1 << (int)(lcn & 7))) != 0) {
-                    scanPos = pos + 6;
-                    continue;
-                }
+        // 1) Scan directly for name="_ENC_LF_AC_KEY"> (catches intact XMLs AND clipped-header XMLs!)
+        int scanPos = sliceStart;
+        while (scanPos < sliceEnd) {
+            int encPos = FindBytes(buf, scanPos, sliceEnd + ENC_ATTR.Length, ENC_ATTR);
+            if (encPos < 0 || encPos >= sliceEnd) break;
+
+            int valStart = encPos + ENC_ATTR.Length;
+            if (valStart + 64 >= totalValidLen || !IsBase64StartChar(buf[valStart])) {
+                scanPos = encPos + ENC_ATTR.Length;
+                continue;
             }
 
-            int searchMax = Math.Min(bufLen - pos, 4096);
-            int endPos = FindBytes(buf, pos, searchMax, END_MAP);
-            if (endPos > pos) {
-                int encPos = FindBytes(buf, pos, endPos - pos, ENC_NEEDLE);
-                if (encPos > pos) {
-                    int xmlLen = (endPos - pos) + END_MAP.Length;
-                    if (pos + xmlLen < bufLen && buf[pos + xmlLen] == '\r') xmlLen++;
-                    if (pos + xmlLen < bufLen && buf[pos + xmlLen] == '\n') xmlLen++;
+            int fwdLim = Math.Min(totalValidLen, encPos + 2048);
+            int endPos = FindBytes(buf, valStart, fwdLim, END_MAP);
+            int devPos = (endPos > valStart) ? FindBytes(buf, valStart, endPos, DEV_ATTR) : -1;
+            if (endPos > valStart && devPos > valStart) {
+                int backMin = Math.Max(0, encPos - 256);
+                int hdrPos = FindBytes(buf, backMin, encPos, XML_HDR);
+                if (hdrPos < 0) hdrPos = FindBytes(buf, backMin, encPos, XML_HDR2);
+                if (hdrPos < 0) hdrPos = FindBytes(buf, backMin, encPos, MAP_OPEN);
+
+                int tailLen = END_MAP.Length;
+                if (endPos + tailLen < totalValidLen && buf[endPos + tailLen] == '\r') tailLen++;
+                if (endPos + tailLen < totalValidLen && buf[endPos + tailLen] == '\n') tailLen++;
+
+                if (hdrPos >= 0) {
+                    int xmlLen = (endPos - hdrPos) + tailLen;
                     byte[] xmlData = new byte[xmlLen];
-                    Buffer.BlockCopy(buf, pos, xmlData, 0, xmlLen);
-                    string hKey = HashBytes(xmlData);
-                    if (seenHashes != null && !seenHashes.Add(hKey)) {
-                        skippedDup++;
-                    } else {
-                        Directory.CreateDirectory(outDir);
-                        string tag = ExtractXmlTag(xmlData);
-                        string dst = Path.Combine(outDir, prefix + "_" + tag + "_" + hKey + "_LINE_COCOS_PREF_KEY.xml");
-                        File.WriteAllBytes(dst, xmlData);
-                        carved++;
-                    }
-                    scanPos = endPos + END_MAP.Length;
-                    continue;
+                    Buffer.BlockCopy(buf, hdrPos, xmlData, 0, xmlLen);
+                    found.Add(new CarvedItem { IsJson = false, Data = xmlData, RepairedHeader = false });
+                } else {
+                    // Header clipped/overwritten, but _ENC_LF_AC_KEY + _DEVICE_UUID_KEY intact: rebuild valid XML!
+                    int bodyLen = (endPos - encPos) + tailLen;
+                    byte[] xmlData = new byte[XML_PROLOG.Length + bodyLen];
+                    Buffer.BlockCopy(XML_PROLOG, 0, xmlData, 0, XML_PROLOG.Length);
+                    Buffer.BlockCopy(buf, encPos, xmlData, XML_PROLOG.Length, bodyLen);
+                    found.Add(new CarvedItem { IsJson = false, Data = xmlData, RepairedHeader = true });
                 }
+                scanPos = endPos + tailLen;
+                continue;
             }
-            scanPos = pos + 6;
+            scanPos = encPos + ENC_ATTR.Length;
         }
 
-        scanPos = 0;
-        while (scanPos < bufLen - 64) {
-            int lfPos = FindBytes(buf, scanPos, bufLen - scanPos, JSON_LF);
-            if (lfPos < 0) break;
+        // 2) Scan directly for "LF_AC": inside account JSONs (handles up to 8KB HIT JSONs)
+        scanPos = sliceStart;
+        while (scanPos < sliceEnd) {
+            int lfPos = FindBytes(buf, scanPos, sliceEnd + JSON_LF.Length, JSON_LF);
+            if (lfPos < 0 || lfPos >= sliceEnd) break;
 
-            if (onlyUnalloc && bmp != null && baseCl >= 0) {
-                long lcn = baseCl + (lfPos / clusterSize);
-                if ((lcn >> 3) < bmp.Length && (bmp[lcn >> 3] & (1 << (int)(lcn & 7))) != 0) {
-                    scanPos = lfPos + JSON_LF.Length;
-                    continue;
-                }
+            // Quick reject: ensure LF_AC value looks like a real string token (> 40 chars, not empty "" or code)
+            int qCheck = FindBytes(buf, lfPos + JSON_LF.Length, Math.Min(totalValidLen, lfPos + 32), new byte[] { (byte)'"' });
+            if (qCheck < 0 || qCheck + 45 >= totalValidLen || buf[qCheck + 1] == '"' || buf[qCheck + 1] == ' ') {
+                scanPos = lfPos + JSON_LF.Length;
+                continue;
             }
 
             int backStart = Math.Max(0, lfPos - 512);
-            int namePos = FindBytes(buf, backStart, lfPos - backStart, JSON_NAME);
+            int namePos = FindBytes(buf, backStart, lfPos, JSON_NAME);
             if (namePos >= 0) {
                 int openBrace = -1;
                 for (int k = namePos; k >= Math.Max(0, namePos - 32); k--) {
                     if (buf[k] == '{') { openBrace = k; break; }
                 }
                 if (openBrace >= 0) {
-                    int fwdLim = Math.Min(bufLen, openBrace + 8192);
+                    int fwdLim = Math.Min(totalValidLen, openBrace + 8192);
                     int depth = 0;
                     bool inStr = false;
                     bool esc = false;
@@ -551,26 +585,18 @@ public static class LeonardMftScanner {
                         int jLen = (closeBrace - openBrace) + 1;
                         byte[] jData = new byte[jLen];
                         Buffer.BlockCopy(buf, openBrace, jData, 0, jLen);
-                        if (FindBytes(jData, 0, jLen, JSON_TOK) >= 0 || FindBytes(jData, 0, jLen, JSON_LF) >= 0) {
-                            string hKey = HashBytes(jData);
-                            if (seenHashes != null && !seenHashes.Add(hKey)) {
-                                skippedDup++;
-                            } else {
-                                Directory.CreateDirectory(outDir);
-                                string accNm = "";
-                                try {
-                                    string head = Encoding.UTF8.GetString(jData, 0, Math.Min(256, jLen));
-                                    int q1 = head.IndexOf("\"name\":", StringComparison.Ordinal);
-                                    if (q1 >= 0) {
-                                        int q2 = head.IndexOf('"', q1 + 7);
-                                        int q3 = (q2 >= 0) ? head.IndexOf('"', q2 + 1) : -1;
-                                        if (q3 > q2 && q3 - q2 <= 64) accNm = SanitizePart(head.Substring(q2 + 1, q3 - q2 - 1));
-                                    }
-                                } catch {}
-                                string fn = string.IsNullOrEmpty(accNm) ? (prefix + "_" + hKey + ".json") : (prefix + "_" + accNm + "_" + hKey + ".json");
-                                File.WriteAllBytes(Path.Combine(outDir, fn), jData);
-                                carved++;
-                            }
+                        if (FindBytesLen(jData, 0, jLen, JSON_TOK) >= 0 || FindBytesLen(jData, 0, jLen, Encoding.ASCII.GetBytes("\"user_key\"")) >= 0) {
+                            string accNm = "";
+                            try {
+                                string head = Encoding.UTF8.GetString(jData, 0, Math.Min(256, jLen));
+                                int q1 = head.IndexOf("\"name\":", StringComparison.Ordinal);
+                                if (q1 >= 0) {
+                                    int q2 = head.IndexOf('"', q1 + 7);
+                                    int q3 = (q2 >= 0) ? head.IndexOf('"', q2 + 1) : -1;
+                                    if (q3 > q2 && q3 - q2 <= 64) accNm = SanitizePart(head.Substring(q2 + 1, q3 - q2 - 1));
+                                }
+                            } catch {}
+                            found.Add(new CarvedItem { IsJson = true, Data = jData, AccName = accNm });
                             scanPos = closeBrace + 1;
                             continue;
                         }
@@ -579,12 +605,57 @@ public static class LeonardMftScanner {
             }
             scanPos = lfPos + JSON_LF.Length;
         }
+
+        return found;
+    }
+
+    static int CarveBufferParallel(
+        byte[] buf, int coreLen, int totalValidLen,
+        string outDir, string prefix, HashSet<string> seenHashes, ref int skippedDup) {
+        if (coreLen <= 0) return 0;
+        int nThreads = Math.Max(1, Math.Min(Environment.ProcessorCount, 32));
+        int sliceSize = Math.Max(262144, (coreLen + nThreads - 1) / nThreads);
+        int numSlices = (coreLen + sliceSize - 1) / sliceSize;
+        var bag = new ConcurrentBag<List<CarvedItem>>();
+
+        Parallel.For(0, numSlices, s => {
+            int sStart = s * sliceSize;
+            int sEnd = Math.Min(coreLen, sStart + sliceSize);
+            if (sStart < sEnd) {
+                var items = ScanSliceParallel(buf, sStart, sEnd, totalValidLen);
+                if (items.Count > 0) bag.Add(items);
+            }
+        });
+
+        int carved = 0;
+        foreach (var list in bag) {
+            foreach (var it in list) {
+                string hKey = HashBytes(it.Data);
+                if (seenHashes != null && !seenHashes.Add(hKey)) {
+                    skippedDup++;
+                    continue;
+                }
+                Directory.CreateDirectory(outDir);
+                if (it.IsJson) {
+                    string fn = string.IsNullOrEmpty(it.AccName)
+                        ? (prefix + "_" + hKey + ".json")
+                        : (prefix + "_" + it.AccName + "_" + hKey + ".json");
+                    File.WriteAllBytes(Path.Combine(outDir, fn), it.Data);
+                } else {
+                    string tag = ExtractXmlTag(it.Data);
+                    string pfx = it.RepairedHeader ? (prefix + "_rep") : prefix;
+                    string dst = Path.Combine(outDir, pfx + "_" + tag + "_" + hKey + "_LINE_COCOS_PREF_KEY.xml");
+                    File.WriteAllBytes(dst, it.Data);
+                }
+                carved++;
+            }
+        }
         return carved;
     }
 
     public static int[] ScanMftAndSystem(
         string driveLetter, string mftOutDir, string logOutDir,
-        HashSet<string> seenHashes, List<string> bigSysFilesOut) {
+        HashSet<string> seenHashes) {
         string vol = @"\\.\" + driveLetter.TrimEnd(':') + ":";
         using (var h = CreateFile(vol, 0x80000000u, 7u, IntPtr.Zero, 3u, 0u, IntPtr.Zero)) {
             if (h.IsInvalid) return new int[] { -1, Marshal.GetLastWin32Error(), 0, 0, 0 };
@@ -621,7 +692,7 @@ public static class LeonardMftScanner {
             if (mftRuns == null) return new int[] { -5, 0, 0, 0, 0 };
 
             long totalRecsEst = mftTotalBytes / recSize;
-            int chunkBytes = 4 * 1024 * 1024;
+            int chunkBytes = 8 * 1024 * 1024;
             byte[] chunk = new byte[chunkBytes];
             long recIdx = 0;
 
@@ -629,8 +700,7 @@ public static class LeonardMftScanner {
             var candidates = new List<FileCandidate>();
             List<long[]> logFileRuns = null;
             long logFileSize = 0;
-            List<long[]> usnRuns = null;
-            int mftSlackRecovered = 0;
+            int logRecovered = 0;
             int logDup = 0;
 
             foreach (var run in mftRuns) {
@@ -663,7 +733,6 @@ public static class LeonardMftScanner {
                         int resOff = 0, resLen = 0;
                         long nrSize = 0;
                         List<long[]> nrRuns = null;
-                        List<long[]> localUsnRuns = null;
 
                         int aOff = BitConverter.ToUInt16(chunk, baseOff + 20);
                         while (aOff + 16 <= recSize) {
@@ -700,15 +769,6 @@ public static class LeonardMftScanner {
                                     int ro = BitConverter.ToUInt16(chunk, baseOff + aOff + 32);
                                     nrRuns = ParseRuns(chunk, baseOff + aOff + ro, baseOff + aOff + al);
                                 }
-                            } else if (!isDir && isActive && at == 0x80u && nonRes != 0 && nLenAttr == 2) {
-                                int nOff = BitConverter.ToUInt16(chunk, baseOff + aOff + 10);
-                                if (nOff + 4 <= al) {
-                                    string aname = Encoding.Unicode.GetString(chunk, baseOff + aOff + nOff, 4);
-                                    if (aname == "$J") {
-                                        int ro = BitConverter.ToUInt16(chunk, baseOff + aOff + 32);
-                                        localUsnRuns = ParseRuns(chunk, baseOff + aOff + ro, baseOff + aOff + al);
-                                    }
-                                }
                             }
                             aOff += al;
                         }
@@ -716,16 +776,6 @@ public static class LeonardMftScanner {
                         if (recIdx == 2 && nrRuns != null) {
                             logFileRuns = nrRuns;
                             logFileSize = nrSize;
-                        }
-                        if (isActive && bestName == "$UsnJrnl" && localUsnRuns != null) {
-                            usnRuns = localUsnRuns;
-                        }
-                        if (isActive && !isDir && bestParent == 5 && nrRuns != null && nrSize > 0 && bigSysFilesOut != null) {
-                            if (bestName.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase) ||
-                                bestName.Equals("hiberfil.sys", StringComparison.OrdinalIgnoreCase) ||
-                                bestName.Equals("swapfile.sys", StringComparison.OrdinalIgnoreCase)) {
-                                bigSysFilesOut.Add(bestName + "|" + nrSize + "|" + SerializeRuns(nrRuns));
-                            }
                         }
 
                         if (isDir) {
@@ -742,9 +792,9 @@ public static class LeonardMftScanner {
                             bool nameCocos = bestName.IndexOf("LINE_COCOS_PREF_KEY", StringComparison.OrdinalIgnoreCase) >= 0 &&
                                              bestName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
                             bool resHit = isRes && resLen > 0 && resLen <= recSize && (
-                                FindBytes(chunk, resOff, resLen, ENC_NEEDLE) >= 0 ||
-                                FindBytes(chunk, resOff, resLen, JSON_TOK) >= 0 ||
-                                FindBytes(chunk, resOff, resLen, JSON_LF) >= 0);
+                                FindBytesLen(chunk, resOff, resLen, ENC_NEEDLE) >= 0 ||
+                                FindBytesLen(chunk, resOff, resLen, JSON_TOK) >= 0 ||
+                                FindBytesLen(chunk, resOff, resLen, JSON_LF) >= 0);
                             bool nrAccountCandidate = !isRes && nrRuns != null && nrRuns.Count > 0 && nrSize <= 131072 && (
                                 bestName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) ||
                                 (bestName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && nrSize <= 32768));
@@ -772,7 +822,6 @@ public static class LeonardMftScanner {
                 }
             }
 
-            // Read $UsnJrnl via FSCTL_READ_USN_JOURNAL to recover historical onefile_* -> lgrgs_api -> accounts -> HIT -> hero folder paths
             var usnExactMap = new Dictionary<ulong, DirNode>();
             var usnLastMap = new Dictionary<long, DirNode>();
             ReadUsnJournalIoctl(h, usnExactMap, usnLastMap);
@@ -792,9 +841,9 @@ public static class LeonardMftScanner {
                 bool nameCocos = fc.Name.IndexOf("LINE_COCOS_PREF_KEY", StringComparison.OrdinalIgnoreCase) >= 0 &&
                                  fc.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
                 bool resHasPayload = fc.ResData != null && (
-                    FindBytes(fc.ResData, 0, fc.ResData.Length, ENC_NEEDLE) >= 0 ||
-                    FindBytes(fc.ResData, 0, fc.ResData.Length, JSON_TOK) >= 0 ||
-                    FindBytes(fc.ResData, 0, fc.ResData.Length, JSON_LF) >= 0);
+                    FindBytesLen(fc.ResData, 0, fc.ResData.Length, ENC_NEEDLE) >= 0 ||
+                    FindBytesLen(fc.ResData, 0, fc.ResData.Length, JSON_TOK) >= 0 ||
+                    FindBytesLen(fc.ResData, 0, fc.ResData.Length, JSON_LF) >= 0);
 
                 if (!inAccountTree && !nameCocos && !resHasPayload) continue;
                 matched++;
@@ -819,15 +868,15 @@ public static class LeonardMftScanner {
                     }
                     int useLen = (int)Math.Min(readSz, got);
                     if (useLen > 0) {
-                        if (!isJson && FindBytes(tmp, 0, useLen, ENC_NEEDLE) >= 0 &&
-                            (FindBytes(tmp, 0, useLen, XML_HDR) >= 0 || FindBytes(tmp, 0, useLen, XML_HDR2) >= 0)) {
+                        if (!isJson && FindBytesLen(tmp, 0, useLen, ENC_NEEDLE) >= 0 &&
+                            (FindBytesLen(tmp, 0, useLen, XML_HDR) >= 0 || FindBytesLen(tmp, 0, useLen, XML_HDR2) >= 0)) {
                             if (fc.NrSize == 0) {
-                                int endPos = FindBytes(tmp, 0, useLen, END_MAP);
+                                int endPos = FindBytesLen(tmp, 0, useLen, END_MAP);
                                 if (endPos > 0) useLen = Math.Min(useLen, endPos + END_MAP.Length);
                             }
                             fileData = new byte[useLen];
                             Buffer.BlockCopy(tmp, 0, fileData, 0, useLen);
-                        } else if (isJson && (FindBytes(tmp, 0, useLen, JSON_TOK) >= 0 || FindBytes(tmp, 0, useLen, JSON_LF) >= 0)) {
+                        } else if (isJson && (FindBytesLen(tmp, 0, useLen, JSON_TOK) >= 0 || FindBytesLen(tmp, 0, useLen, JSON_LF) >= 0)) {
                             fileData = new byte[useLen];
                             Buffer.BlockCopy(tmp, 0, fileData, 0, useLen);
                         }
@@ -849,78 +898,33 @@ public static class LeonardMftScanner {
             }
 
             if (logFileRuns != null && logFileSize > 0 && logFileSize <= 256L * 1024 * 1024 && !string.IsNullOrEmpty(logOutDir)) {
-                mftSlackRecovered += ScanRunsCarve(h, clusterSize, logFileRuns, logFileSize, logOutDir, "logfile", seenHashes, ref logDup, false);
-            }
-
-            return new int[] { (int)Math.Min(recIdx, int.MaxValue), matched, recovered, wiped, mftSlackRecovered };
-        }
-    }
-
-    static string SerializeRuns(List<long[]> runs) {
-        var sb = new StringBuilder();
-        for (int i = 0; i < runs.Count; i++) {
-            if (i > 0) sb.Append(';');
-            sb.Append(runs[i][0]).Append(',').Append(runs[i][1]);
-        }
-        return sb.ToString();
-    }
-
-    static List<long[]> DeserializeRuns(string s) {
-        var runs = new List<long[]>();
-        foreach (string part in s.Split(';')) {
-            if (string.IsNullOrEmpty(part)) continue;
-            string[] kv = part.Split(',');
-            if (kv.Length == 2) {
-                runs.Add(new long[] { long.Parse(kv[0]), long.Parse(kv[1]) });
-            }
-        }
-        return runs;
-    }
-
-    static int ScanRunsCarve(
-        SafeFileHandle h, int clusterSize, List<long[]> runs, long maxBytes,
-        string outDir, string prefix, HashSet<string> seenHashes, ref int skippedDup, bool showProgress) {
-        int chunkBytes = 4 * 1024 * 1024;
-        byte[] chunk = new byte[chunkBytes + 8192];
-        int totalCarved = 0;
-        long bytesDone = 0;
-        long nextPct = 10;
-        foreach (var run in runs) {
-            long lcn = run[0], clCnt = run[1];
-            if (lcn < 0) { bytesDone += clCnt * clusterSize; continue; }
-            long rBytes = clCnt * clusterSize;
-            long off = 0;
-            while (off < rBytes && bytesDone < maxBytes) {
-                int toRead = (int)Math.Min(chunkBytes, Math.Min(rBytes - off, maxBytes - bytesDone));
-                if (toRead <= 0) break;
-                if (!SeekRead(h, lcn * clusterSize + off, chunk, toRead)) break;
-                totalCarved += CarveBuffer(chunk, toRead, -1, clusterSize, null, false, outDir, prefix, seenHashes, ref skippedDup);
-                off += toRead;
-                bytesDone += toRead;
-                if (showProgress && maxBytes > 0) {
-                    long pct = (bytesDone * 100) / maxBytes;
-                    if (pct >= nextPct) {
-                        Console.WriteLine("  ... " + prefix + " scan " + pct + "% (carved=" + totalCarved + ")");
-                        nextPct = pct + 15;
+                int logChunkBytes = 8 * 1024 * 1024;
+                byte[] logBuf = new byte[logChunkBytes + 8192];
+                long doneLog = 0;
+                foreach (var run in logFileRuns) {
+                    if (run[0] < 0) { doneLog += run[1] * clusterSize; continue; }
+                    long rBytes = run[1] * clusterSize;
+                    long off = 0;
+                    while (off < rBytes && doneLog < logFileSize) {
+                        int toRead = (int)Math.Min(logChunkBytes, Math.Min(rBytes - off, logFileSize - doneLog));
+                        if (toRead <= 0) break;
+                        if (!SeekRead(h, run[0] * clusterSize + off, logBuf, toRead)) break;
+                        logRecovered += CarveBufferParallel(logBuf, toRead, toRead, logOutDir, "logfile", seenHashes, ref logDup);
+                        off += toRead;
+                        doneLog += toRead;
                     }
                 }
             }
+
+            return new int[] { (int)Math.Min(recIdx, int.MaxValue), matched, recovered, wiped, logRecovered };
         }
-        return totalCarved;
     }
 
-    public static int ScanSystemSwapFile(string driveLetter, string name, long sizeBytes, string serializedRuns, string outDir, HashSet<string> seenHashes) {
-        string vol = @"\\.\" + driveLetter.TrimEnd(':') + ":";
-        using (var h = CreateFile(vol, 0x80000000u, 7u, IntPtr.Zero, 3u, 0u, IntPtr.Zero)) {
-            if (h.IsInvalid) return 0;
-            byte[] boot = new byte[512];
-            if (!SeekRead(h, 0, boot, 512)) return 0;
-            int clusterSize = BitConverter.ToUInt16(boot, 11) * boot[13];
-            var runs = DeserializeRuns(serializedRuns);
-            int dup = 0;
-            string pfx = Path.GetFileNameWithoutExtension(name).ToLowerInvariant();
-            return ScanRunsCarve(h, clusterSize, runs, sizeBytes, outDir, pfx, seenHashes, ref dup, true);
-        }
+    public static long GetVolumeGB(string driveLetter) {
+        try {
+            var di = new DriveInfo(driveLetter);
+            return di.TotalSize / (1024L * 1024L * 1024L);
+        } catch { return 0; }
     }
 
     public static long GetFreeGB(string driveLetter) {
@@ -930,9 +934,9 @@ public static class LeonardMftScanner {
         } catch { return 0; }
     }
 
-    public static int[] CarveFreeClusters(string driveLetter, string outDir, HashSet<string> seenHashes) {
+    public static int[] CarveVolumeMaxParallel(string driveLetter, string outDir, HashSet<string> seenHashes, bool fullAllSectors) {
         string vol = @"\\.\" + driveLetter.TrimEnd(':') + ":";
-        using (var h = CreateFile(vol, 0x80000000u, 7u, IntPtr.Zero, 3u, 0u, IntPtr.Zero)) {
+        using (var h = CreateFile(vol, 0x80000000u, 7u, IntPtr.Zero, 3u, 0x08000000u /* FILE_FLAG_SEQUENTIAL_SCAN */, IntPtr.Zero)) {
             if (h.IsInvalid) return new int[] { -1, Marshal.GetLastWin32Error() };
             byte[] boot = new byte[512];
             if (!SeekRead(h, 0, boot, 512)) return new int[] { -2, 0 };
@@ -941,75 +945,107 @@ public static class LeonardMftScanner {
             int spc = boot[13];
             int clusterSize = bps * spc;
             long totalClusters = BitConverter.ToInt64(boot, 40) / spc;
-            long mftLcn = BitConverter.ToInt64(boot, 48);
-            sbyte cpm = (sbyte)boot[64];
-            int recSize = (cpm < 0) ? (1 << (-cpm)) : (cpm * clusterSize);
+            long totalVolumeBytes = totalClusters * clusterSize;
 
-            byte[] rec6 = new byte[recSize];
-            if (!SeekRead(h, mftLcn * clusterSize + 6L * recSize, rec6, recSize) || !ApplyFixup(rec6, 0, recSize))
-                return new int[] { -4, 0 };
-
-            long bmpSize = 0;
-            List<long[]> bmpRuns = null;
-            int off = BitConverter.ToUInt16(rec6, 20);
-            while (off + 16 <= recSize) {
-                uint at = BitConverter.ToUInt32(rec6, off);
-                if (at == 0xFFFFFFFFu) break;
-                int al = BitConverter.ToInt32(rec6, off + 4);
-                if (al < 16 || off + al > recSize) break;
-                if (at == 0x80u && rec6[off + 8] != 0 && rec6[off + 9] == 0) {
-                    bmpSize = BitConverter.ToInt64(rec6, off + 48);
-                    int ro = BitConverter.ToUInt16(rec6, off + 32);
-                    bmpRuns = ParseRuns(rec6, off + ro, off + al);
-                    break;
+            byte[] bmp = null;
+            if (!fullAllSectors) {
+                long mftLcn = BitConverter.ToInt64(boot, 48);
+                sbyte cpm = (sbyte)boot[64];
+                int recSize = (cpm < 0) ? (1 << (-cpm)) : (cpm * clusterSize);
+                byte[] rec6 = new byte[recSize];
+                if (SeekRead(h, mftLcn * clusterSize + 6L * recSize, rec6, recSize) && ApplyFixup(rec6, 0, recSize)) {
+                    long bmpSize = 0;
+                    List<long[]> bmpRuns = null;
+                    int off = BitConverter.ToUInt16(rec6, 20);
+                    while (off + 16 <= recSize) {
+                        uint at = BitConverter.ToUInt32(rec6, off);
+                        if (at == 0xFFFFFFFFu) break;
+                        int al = BitConverter.ToInt32(rec6, off + 4);
+                        if (al < 16 || off + al > recSize) break;
+                        if (at == 0x80u && rec6[off + 8] != 0 && rec6[off + 9] == 0) {
+                            bmpSize = BitConverter.ToInt64(rec6, off + 48);
+                            int ro = BitConverter.ToUInt16(rec6, off + 32);
+                            bmpRuns = ParseRuns(rec6, off + ro, off + al);
+                            break;
+                        }
+                        off += al;
+                    }
+                    if (bmpRuns != null) {
+                        bmp = new byte[(int)((bmpSize + clusterSize - 1) / clusterSize) * clusterSize];
+                        int got = 0;
+                        foreach (var r in bmpRuns) {
+                            if (r[0] < 0) continue;
+                            int bytesToRead = (int)Math.Min(r[1] * clusterSize, bmp.Length - got);
+                            byte[] tmp = new byte[bytesToRead];
+                            if (SeekRead(h, r[0] * clusterSize, tmp, bytesToRead)) {
+                                Buffer.BlockCopy(tmp, 0, bmp, got, bytesToRead);
+                                got += bytesToRead;
+                            }
+                        }
+                    }
                 }
-                off += al;
-            }
-            if (bmpRuns == null) return new int[] { -5, 0 };
-
-            byte[] bmp = new byte[(int)((bmpSize + clusterSize - 1) / clusterSize) * clusterSize];
-            int got = 0;
-            foreach (var r in bmpRuns) {
-                if (r[0] < 0) continue;
-                int bytesToRead = (int)Math.Min(r[1] * clusterSize, bmp.Length - got);
-                byte[] tmp = new byte[bytesToRead];
-                if (SeekRead(h, r[0] * clusterSize, tmp, bytesToRead)) {
-                    Buffer.BlockCopy(tmp, 0, bmp, got, bytesToRead);
-                    got += bytesToRead;
-                }
             }
 
-            int clustersPerChunk = 1024;
-            int overlapBytes = 8192;
-            byte[] chunk = new byte[clustersPerChunk * clusterSize + overlapBytes];
+            // 32 MB double-buffered sequential reader + parallel CPU workers across all cores
+            int chunkBytes = 32 * 1024 * 1024;
+            int overlap = 8192;
+            byte[] bufA = new byte[chunkBytes + overlap];
+            byte[] bufB = new byte[chunkBytes + overlap];
+            byte[] tail = new byte[overlap];
+            int tailLen = 0;
+
             int carved = 0, skippedDup = 0;
-            long scannedClusters = 0;
-            long nextReport = 1000000;
+            long pos = 0;
+            int nextPct = 5;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            for (long baseCl = 0; baseCl < totalClusters; baseCl += clustersPerChunk) {
-                int clInChunk = (int)Math.Min(clustersPerChunk, totalClusters - baseCl);
-                bool anyFree = false;
-                long bStart = baseCl >> 3;
-                long bEnd = (baseCl + clInChunk + 7) >> 3;
-                for (long b = bStart; b < bEnd && b < bmp.Length; b++) {
-                    if (bmp[b] != 0xFF) { anyFree = true; break; }
+            while (pos < totalVolumeBytes) {
+                int toRead = (int)Math.Min(chunkBytes, totalVolumeBytes - pos);
+
+                // In free-space-only mode, skip entire 32 MB block if all clusters are allocated
+                if (!fullAllSectors && bmp != null) {
+                    long baseCl = pos / clusterSize;
+                    int clCnt = toRead / clusterSize;
+                    bool anyFree = false;
+                    long bStart = baseCl >> 3;
+                    long bEnd = (baseCl + clCnt + 7) >> 3;
+                    for (long b = bStart; b < bEnd && b < bmp.Length; b++) {
+                        if (bmp[b] != 0xFF) { anyFree = true; break; }
+                    }
+                    if (!anyFree) {
+                        pos += toRead;
+                        tailLen = 0;
+                        continue;
+                    }
                 }
-                if (!anyFree) continue;
 
-                int extraCl = (int)Math.Min(2, Math.Max(0, totalClusters - (baseCl + clInChunk)));
-                int bytesRead = (clInChunk + extraCl) * clusterSize;
-                if (!SeekRead(h, baseCl * clusterSize, chunk, bytesRead)) {
-                    bytesRead = clInChunk * clusterSize;
-                    if (!SeekRead(h, baseCl * clusterSize, chunk, bytesRead)) continue;
+                // Read next 32 MB block into bufA (placed after overlap tail from previous block)
+                if (tailLen > 0) Buffer.BlockCopy(tail, 0, bufA, 0, tailLen);
+                byte[] ioTmp = new byte[toRead];
+                int rd = SeekReadPartial(h, pos, ioTmp, toRead);
+                if (rd <= 0) break;
+                Buffer.BlockCopy(ioTmp, 0, bufA, tailLen, rd);
+
+                int totalValid = tailLen + rd;
+                // Only scan coreLen = totalValid - overlap (except at very end of volume) so overlapping tail is scanned cleanly next block
+                int nextTailLen = (pos + rd < totalVolumeBytes) ? Math.Min(overlap, totalValid) : 0;
+                int coreLen = totalValid - nextTailLen;
+                if (nextTailLen > 0) {
+                    Buffer.BlockCopy(bufA, totalValid - nextTailLen, tail, 0, nextTailLen);
                 }
-                scannedClusters += clInChunk;
 
-                carved += CarveBuffer(chunk, bytesRead, baseCl, clusterSize, bmp, true, outDir, "carved", seenHashes, ref skippedDup);
+                carved += CarveBufferParallel(bufA, coreLen, totalValid, outDir, fullAllSectors ? "max" : "carved", seenHashes, ref skippedDup);
 
-                if (scannedClusters >= nextReport) {
-                    int pct = (int)((baseCl * 100) / Math.Max(1, totalClusters));
-                    Console.WriteLine("  ... free-space scan " + pct + "% (carved=" + carved + ", dup_skipped=" + skippedDup + ")");
-                    nextReport += 2500000;
+                tailLen = nextTailLen;
+                pos += rd;
+
+                int pct = (int)((pos * 100) / Math.Max(1, totalVolumeBytes));
+                if (pct >= nextPct || pos >= totalVolumeBytes) {
+                    double sec = Math.Max(0.1, sw.Elapsed.TotalSeconds);
+                    double mbps = (pos / (1024.0 * 1024.0)) / sec;
+                    Console.WriteLine(string.Format("  ... {0} scan {1}% ({2:0} MB/s | new={3}, dup_skipped={4})",
+                        fullAllSectors ? "MAX ALL-SECTORS" : "free-space", pct, mbps, carved, skippedDup));
+                    nextPct = pct + 5;
                 }
             }
             return new int[] { carved, skippedDup };
@@ -1111,15 +1147,28 @@ if ($isAdmin) {
 }
 
 # ------------------------------------------------------------
+# Pre-seed seenHashes from any existing files in Desktop\RECOVERED_HIT
+# ------------------------------------------------------------
+$seenHashes = New-Object 'System.Collections.Generic.HashSet[string]'
+if ($hasMft -and (Test-Path -LiteralPath $outRoot)) {
+    foreach ($ef in (Get-ChildItem -LiteralPath $outRoot -Recurse -File -ErrorAction SilentlyContinue)) {
+        if ($ef.Extension -in @('.xml', '.json')) {
+            try {
+                $b = [IO.File]::ReadAllBytes($ef.FullName)
+                [void]$seenHashes.Add([LeonardMftScanner]::HashBytes($b))
+            } catch {}
+        }
+    }
+}
+
+# ------------------------------------------------------------
 # [4/5] Direct NTFS $MFT + $UsnJrnl + $LogFile scan
 # ------------------------------------------------------------
 $preTotal = $stats.temp_hit_xml + $stats.temp_other_xml + $stats.temp_json + $stats.recycle_files + $stats.shadow_files
 $mftMatched = 0
 $mftWiped = 0
-$seenHashes = New-Object 'System.Collections.Generic.HashSet[string]'
 $sysDrive = ($env:SystemDrive).TrimEnd(':')
 if (-not $sysDrive) { $sysDrive = 'C' }
-$bigSysFiles = New-Object 'System.Collections.Generic.List[string]'
 
 $ntfsDrives = @($sysDrive)
 foreach ($d in ([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' -and $_.DriveFormat -eq 'NTFS' })) {
@@ -1139,8 +1188,7 @@ if (-not $isAdmin) {
         Write-Host ('  Scanning ' + $dl + ':\ $MFT, $UsnJrnl & $LogFile...') -ForegroundColor Cyan
         $mftOut = Join-Path $outRoot ('MFT_UNDELETE\' + $dl)
         $logOut = Join-Path $outRoot 'LOGFILE_CARVED'
-        $sysList = if ($dl -eq $sysDrive) { $bigSysFiles } else { $null }
-        $rArr = [LeonardMftScanner]::ScanMftAndSystem($dl, $mftOut, $logOut, $seenHashes, $sysList)
+        $rArr = [LeonardMftScanner]::ScanMftAndSystem($dl, $mftOut, $logOut, $seenHashes)
         if ($rArr -and $rArr.Length -ge 5 -and $rArr[0] -ge 0) {
             $mftMatched += $rArr[1]
             $stats.mft_files += $rArr[2]
@@ -1154,37 +1202,30 @@ if (-not $isAdmin) {
 }
 
 # ------------------------------------------------------------
-# [5/5] Deep Free-Space + Swap/Hiberfil Cluster Carve
+# [5/5] MAX Multi-Core Raw Volume Carve (32 MB buffer x All Cores)
 # ------------------------------------------------------------
-Write-Host '[5/5] Deep Free-Space + Swap Cluster Carve...' -ForegroundColor White
+Write-Host '[5/5] MAX Multi-Core Raw Volume Carve...' -ForegroundColor White
 if ($isAdmin -and $hasMft -and -not $env:LEONARD_NO_CARVE) {
-    $shouldAsk = ($stats.mft_files -eq 0 -and $stats.temp_hit_xml -eq 0) -or ($mftWiped -gt 0)
-    if ($shouldAsk -or $env:LEONARD_FORCE_CARVE) {
-        $freeGb = [LeonardMftScanner]::GetFreeGB($sysDrive)
-        $ansCarve = if ($env:LEONARD_FORCE_CARVE) { 'Y' } else { Read-Host ('  Run Deep Full-Offset Carve on ' + $sysDrive + ': (' + $freeGb + ' GB free + pagefile)? [Y/N]') }
-        if ($ansCarve -match '^[Yy]') {
-            Write-Host ('  Carving ALL offsets in unallocated clusters on ' + $sysDrive + ':...') -ForegroundColor Cyan
-            $carveOut = Join-Path $outRoot 'CARVED_XML'
-            $cArr = [LeonardMftScanner]::CarveFreeClusters($sysDrive, $carveOut, $seenHashes)
+    $freeGb = [LeonardMftScanner]::GetFreeGB($sysDrive)
+    $totGb = [LeonardMftScanner]::GetVolumeGB($sysDrive)
+    Write-Host ('  Mode [M] MAX ALL-SECTORS (' + $totGb + ' GB total across ' + $cpuCount + ' CPU cores: scans free + allocated + System Volume Info + pagefile + slack)') -ForegroundColor Cyan
+    Write-Host ('  Mode [F] Free-Space Only (' + $freeGb + ' GB free across ' + $cpuCount + ' CPU cores)') -ForegroundColor Gray
+    Write-Host '  Mode [N] Skip' -ForegroundColor DarkGray
+    $ansCarve = if ($env:LEONARD_FORCE_CARVE) { $env:LEONARD_FORCE_CARVE } else { Read-Host '  Choose [M / F / N] (default M)' }
+    if (-not $ansCarve) { $ansCarve = 'M' }
+    if ($ansCarve -match '^[MmYyFf]') {
+        $fullMode = ($ansCarve -notmatch '^[Ff]')
+        $carveOut = Join-Path $outRoot 'CARVED_XML'
+        foreach ($dl in $ntfsDrives) {
+            if ($dl -ne $sysDrive -and -not $fullMode) { continue }
+            $dTot = [LeonardMftScanner]::GetVolumeGB($dl)
+            Write-Host ('  Running ' + $(if ($fullMode) { 'MAX ALL-SECTORS' } else { 'Free-Space' }) + ' scan on ' + $dl + ': (' + $dTot + ' GB)...') -ForegroundColor Cyan
+            $cArr = [LeonardMftScanner]::CarveVolumeMaxParallel($dl, $carveOut, $seenHashes, $fullMode)
             if ($cArr -and $cArr.Length -ge 2 -and $cArr[0] -ge 0) {
-                $stats.carved_files = $cArr[0]
-                Write-Host ('  Carved unique files: ' + $cArr[0] + ' (duplicates skipped: ' + $cArr[1] + ')') -ForegroundColor Green
-            }
-            if ($bigSysFiles.Count -gt 0) {
-                Write-Host ('  Scanning Windows swap/hiberfil (' + $bigSysFiles.Count + ' file(s))...') -ForegroundColor Cyan
-                $swapOut = Join-Path $outRoot 'SWAP_CARVED'
-                foreach ($entry in $bigSysFiles) {
-                    $sp = $entry.Split('|')
-                    if ($sp.Length -eq 3) {
-                        $szMb = [math]::Round([long]$sp[1] / 1MB)
-                        Write-Host ('    Scanning ' + $sp[0] + ' (' + $szMb + ' MB)...') -ForegroundColor Gray
-                        $stats.pagefile_files += [LeonardMftScanner]::ScanSystemSwapFile($sysDrive, $sp[0], [long]$sp[1], $sp[2], $swapOut, $seenHashes)
-                    }
-                }
+                $stats.carved_files += $cArr[0]
+                Write-Host ('  Drive ' + $dl + ': new unique files=' + $cArr[0] + ' (duplicates skipped=' + $cArr[1] + ')') -ForegroundColor Green
             }
         }
-    } else {
-        Write-Host ('  Skipped (recovered ' + $stats.mft_files + ' intact files from $MFT with 0 wiped).') -ForegroundColor DarkGray
     }
 } else {
     Write-Host '  Skipped.' -ForegroundColor DarkGray
@@ -1193,7 +1234,7 @@ if ($isAdmin -and $hasMft -and -not $env:LEONARD_NO_CARVE) {
 # ------------------------------------------------------------
 # Build unified ALL_HIT_READY (sorted by hero folder) + ALL_JSON_READY + RECOVERY_REPORT.txt
 # ------------------------------------------------------------
-$total = $preTotal + $stats.mft_files + $stats.logfile_files + $stats.carved_files + $stats.pagefile_files
+$total = $preTotal + $stats.mft_files + $stats.logfile_files + $stats.carved_files
 $readyXmlDir = Join-Path $outRoot 'ALL_HIT_READY'
 $readyJsonDir = Join-Path $outRoot 'ALL_JSON_READY'
 $readyXmlCount = 0
@@ -1215,7 +1256,7 @@ if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
 
         function Get-HeroFolderFromName([string]$fname) {
             $stem = [IO.Path]::GetFileNameWithoutExtension($fname)
-            if ($stem -match '^(carved|logfile|pagefile|hiberfil|swapfile)_') { return '' }
+            if ($stem -match '^(carved|max|logfile|pagefile|hiberfil|swapfile)(_rep)?_') { return '' }
             if ($stem.EndsWith('_LINE_COCOS_PREF_KEY', [StringComparison]::OrdinalIgnoreCase)) {
                 $stem = $stem.Substring(0, $stem.Length - '_LINE_COCOS_PREF_KEY'.Length)
             }
@@ -1235,9 +1276,8 @@ if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
             return $slug
         }
 
-        $ordered = $allOutFiles | Sort-Object @{Expression={ $_.Name -match '^(carved|logfile|pagefile|hiberfil|swapfile)_' }}, FullName
+        $ordered = $allOutFiles | Sort-Object @{Expression={ $_.Name -match '^(carved|max|logfile|pagefile|hiberfil|swapfile)(_rep)?_' }}, FullName
 
-        # First pass: collect JSONs and build device_id -> hero folder map
         foreach ($f in $ordered) {
             if ($f.Extension -ne '.json') { continue }
             try {
@@ -1266,7 +1306,6 @@ if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
             } catch {}
         }
 
-        # Second pass: organize XMLs into hero folders (like lgrgs_api/accounts/HIT/<HeroFolder>/)
         foreach ($f in $ordered) {
             if ($f.Extension -ne '.xml') { continue }
             try {
@@ -1284,7 +1323,7 @@ if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
                     }
                 }
                 if (-not $heroFolder) {
-                    if ($f.Name -match '^(carved|logfile|pagefile|hiberfil|swapfile)_') {
+                    if ($f.Name -match '^(carved|max|logfile|pagefile|hiberfil|swapfile)(_rep)?_') {
                         $heroFolder = '_CARVED_NO_NAME'
                     } else {
                         $heroFolder = '_GUEST_NO_HERO'
@@ -1301,7 +1340,7 @@ if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
         $rep.Add(('Unique usable HIT XMLs (ALL_HIT_READY)  : ' + $readyXmlCount))
         $rep.Add(('Unique usable JSONs    (ALL_JSON_READY) : ' + $readyJsonCount))
         $rep.Add(('MFT matched=' + $mftMatched + ', recovered=' + $stats.mft_files + ', TRIMmed/overwritten=' + $mftWiped))
-        $rep.Add(('Carved free-space=' + $stats.carved_files + ', $LogFile=' + $stats.logfile_files + ', swap/hiberfil=' + $stats.pagefile_files))
+        $rep.Add(('MAX/Carved=' + $stats.carved_files + ', $LogFile=' + $stats.logfile_files))
         $rep.Add('')
         $dirs = Get-ChildItem -LiteralPath $readyXmlDir -Recurse -File -ErrorAction SilentlyContinue | Group-Object DirectoryName | Sort-Object Count -Descending
         foreach ($g in $dirs) {
@@ -1320,8 +1359,7 @@ Write-Host ('  Recycle Bin          : ' + $stats.recycle_files) -ForegroundColor
 Write-Host ('  Shadow Copy (VSS)    : ' + $stats.shadow_files) -ForegroundColor Green
 Write-Host ('  NTFS $MFT Undelete   : ' + $stats.mft_files) -ForegroundColor Green
 Write-Host ('  NTFS $LogFile        : ' + $stats.logfile_files) -ForegroundColor Green
-Write-Host ('  Raw Cluster Carve    : ' + $stats.carved_files) -ForegroundColor Green
-Write-Host ('  Swap / Hiberfil      : ' + $stats.pagefile_files) -ForegroundColor Green
+Write-Host ('  MAX Raw Volume Carve : ' + $stats.carved_files) -ForegroundColor Green
 Write-Host '============================================================' -ForegroundColor Cyan
 
 if ($total -gt 0 -or $readyXmlCount -gt 0 -or $readyJsonCount -gt 0) {
