@@ -508,52 +508,76 @@ public static class LeonardMftScanner {
 
         scanPos = 0;
         while (scanPos < bufLen - 64) {
-            int tokPos = FindBytes(buf, scanPos, bufLen - scanPos, JSON_TOK);
-            if (tokPos < 0) break;
+            int lfPos = FindBytes(buf, scanPos, bufLen - scanPos, JSON_LF);
+            if (lfPos < 0) break;
 
             if (onlyUnalloc && bmp != null && baseCl >= 0) {
-                long lcn = baseCl + (tokPos / clusterSize);
+                long lcn = baseCl + (lfPos / clusterSize);
                 if ((lcn >> 3) < bmp.Length && (bmp[lcn >> 3] & (1 << (int)(lcn & 7))) != 0) {
-                    scanPos = tokPos + JSON_TOK.Length;
+                    scanPos = lfPos + JSON_LF.Length;
                     continue;
                 }
             }
 
-            int backStart = Math.Max(0, tokPos - 3072);
-            int namePos = FindBytes(buf, backStart, tokPos - backStart, JSON_NAME);
+            int backStart = Math.Max(0, lfPos - 512);
+            int namePos = FindBytes(buf, backStart, lfPos - backStart, JSON_NAME);
             if (namePos >= 0) {
                 int openBrace = -1;
                 for (int k = namePos; k >= Math.Max(0, namePos - 32); k--) {
                     if (buf[k] == '{') { openBrace = k; break; }
                 }
-                if (openBrace >= 0 && FindBytes(buf, openBrace, tokPos - openBrace, JSON_LF) >= 0) {
-                    int fwdLim = Math.Min(bufLen, tokPos + 1024);
+                if (openBrace >= 0) {
+                    int fwdLim = Math.Min(bufLen, openBrace + 8192);
+                    int depth = 0;
+                    bool inStr = false;
+                    bool esc = false;
                     int closeBrace = -1;
-                    for (int k = tokPos; k < fwdLim; k++) {
-                        if (buf[k] == '}' && (k + 1 >= fwdLim || buf[k + 1] == '\r' || buf[k + 1] == '\n' || buf[k + 1] == '\0')) {
-                            closeBrace = k;
-                            break;
+                    for (int k = openBrace; k < fwdLim; k++) {
+                        byte ch = buf[k];
+                        if (inStr) {
+                            if (esc) { esc = false; }
+                            else if (ch == '\\') { esc = true; }
+                            else if (ch == '"') { inStr = false; }
+                        } else {
+                            if (ch == '"') { inStr = true; }
+                            else if (ch == '{') { depth++; }
+                            else if (ch == '}') {
+                                depth--;
+                                if (depth == 0) { closeBrace = k; break; }
+                            }
                         }
                     }
-                    if (closeBrace > openBrace) {
+                    if (closeBrace > lfPos) {
                         int jLen = (closeBrace - openBrace) + 1;
                         byte[] jData = new byte[jLen];
                         Buffer.BlockCopy(buf, openBrace, jData, 0, jLen);
-                        string hKey = HashBytes(jData);
-                        if (seenHashes != null && !seenHashes.Add(hKey)) {
-                            skippedDup++;
-                        } else {
-                            Directory.CreateDirectory(outDir);
-                            string dst = Path.Combine(outDir, prefix + "_" + hKey + ".json");
-                            File.WriteAllBytes(dst, jData);
-                            carved++;
+                        if (FindBytes(jData, 0, jLen, JSON_TOK) >= 0 || FindBytes(jData, 0, jLen, JSON_LF) >= 0) {
+                            string hKey = HashBytes(jData);
+                            if (seenHashes != null && !seenHashes.Add(hKey)) {
+                                skippedDup++;
+                            } else {
+                                Directory.CreateDirectory(outDir);
+                                string accNm = "";
+                                try {
+                                    string head = Encoding.UTF8.GetString(jData, 0, Math.Min(256, jLen));
+                                    int q1 = head.IndexOf("\"name\":", StringComparison.Ordinal);
+                                    if (q1 >= 0) {
+                                        int q2 = head.IndexOf('"', q1 + 7);
+                                        int q3 = (q2 >= 0) ? head.IndexOf('"', q2 + 1) : -1;
+                                        if (q3 > q2 && q3 - q2 <= 64) accNm = SanitizePart(head.Substring(q2 + 1, q3 - q2 - 1));
+                                    }
+                                } catch {}
+                                string fn = string.IsNullOrEmpty(accNm) ? (prefix + "_" + hKey + ".json") : (prefix + "_" + accNm + "_" + hKey + ".json");
+                                File.WriteAllBytes(Path.Combine(outDir, fn), jData);
+                                carved++;
+                            }
+                            scanPos = closeBrace + 1;
+                            continue;
                         }
-                        scanPos = closeBrace + 1;
-                        continue;
                     }
                 }
             }
-            scanPos = tokPos + JSON_TOK.Length;
+            scanPos = lfPos + JSON_LF.Length;
         }
         return carved;
     }
@@ -723,11 +747,7 @@ public static class LeonardMftScanner {
                                 FindBytes(chunk, resOff, resLen, JSON_LF) >= 0);
                             bool nrAccountCandidate = !isRes && nrRuns != null && nrRuns.Count > 0 && nrSize <= 131072 && (
                                 bestName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) ||
-                                (bestName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
-                                 (bestName.IndexOf('[') >= 0 || bestName.IndexOf('+') >= 0 ||
-                                  bestName.StartsWith("rr_", StringComparison.OrdinalIgnoreCase) ||
-                                  bestName.StartsWith("t_", StringComparison.OrdinalIgnoreCase) ||
-                                  bestName.StartsWith("guest_", StringComparison.OrdinalIgnoreCase))));
+                                (bestName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && nrSize <= 32768));
 
                             if (nameCocos || resHit || nrAccountCandidate) {
                                 byte[] rBytes = null;
@@ -861,7 +881,7 @@ public static class LeonardMftScanner {
         SafeFileHandle h, int clusterSize, List<long[]> runs, long maxBytes,
         string outDir, string prefix, HashSet<string> seenHashes, ref int skippedDup, bool showProgress) {
         int chunkBytes = 4 * 1024 * 1024;
-        byte[] chunk = new byte[chunkBytes + 4096];
+        byte[] chunk = new byte[chunkBytes + 8192];
         int totalCarved = 0;
         long bytesDone = 0;
         long nextPct = 10;
@@ -960,7 +980,7 @@ public static class LeonardMftScanner {
             }
 
             int clustersPerChunk = 1024;
-            int overlapBytes = 4096;
+            int overlapBytes = 8192;
             byte[] chunk = new byte[clustersPerChunk * clusterSize + overlapBytes];
             int carved = 0, skippedDup = 0;
             long scannedClusters = 0;
@@ -976,7 +996,7 @@ public static class LeonardMftScanner {
                 }
                 if (!anyFree) continue;
 
-                int extraCl = (baseCl + clInChunk < totalClusters) ? 1 : 0;
+                int extraCl = (int)Math.Min(2, Math.Max(0, totalClusters - (baseCl + clInChunk)));
                 int bytesRead = (clInChunk + extraCl) * clusterSize;
                 if (!SeekRead(h, baseCl * clusterSize, chunk, bytesRead)) {
                     bytesRead = clInChunk * clusterSize;
