@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  LEONARD HIT Recovery Tool (Multi-PC + MFT + Full Carve)' -ForegroundColor Cyan
+Write-Host '  LEONARD HIT Recovery Tool (Multi-PC + MFT/USN + Carve)' -ForegroundColor Cyan
 Write-Host ('  Output : ' + $outRoot)
 Write-Host ('  Admin  : ' + $(if ($isAdmin) { 'YES' } else { 'NO (RIGHT-CLICK -> Run as administrator for MFT/Carve)' }))
 Write-Host '============================================================' -ForegroundColor Cyan
@@ -193,15 +193,25 @@ public static class LeonardMftScanner {
         SafeFileHandle hFile, byte[] lpBuffer, uint nNumberOfBytesToRead,
         out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(
+        SafeFileHandle hDevice, uint dwIoControlCode,
+        byte[] lpInBuffer, int nInBufferSize,
+        byte[] lpOutBuffer, int nOutBufferSize,
+        out int lpBytesReturned, IntPtr lpOverlapped);
+
     class DirNode {
         public long ParentRef;
+        public ushort ParentSeq;
+        public ushort Seq;
         public string Name;
-        public bool IsDeleted;
+        public bool IsActive;
     }
 
     class FileCandidate {
         public long RecIdx;
         public long ParentRef;
+        public ushort ParentSeq;
         public string Name;
         public bool IsRes;
         public byte[] ResData;
@@ -294,14 +304,106 @@ public static class LeonardMftScanner {
         return s.Trim();
     }
 
-    static string BuildRelFolder(Dictionary<long, DirNode> dirMap, long parentRef) {
+    static void ReadUsnJournalIoctl(
+        SafeFileHandle h,
+        Dictionary<ulong, DirNode> usnExactMap, Dictionary<long, DirNode> usnLastMap) {
+        byte[] qOut = new byte[64];
+        int ret;
+        if (!DeviceIoControl(h, 0x000900f4u, null, 0, qOut, qOut.Length, out ret, IntPtr.Zero)) {
+            return;
+        }
+        ulong journalId = BitConverter.ToUInt64(qOut, 0);
+        long firstUsn = BitConverter.ToInt64(qOut, 8);
+        long nextUsn = BitConverter.ToInt64(qOut, 16);
+
+        byte[] rIn = new byte[44];
+        byte[] rOut = new byte[1024 * 1024];
+        long curUsn = firstUsn;
+        int guard = 0;
+        while (curUsn < nextUsn && guard < 2048) {
+            guard++;
+            Buffer.BlockCopy(BitConverter.GetBytes(curUsn), 0, rIn, 0, 8);
+            Buffer.BlockCopy(BitConverter.GetBytes(0xFFFFFFFFu), 0, rIn, 8, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(journalId), 0, rIn, 32, 8);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)2), 0, rIn, 40, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)3), 0, rIn, 42, 2);
+            if (!DeviceIoControl(h, 0x000900bbu, rIn, 44, rOut, rOut.Length, out ret, IntPtr.Zero)) {
+                break;
+            }
+            if (ret <= 8) break;
+            long nextStart = BitConverter.ToInt64(rOut, 0);
+            int p = 8;
+            while (p + 60 <= ret) {
+                uint rlen = BitConverter.ToUInt32(rOut, p);
+                if (rlen < 60 || p + rlen > ret) break;
+                ushort maj = BitConverter.ToUInt16(rOut, p + 4);
+                if (maj == 2 || maj == 3) {
+                    ulong fRefFull = BitConverter.ToUInt64(rOut, p + 8);
+                    ulong pRefFull = BitConverter.ToUInt64(rOut, p + (maj == 2 ? 16 : 24));
+                    long fIdx = (long)(fRefFull & 0x0000FFFFFFFFFFFFUL);
+                    ushort fSeq = (ushort)((fRefFull >> 48) & 0xFFFF);
+                    long pIdx = (long)(pRefFull & 0x0000FFFFFFFFFFFFUL);
+                    ushort pSeq = (ushort)((pRefFull >> 48) & 0xFFFF);
+                    uint attrs = BitConverter.ToUInt32(rOut, p + (maj == 2 ? 52 : 68));
+                    int fnLen = BitConverter.ToUInt16(rOut, p + (maj == 2 ? 56 : 72));
+                    int fnOff = BitConverter.ToUInt16(rOut, p + (maj == 2 ? 58 : 74));
+                    if ((attrs & 0x10) != 0 && fnLen > 0 && fnOff + fnLen <= rlen) {
+                        string fn = Encoding.Unicode.GetString(rOut, p + fnOff, fnLen);
+                        var dn = new DirNode {
+                            ParentRef = pIdx,
+                            ParentSeq = pSeq,
+                            Seq = fSeq,
+                            Name = fn,
+                            IsActive = false
+                        };
+                        usnExactMap[fRefFull] = dn;
+                        usnLastMap[fIdx] = dn;
+                    }
+                }
+                p += (int)rlen;
+            }
+            if (nextStart <= curUsn) break;
+            curUsn = nextStart;
+        }
+    }
+
+    static string BuildRelFolder(
+        Dictionary<long, DirNode> dirMap,
+        Dictionary<ulong, DirNode> usnExactMap,
+        Dictionary<long, DirNode> usnLastMap,
+        long parentRef, ushort parentSeq) {
         var parts = new List<string>();
         var seen = new HashSet<long>();
         long cur = parentRef;
+        ushort curSeq = parentSeq;
         bool hasKnownAnchor = false;
         while (cur >= 0 && seen.Add(cur) && parts.Count < 16) {
-            DirNode node;
-            if (!dirMap.TryGetValue(cur, out node)) break;
+            DirNode node = null;
+            // 1) Try exact (RecIdx, Seq) in USN journal first if MFT slot might be reused
+            DirNode mftNode = null;
+            dirMap.TryGetValue(cur, out mftNode);
+            bool mftSeqOk = false;
+            if (mftNode != null && curSeq > 0) {
+                if (mftNode.IsActive && mftNode.Seq == curSeq) mftSeqOk = true;
+                else if (!mftNode.IsActive && (mftNode.Seq == curSeq || mftNode.Seq == (ushort)(curSeq + 1))) mftSeqOk = true;
+            } else if (mftNode != null) {
+                mftSeqOk = true;
+            }
+
+            if (mftSeqOk) {
+                node = mftNode;
+            } else {
+                ulong key = ((ulong)curSeq << 48) | ((ulong)cur & 0x0000FFFFFFFFFFFFUL);
+                if (curSeq > 0 && usnExactMap != null && usnExactMap.TryGetValue(key, out node)) {
+                    // matched exact historical folder from USN
+                } else if (usnLastMap != null && usnLastMap.TryGetValue(cur, out node)) {
+                    // matched historical folder by index from USN
+                } else if (mftNode != null) {
+                    node = mftNode;
+                }
+            }
+            if (node == null) break;
+
             string nm = node.Name ?? "";
             if (nm == "." || nm.Length == 0) break;
             parts.Add(SanitizePart(nm));
@@ -317,6 +419,7 @@ public static class LeonardMftScanner {
                 break;
             }
             if (node.ParentRef == cur) break;
+            curSeq = node.ParentSeq;
             cur = node.ParentRef;
         }
         parts.Reverse();
@@ -362,7 +465,6 @@ public static class LeonardMftScanner {
         string outDir, string prefix, HashSet<string> seenHashes, ref int skippedDup) {
         int carved = 0;
 
-        // 1) Scan for XMLs at ANY offset inside buffer (catches cluster-aligned, unaligned, and MFT/LogFile slack)
         int scanPos = 0;
         while (scanPos < bufLen - 64) {
             int pos = FindBytes(buf, scanPos, bufLen - scanPos, XML_HDR);
@@ -404,7 +506,6 @@ public static class LeonardMftScanner {
             scanPos = pos + 6;
         }
 
-        // 2) Scan for Account JSONs at ANY offset inside buffer
         scanPos = 0;
         while (scanPos < bufLen - 64) {
             int tokPos = FindBytes(buf, scanPos, bufLen - scanPos, JSON_TOK);
@@ -504,6 +605,7 @@ public static class LeonardMftScanner {
             var candidates = new List<FileCandidate>();
             List<long[]> logFileRuns = null;
             long logFileSize = 0;
+            List<long[]> usnRuns = null;
             int mftSlackRecovered = 0;
             int logDup = 0;
 
@@ -524,6 +626,7 @@ public static class LeonardMftScanner {
                         }
                         int baseOff = r * recSize;
                         if (chunk[baseOff] != 'F' || chunk[baseOff+1] != 'I' || chunk[baseOff+2] != 'L' || chunk[baseOff+3] != 'E') { recIdx++; continue; }
+                        ushort recSeq = BitConverter.ToUInt16(chunk, baseOff + 16);
                         int flags = BitConverter.ToUInt16(chunk, baseOff + 22);
                         bool isActive = (flags & 1) != 0;
                         bool isDir = (flags & 2) != 0;
@@ -531,10 +634,12 @@ public static class LeonardMftScanner {
 
                         string bestName = "";
                         long bestParent = -1;
+                        ushort bestParentSeq = 0;
                         bool isRes = false;
                         int resOff = 0, resLen = 0;
                         long nrSize = 0;
                         List<long[]> nrRuns = null;
+                        List<long[]> localUsnRuns = null;
 
                         int aOff = BitConverter.ToUInt16(chunk, baseOff + 20);
                         while (aOff + 16 <= recSize) {
@@ -548,13 +653,16 @@ public static class LeonardMftScanner {
                                 int vo = BitConverter.ToUInt16(chunk, baseOff + aOff + 20);
                                 int vl = BitConverter.ToInt32(chunk, baseOff + aOff + 16);
                                 if (vl >= 66) {
-                                    long pRef = BitConverter.ToInt64(chunk, baseOff + aOff + vo) & 0x0000FFFFFFFFFFFFL;
+                                    ulong pRaw = BitConverter.ToUInt64(chunk, baseOff + aOff + vo);
+                                    long pRef = (long)(pRaw & 0x0000FFFFFFFFFFFFUL);
+                                    ushort pSeq = (ushort)((pRaw >> 48) & 0xFFFF);
                                     int fnLen = chunk[baseOff + aOff + vo + 64];
                                     byte ns = chunk[baseOff + aOff + vo + 65];
                                     string nm = Encoding.Unicode.GetString(chunk, baseOff + aOff + vo + 66, fnLen * 2);
                                     if (ns != 2 || bestName.Length == 0) {
                                         bestName = nm;
                                         bestParent = pRef;
+                                        bestParentSeq = pSeq;
                                     }
                                 }
                             } else if (!isDir && at == 0x80u && nLenAttr == 0) {
@@ -568,6 +676,15 @@ public static class LeonardMftScanner {
                                     int ro = BitConverter.ToUInt16(chunk, baseOff + aOff + 32);
                                     nrRuns = ParseRuns(chunk, baseOff + aOff + ro, baseOff + aOff + al);
                                 }
+                            } else if (!isDir && isActive && at == 0x80u && nonRes != 0 && nLenAttr == 2) {
+                                int nOff = BitConverter.ToUInt16(chunk, baseOff + aOff + 10);
+                                if (nOff + 4 <= al) {
+                                    string aname = Encoding.Unicode.GetString(chunk, baseOff + aOff + nOff, 4);
+                                    if (aname == "$J") {
+                                        int ro = BitConverter.ToUInt16(chunk, baseOff + aOff + 32);
+                                        localUsnRuns = ParseRuns(chunk, baseOff + aOff + ro, baseOff + aOff + al);
+                                    }
+                                }
                             }
                             aOff += al;
                         }
@@ -575,6 +692,9 @@ public static class LeonardMftScanner {
                         if (recIdx == 2 && nrRuns != null) {
                             logFileRuns = nrRuns;
                             logFileSize = nrSize;
+                        }
+                        if (isActive && bestName == "$UsnJrnl" && localUsnRuns != null) {
+                            usnRuns = localUsnRuns;
                         }
                         if (isActive && !isDir && bestParent == 5 && nrRuns != null && nrSize > 0 && bigSysFilesOut != null) {
                             if (bestName.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase) ||
@@ -586,7 +706,13 @@ public static class LeonardMftScanner {
 
                         if (isDir) {
                             if (bestName.Length > 0) {
-                                dirMap[recIdx] = new DirNode { ParentRef = bestParent, Name = bestName, IsDeleted = !isActive };
+                                dirMap[recIdx] = new DirNode {
+                                    ParentRef = bestParent,
+                                    ParentSeq = bestParentSeq,
+                                    Seq = recSeq,
+                                    Name = bestName,
+                                    IsActive = isActive
+                                };
                             }
                         } else if (!isActive) {
                             bool nameCocos = bestName.IndexOf("LINE_COCOS_PREF_KEY", StringComparison.OrdinalIgnoreCase) >= 0 &&
@@ -595,7 +721,7 @@ public static class LeonardMftScanner {
                                 FindBytes(chunk, resOff, resLen, ENC_NEEDLE) >= 0 ||
                                 FindBytes(chunk, resOff, resLen, JSON_TOK) >= 0 ||
                                 FindBytes(chunk, resOff, resLen, JSON_LF) >= 0);
-                            bool nrAccountCandidate = !isRes && nrRuns != null && nrRuns.Count > 0 && nrSize <= 32768 && (
+                            bool nrAccountCandidate = !isRes && nrRuns != null && nrRuns.Count > 0 && nrSize <= 131072 && (
                                 bestName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) ||
                                 (bestName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
                                  (bestName.IndexOf('[') >= 0 || bestName.IndexOf('+') >= 0 ||
@@ -612,6 +738,7 @@ public static class LeonardMftScanner {
                                 candidates.Add(new FileCandidate {
                                     RecIdx = recIdx,
                                     ParentRef = bestParent,
+                                    ParentSeq = bestParentSeq,
                                     Name = bestName,
                                     IsRes = isRes,
                                     ResData = rBytes,
@@ -625,9 +752,17 @@ public static class LeonardMftScanner {
                 }
             }
 
+            // Read $UsnJrnl via FSCTL_READ_USN_JOURNAL to recover historical onefile_* -> lgrgs_api -> accounts -> HIT -> hero folder paths
+            var usnExactMap = new Dictionary<ulong, DirNode>();
+            var usnLastMap = new Dictionary<long, DirNode>();
+            ReadUsnJournalIoctl(h, usnExactMap, usnLastMap);
+            if (usnLastMap.Count > 0) {
+                Console.WriteLine("  ... loaded " + usnLastMap.Count + " historical folder entries from $UsnJrnl");
+            }
+
             int matched = 0, recovered = 0, wiped = 0;
             foreach (var fc in candidates) {
-                string relDir = BuildRelFolder(dirMap, fc.ParentRef);
+                string relDir = BuildRelFolder(dirMap, usnExactMap, usnLastMap, fc.ParentRef, fc.ParentSeq);
                 if (relDir.IndexOf("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) >= 0) continue;
 
                 bool inAccountTree = relDir.IndexOf("onefile_", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -693,7 +828,6 @@ public static class LeonardMftScanner {
                 }
             }
 
-            // Also scan NTFS $LogFile (record #2) for any resident XML/JSON writes logged there
             if (logFileRuns != null && logFileSize > 0 && logFileSize <= 256L * 1024 * 1024 && !string.IsNullOrEmpty(logOutDir)) {
                 mftSlackRecovered += ScanRunsCarve(h, clusterSize, logFileRuns, logFileSize, logOutDir, "logfile", seenHashes, ref logDup, false);
             }
@@ -842,7 +976,6 @@ public static class LeonardMftScanner {
                 }
                 if (!anyFree) continue;
 
-                // Read 1 extra cluster of lookahead if available so XMLs crossing chunk boundary are never clipped
                 int extraCl = (baseCl + clInChunk < totalClusters) ? 1 : 0;
                 int bytesRead = (clInChunk + extraCl) * clusterSize;
                 if (!SeekRead(h, baseCl * clusterSize, chunk, bytesRead)) {
@@ -958,7 +1091,7 @@ if ($isAdmin) {
 }
 
 # ------------------------------------------------------------
-# [4/5] Direct NTFS $MFT + $LogFile scan across all NTFS drives
+# [4/5] Direct NTFS $MFT + $UsnJrnl + $LogFile scan
 # ------------------------------------------------------------
 $preTotal = $stats.temp_hit_xml + $stats.temp_other_xml + $stats.temp_json + $stats.recycle_files + $stats.shadow_files
 $mftMatched = 0
@@ -974,7 +1107,7 @@ foreach ($d in ([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.
     if ($ntfsDrives -notcontains $dl) { $ntfsDrives += $dl }
 }
 
-Write-Host '[4/5] NTFS $MFT + $LogFile deleted-file scan...' -ForegroundColor White
+Write-Host '[4/5] NTFS $MFT + $UsnJrnl + $LogFile scan...' -ForegroundColor White
 if (-not $isAdmin) {
     Write-Host '  Skipped (not running as Administrator).' -ForegroundColor DarkGray
 } elseif (-not $hasMft) {
@@ -983,7 +1116,7 @@ if (-not $isAdmin) {
     Write-Host '  Skipped (LEONARD_SKIP_MFT=1).' -ForegroundColor DarkGray
 } else {
     foreach ($dl in $ntfsDrives) {
-        Write-Host ('  Scanning ' + $dl + ':\ $MFT & $LogFile...') -ForegroundColor Cyan
+        Write-Host ('  Scanning ' + $dl + ':\ $MFT, $UsnJrnl & $LogFile...') -ForegroundColor Cyan
         $mftOut = Join-Path $outRoot ('MFT_UNDELETE\' + $dl)
         $logOut = Join-Path $outRoot 'LOGFILE_CARVED'
         $sysList = if ($dl -eq $sysDrive) { $bigSysFiles } else { $null }
@@ -1053,7 +1186,6 @@ if ($total -gt 0) {
         (-not $_.FullName.StartsWith($readyXmlDir + '\', [StringComparison]::OrdinalIgnoreCase)) -and
         (-not $_.FullName.StartsWith($readyJsonDir + '\', [StringComparison]::OrdinalIgnoreCase))
     }
-    # Prefer named MFT/Temp files before carved_* names
     $ordered = $allOutFiles | Sort-Object @{Expression={ $_.Name.StartsWith('carved_') -or $_.Name.StartsWith('logfile_') -or $_.Name.StartsWith('pagefile_') -or $_.Name.StartsWith('hiberfil_') }}, FullName
     foreach ($f in $ordered) {
         if ($f.Extension -notin @('.xml', '.json')) { continue }
