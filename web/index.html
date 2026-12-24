@@ -269,7 +269,7 @@
   </button>
   <button class="tab" data-tab="farm" onclick="showTab('farm')">
     <span class="ico">🐔</span>
-    <span class="tt"><b>ไก่บี้</b><small>เล่นด่าน st01–st150 ปั๊มบี้</small></span>
+    <span class="tt"><b>ไก่บี้</b><small>เล่นด่าน st01–ตันสุด ปั๊มบี้/เวล</small></span>
   </button>
   <button class="tab" data-tab="pvp" onclick="showTab('pvp')">
     <span class="ico">⚔️</span>
@@ -743,7 +743,7 @@
       <div class="card">
         <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
           <div>
-            <h2 style="border:none;padding:0;margin:0">🐔 ไก่บี้ — เล่นด่านหน้า st01–st150 ปั๊มรูบี้</h2>
+            <h2 style="border:none;padding:0;margin:0">🐔 ไก่บี้ — เล่นด่านหน้า st01–ตันสุด ปั๊มรูบี้ &amp; เวลป้าย U</h2>
             <div class="muted" style="font-size:12px;margin-top:2px">โยนไฟล์ .xml (หลายไฟล์) หรือ .zip — ตั้งหน้าทีมครบ 5 ตัวอัตโนมัติ (ตัวแร่น้อย/เริ่มต้น/ผสม) แล้วลงด่านยาวให้ทันที</div>
           </div>
           <span class="pill b" id="fm-queue-badge">0 ไอดี</span>
@@ -773,17 +773,20 @@
               <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,100)">ถึง st100</button>
               <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="fmSetRange(1,150)">ถึง st150</button>
               <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,200)">ถึง st200</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,300)">ถึง st300</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="fmSetRange(1,444)">ถึง st444</button>
+              <button class="small ghost" style="margin:0;padding:3px 8px;font-size:11px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:700" onclick="fmSetRange(1,999)" title="วิ่งยาวจนสุดด่านล่าสุดของเซิร์ฟเวอร์อัตโนมัติ">🔥 ตันสุด (999)</button>
             </div>
           </div>
           <input id="fm-start" type="hidden" value="1">
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <div style="flex:1;min-width:110px">
-              <label>ด่านเป้าหมาย (150 = st150)</label>
-              <input id="fm-end" type="number" min="1" max="444" value="150">
+              <label>ด่านเป้าหมาย (999 = ตันสุด)</label>
+              <input id="fm-end" type="number" min="1" max="999" value="150">
             </div>
-            <div style="flex:1;min-width:110px">
-              <label title="หยุดลงด่านอัตโนมัติเมื่อถึง LV นี้ (0 = ไม่จำกัด)">เพดาน LV (0 = ไม่จำกัด)</label>
-              <input id="fm-max-lv" type="number" min="0" max="200" value="80">
+            <div style="flex:1;min-width:125px">
+              <label title="หยุดลงด่านอัตโนมัติเมื่อถึง LV นี้ (0 = ไม่จำกัด · ป้าย M≈100 · SM≈199 · U≈298)">เพดาน LV (0=ไม่จำกัด · U≈298+)</label>
+              <input id="fm-max-lv" type="number" min="0" max="999" value="80">
             </div>
             <div style="flex:1;min-width:110px">
               <label>Workers (1–128)</label>
@@ -822,9 +825,13 @@
               <input type="checkbox" id="fm-rename" checked><i></i>
               <span>ตั้งชื่อไฟล์ {Lv}Lv_{Rb}Rb_ชื่อเดิม</span>
             </label>
-            <label class="sw" style="grid-column:span 2" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อวิ่งหลายไฟล์พร้อมกันเร็วสุด">
+            <label class="sw" title="เมื่อถึงด่านสุดท้าย/ตันสุดแล้วยังไม่ถึงเพดาน LV ให้วนตีด่านสูงสุดซ้ำจนครบเพดาน LV หรือขนนกหมด (เหมาะทำไก่บี้ป้าย M/SM/U)">
+              <input type="checkbox" id="fm-repeat-max"><i></i>
+              <span>🔥 วนบี้ด่านสูงสุดต่อจนครบ LV/ขนนกหมด (ป้าย U)</span>
+            </label>
+            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อวิ่งหลายไฟล์พร้อมกันเร็วสุด">
               <input type="checkbox" id="fm-proxy-pool"><i></i>
-              <span>ใช้ Proxy Pool (bin/proxy.txt) — วิ่งพร้อมกันหลายสิบไอดีได้</span>
+              <span>ใช้ Proxy Pool (bin/proxy.txt) — วิ่งหลายสิบไอดีพร้อมกัน</span>
             </label>
           </div>
         </div>
@@ -2888,8 +2895,9 @@ const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-
 const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-per','xg-pay','xg-workers','xg-keep-rolling',
                  'xg-claim-first','xg-proxy-pool','xg-hit-only'];
-const FM_IDS  = ['fm-start','fm-end','fm-workers','fm-fill-team5',
-                 'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-proxy-pool'];
+const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode',
+                 'fm-special-quest','fm-upgrade-mineral','fm-fill-team5',
+                 'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-repeat-max','fm-proxy-pool'];
 function settingsSave(){
   try{
     const dump = _collectAllSettings();
@@ -4458,13 +4466,14 @@ async function fmHandleFiles(files){
 
 async function fmStartRun(rerunAll){
   const st = document.getElementById('fm-status');
-  const startStage = Math.max(1, Math.min(444, parseInt(document.getElementById('fm-start')?.value || '1', 10) || 1));
-  const endStage = Math.max(startStage, Math.min(444, parseInt(document.getElementById('fm-end')?.value || '150', 10) || 150));
+  const startStage = Math.max(1, Math.min(999, parseInt(document.getElementById('fm-start')?.value || '1', 10) || 1));
+  const rawEnd = parseInt(document.getElementById('fm-end')?.value || '150', 10);
+  const endStage = (!rawEnd || rawEnd <= 0) ? 999 : Math.max(startStage, Math.min(999, rawEnd));
   const payload = {
     workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fm-workers')?.value || '10', 10) || 10)),
     start_stage: startStage,
     end_stage: endStage,
-    max_level: Math.max(0, Math.min(200, parseInt(document.getElementById('fm-max-lv')?.value || '80', 10) || 0)),
+    max_level: Math.max(0, Math.min(999, parseInt(document.getElementById('fm-max-lv')?.value || '0', 10) || 0)),
     team_mode: document.getElementById('fm-team-mode')?.value || 'high_first',
     do_special_quest: !!document.getElementById('fm-special-quest')?.checked,
     upgrade_mineral: !!document.getElementById('fm-upgrade-mineral')?.checked,
@@ -4472,6 +4481,7 @@ async function fmStartRun(rerunAll){
     skip_cleared: !!document.getElementById('fm-skip-cleared')?.checked,
     auto_giftbox: !!document.getElementById('fm-auto-giftbox')?.checked,
     rename_xml: !!document.getElementById('fm-rename')?.checked,
+    repeat_max_stage: !!document.getElementById('fm-repeat-max')?.checked,
     use_proxy_pool: !!document.getElementById('fm-proxy-pool')?.checked,
     rerun_all: !!rerunAll,
   };

@@ -4496,8 +4496,10 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
 
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
-    start_stage = max(1, min(444, int(opts.get("start_stage") or 1)))
-    end_stage = max(start_stage, min(444, int(opts.get("end_stage") or 150)))
+    start_stage = max(1, min(999, int(opts.get("start_stage") or 1)))
+    raw_end = int(opts.get("end_stage") if opts.get("end_stage") is not None else 150)
+    end_stage = 999 if raw_end <= 0 else max(start_stage, min(999, raw_end))
+    repeat_max_stage = bool(opts.get("repeat_max_stage", False))
     skip_cleared = bool(opts.get("skip_cleared", True))
     fill_team5 = bool(opts.get("fill_team5", True))
     team_mode = str(opts.get("team_mode") or "low_first")
@@ -4661,69 +4663,59 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             "error": "",
         })
 
-        # Step 3: Farm stages sequentially up to end_stage (respecting max_level if set)
+        # Step 3: Farm stages sequentially up to end_stage (auto-stopping cleanly at server max stage)
         n = cur_n
         giftbox_refilled = False
         cleared_this_run: set[int] = set()
         stepped_back: set[int] = set()
-        while n <= end_stage and not stop_reason:
-            if stop_ev is not None and stop_ev.is_set():
-                stop_reason = "stopped"
-                break
-            if max_level > 0 and cur_level >= max_level:
-                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดลงด่านเพื่อไม่ให้เวลเกิน")
-                break
-            sc = f"st{n:02d}"
+
+        def _play_stage_once(stage_no: int, is_progression: bool) -> str:
+            nonlocal cur_level, cur_ruby, cur_last, effective_cleared, stages_done, giftbox_refilled
+            sc_code = f"st{stage_no:02d}"
             t_st = time.time()
-            try:
-                out = _call_with_retry(
-                    lambda _sc=sc: api.stage_win(
-                        _sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid,
-                    ),
-                    sc,
-                )
-            except ApiError as exc:
-                ecode = str(exc.code)
-                # Tutorial START not yet done on fresh account -> clear tutorial st01 once then retry
-                if n == 1 and ecode in ("102201", "102001", "102100", "100400"):
-                    try:
+            while True:
+                try:
+                    out = _call_with_retry(
+                        lambda _sc=sc_code: api.stage_win(
+                            _sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid,
+                        ),
+                        sc_code,
+                    )
+                    break
+                except ApiError as exc:
+                    ecode = str(exc.code)
+                    emsg = str(exc).lower()
+                    if stage_no == 1 and ecode in ("102201", "102001", "102100", "100400"):
                         api.stage_win("st01", tutorial_type="START", wait_sec=0, rsn=rsn, uid=uid)
                         out = _call_with_retry(
                             lambda: api.stage_win("st01", team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid),
                             "st01_retry",
                         )
-                    except Exception as exc2:
-                        raise exc2
-                elif ecode == "102201" and n > 1 and (n - 1) not in cleared_this_run and n not in stepped_back:
-                    # Fallback safety net: if stage is still locked, step back and clear the prior stage first
-                    stepped_back.add(n)
-                    if (effective_cleared + 1) < n:
-                        n = max(1, effective_cleared + 1)
-                    else:
-                        n = n - 1
-                        effective_cleared = min(effective_cleared, n - 1)
-                    total_to_run = max(stages_done, stages_done + (end_stage - n + 1))
-                    _farm_log(f"↩ [{short_tag}] {sc} ยังไม่ปลดล็อก (102201) — ถอยไปเคลียร์ st{n:02d} ก่อน")
-                    continue
-                elif ecode in ("102101", "102102", "102003", "100501") or "heart" in str(exc).lower():
-                    # Out of feathers/hearts -> try claiming giftbox once then retry stage
-                    if auto_giftbox and not giftbox_refilled:
-                        giftbox_refilled = True
-                        _farm_log(f"🪶 [{short_tag}] ขนนกหมดที่ {sc} — เติมจากกล่องจดหมาย...")
-                        for box in ("gift", "friendship"):
-                            try:
-                                api.giftbox_receive_all(box)
-                            except Exception:
-                                pass
-                        continue
-                    stop_reason = f"ขนนกหมดที่ {sc}"
-                    _farm_log(f"⏸ [{short_tag}] {stop_reason}")
-                    break
-                else:
+                        break
+                    if ecode in ("102101", "102102", "102003", "100501") or "heart" in emsg:
+                        if auto_giftbox and not giftbox_refilled:
+                            giftbox_refilled = True
+                            _farm_log(f"🪶 [{short_tag}] ขนนกหมดที่ {sc_code} — เติมจากกล่องจดหมาย...")
+                            for box in ("gift", "friendship"):
+                                try:
+                                    api.giftbox_receive_all(box)
+                                except Exception:
+                                    pass
+                            continue
+                        return "no_hearts"
+                    if ecode == "102201" and is_progression and stage_no > 1:
+                        if (stage_no - 1) not in cleared_this_run and stage_no not in stepped_back and effective_cleared < (stage_no - 1):
+                            return "step_back"
+                        return "server_max"
+                    if is_progression and stage_no > 1 and (
+                        ecode in ("102001", "100400", "102202", "404", "400")
+                        or any(k in emsg for k in ("not found", "invalid", "not exist", "stage"))
+                    ):
+                        return "server_max"
                     raise
 
             sm = runner._summarize_stage_win(out)
-            cleared_this_run.add(n)
+            cleared_this_run.add(stage_no)
             stages_done += 1
             if isinstance(sm.get("level"), int):
                 cur_level = sm["level"]
@@ -4733,22 +4725,71 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 cur_last = str(sm["last_stage"])
                 effective_cleared = max(effective_cleared, _farm_stage_num(cur_last))
             else:
-                cur_last = sc
-                effective_cleared = max(effective_cleared, n)
+                cur_last = sc_code
+                effective_cleared = max(effective_cleared, stage_no)
             giftbox_refilled = False
 
-            _farm_log(f"🐔 [{short_tag}] {sc} ✔ ({stages_done}/{total_to_run}) · LV {cur_level} · ~{cur_ruby if cur_ruby is not None else '?'} Rb ({time.time()-t_st:.1f}s)")
+            tag_ico = "🐔" if is_progression else "🔥"
+            tot_disp = total_to_run if (is_progression and end_stage < 999) else stages_done
+            _farm_log(f"{tag_ico} [{short_tag}] {sc_code} ✔ ({stages_done}/{tot_disp}) · LV {cur_level} · ~{cur_ruby if cur_ruby is not None else '?'} Rb ({time.time()-t_st:.1f}s)")
             _farm_db_update(fid, {
                 "status": "running",
                 "level": cur_level,
                 "ruby": cur_ruby,
                 "last_stage": cur_last,
-                "current_stage": sc,
+                "current_stage": sc_code,
                 "stages_done": stages_done,
-                "stages_total": total_to_run,
+                "stages_total": max(stages_done, total_to_run if end_stage < 999 else stages_done),
                 "elapsed_ms": int((time.time() - t0) * 1000),
             })
+            return "ok"
+
+        while n <= end_stage and not stop_reason:
+            if stop_ev is not None and stop_ev.is_set():
+                stop_reason = "stopped"
+                break
+            if max_level > 0 and cur_level >= max_level:
+                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดลงด่านเพื่อไม่ให้เวลเกิน")
+                break
+            res_st = _play_stage_once(n, is_progression=True)
+            if res_st == "step_back":
+                stepped_back.add(n)
+                if (effective_cleared + 1) < n:
+                    n = max(1, effective_cleared + 1)
+                else:
+                    n = n - 1
+                    effective_cleared = min(effective_cleared, n - 1)
+                total_to_run = max(stages_done, stages_done + (end_stage - n + 1))
+                _farm_log(f"↩ [{short_tag}] st{n:02d} ยังไม่ปลดล็อก (102201) — ถอยไปเคลียร์ก่อน")
+                continue
+            if res_st == "server_max":
+                total_to_run = stages_done
+                _farm_log(f"🏁 [{short_tag}] ถึงด่านล่าสุด/ตันสุดของเกมแล้วที่ {cur_last or f'st{effective_cleared:02d}'}")
+                break
+            if res_st == "no_hearts":
+                stop_reason = f"ขนนกหมดที่ st{n:02d}"
+                _farm_log(f"⏸ [{short_tag}] {stop_reason}")
+                break
             n += 1
+
+        if repeat_max_stage and not stop_reason and effective_cleared >= 1 and (max_level == 0 or cur_level < max_level):
+            rep_no = effective_cleared
+            _farm_log(f"🔥 [{short_tag}] วนบี้ด่านสูงสุด st{rep_no:02d} ต่อเพื่อดัน LV (ปัจจุบัน {cur_level}/{max_level or '∞'})...")
+            for _rep in range(5000):
+                if stop_ev is not None and stop_ev.is_set():
+                    stop_reason = "stopped"
+                    break
+                if max_level > 0 and cur_level >= max_level:
+                    _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — จบการวนบี้")
+                    break
+                res_rep = _play_stage_once(rep_no, is_progression=False)
+                if res_rep == "no_hearts":
+                    stop_reason = f"ขนนกหมดขณะวนบี้ st{rep_no:02d}"
+                    _farm_log(f"⏸ [{short_tag}] {stop_reason}")
+                    break
+            total_to_run = stages_done
+        elif end_stage >= 999 and not stop_reason:
+            total_to_run = stages_done
 
         # Step 4: Claim ALL rewards after reaching target stage
         # (Popup -> Missions [up to 3 chained passes] -> 7-Day -> Giftbox)
@@ -7440,17 +7481,19 @@ class Handler(BaseHTTPRequestHandler):
             workers = max(1, min(128, int(body.get("workers") or 5)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
-            start_stage = max(1, min(444, int(body.get("start_stage") or 1)))
-            end_stage = max(start_stage, min(444, int(body.get("end_stage") or 150)))
+            start_stage = max(1, min(999, int(body.get("start_stage") or 1)))
+            raw_end = int(body.get("end_stage") if body.get("end_stage") is not None else 150)
+            end_stage = 999 if raw_end <= 0 else max(start_stage, min(999, raw_end))
             opts = {
                 "start_stage": start_stage,
                 "end_stage": end_stage,
+                "repeat_max_stage": bool(body.get("repeat_max_stage", False)),
                 "skip_cleared": bool(body.get("skip_cleared", True)),
                 "fill_team5": bool(body.get("fill_team5", True)),
                 "team_mode": str(body.get("team_mode") or "high_first"),
                 "do_special_quest": bool(body.get("do_special_quest", True)),
                 "upgrade_mineral": bool(body.get("upgrade_mineral", True)),
-                "max_level": max(0, min(200, int(body.get("max_level") or 0))),
+                "max_level": max(0, min(999, int(body.get("max_level") or 0))),
                 "auto_giftbox": bool(body.get("auto_giftbox", True)),
                 "rename_xml": bool(body.get("rename_xml", True)),
                 "wait_sec": max(0, min(10, int(body.get("wait_sec") or 0))),
