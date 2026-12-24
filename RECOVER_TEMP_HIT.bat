@@ -1171,50 +1171,124 @@ if ($isAdmin -and $hasMft -and -not $env:LEONARD_NO_CARVE) {
 }
 
 # ------------------------------------------------------------
-# Build unified ALL_HIT_READY + ALL_JSON_READY + RECOVERY_REPORT.txt
+# Build unified ALL_HIT_READY (sorted by hero folder) + ALL_JSON_READY + RECOVERY_REPORT.txt
 # ------------------------------------------------------------
 $total = $preTotal + $stats.mft_files + $stats.logfile_files + $stats.carved_files + $stats.pagefile_files
-if ($total -gt 0) {
-    $readyXmlDir = Join-Path $outRoot 'ALL_HIT_READY'
-    $readyJsonDir = Join-Path $outRoot 'ALL_JSON_READY'
-    $seenReady = New-Object 'System.Collections.Generic.HashSet[string]'
-    $readyXmlCount = 0
-    $readyJsonCount = 0
-    $sha = [Security.Cryptography.SHA256]::Create()
+$readyXmlDir = Join-Path $outRoot 'ALL_HIT_READY'
+$readyJsonDir = Join-Path $outRoot 'ALL_JSON_READY'
+$readyXmlCount = 0
+$readyJsonCount = 0
 
+if ($total -gt 0 -or (Test-Path -LiteralPath $outRoot)) {
     $allOutFiles = Get-ChildItem -LiteralPath $outRoot -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
         (-not $_.FullName.StartsWith($readyXmlDir + '\', [StringComparison]::OrdinalIgnoreCase)) -and
-        (-not $_.FullName.StartsWith($readyJsonDir + '\', [StringComparison]::OrdinalIgnoreCase))
+        (-not $_.FullName.StartsWith($readyJsonDir + '\', [StringComparison]::OrdinalIgnoreCase)) -and
+        ($_.Extension -in @('.xml', '.json'))
     }
-    $ordered = $allOutFiles | Sort-Object @{Expression={ $_.Name.StartsWith('carved_') -or $_.Name.StartsWith('logfile_') -or $_.Name.StartsWith('pagefile_') -or $_.Name.StartsWith('hiberfil_') }}, FullName
-    foreach ($f in $ordered) {
-        if ($f.Extension -notin @('.xml', '.json')) { continue }
-        try {
-            $bytes = [IO.File]::ReadAllBytes($f.FullName)
-            $hashHex = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
-            if (-not $seenReady.Add($hashHex)) { continue }
-            $txt = [Text.Encoding]::UTF8.GetString($bytes)
-            if ($f.Extension -eq '.xml' -and $txt.Contains('_ENC_LF_AC_KEY')) {
-                if (Copy-SafeFile $f.FullName (Join-Path $readyXmlDir $f.Name)) { $readyXmlCount++ }
-            } elseif ($f.Extension -eq '.json' -and ($txt.Contains('refresh_user_token') -or $txt.Contains('"LF_AC"'))) {
-                if (Copy-SafeFile $f.FullName (Join-Path $readyJsonDir $f.Name)) { $readyJsonCount++ }
-            }
-        } catch {}
-    }
+    if ($allOutFiles) {
+        if (Test-Path -LiteralPath $readyXmlDir) { Remove-Item -LiteralPath $readyXmlDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $readyJsonDir) { Remove-Item -LiteralPath $readyJsonDir -Recurse -Force -ErrorAction SilentlyContinue }
 
-    $reportPath = Join-Path $outRoot 'RECOVERY_REPORT.txt'
-    $rep = New-Object System.Collections.Generic.List[string]
-    $rep.Add(('LEONARD Recovery Report - ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
-    $rep.Add(('Unique usable HIT XMLs (ALL_HIT_READY)  : ' + $readyXmlCount))
-    $rep.Add(('Unique usable JSONs    (ALL_JSON_READY) : ' + $readyJsonCount))
-    $rep.Add(('MFT matched=' + $mftMatched + ', recovered=' + $stats.mft_files + ', TRIMmed/overwritten=' + $mftWiped))
-    $rep.Add(('Carved free-space=' + $stats.carved_files + ', $LogFile=' + $stats.logfile_files + ', swap/hiberfil=' + $stats.pagefile_files))
-    $rep.Add('')
-    $dirs = Get-ChildItem -LiteralPath $outRoot -Recurse -File -ErrorAction SilentlyContinue | Group-Object DirectoryName | Sort-Object Count -Descending
-    foreach ($g in $dirs) {
-        $rep.Add(($g.Count.ToString().PadLeft(6) + '  ' + $g.Name))
+        $seenReady = New-Object 'System.Collections.Generic.HashSet[string]'
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $devToHero = @{}
+
+        function Get-HeroFolderFromName([string]$fname) {
+            $stem = [IO.Path]::GetFileNameWithoutExtension($fname)
+            if ($stem -match '^(carved|logfile|pagefile|hiberfil|swapfile)_') { return '' }
+            if ($stem.EndsWith('_LINE_COCOS_PREF_KEY', [StringComparison]::OrdinalIgnoreCase)) {
+                $stem = $stem.Substring(0, $stem.Length - '_LINE_COCOS_PREF_KEY'.Length)
+            }
+            $idxBr = $stem.IndexOf('[')
+            $prefix = if ($idxBr -ge 0) { $stem.Substring(0, $idxBr) } else { $stem }
+            $prefix = $prefix.Trim('+', '_', '-', ' ')
+            if (-not $prefix) { return '' }
+            if ($prefix -match '^(rr|t|guest|chk|mft)_') { return '' }
+            if ($prefix.StartsWith('HIT_', [StringComparison]::OrdinalIgnoreCase)) { $prefix = $prefix.Substring(4) }
+            $parts = @()
+            foreach ($p in ($prefix -split '\+')) {
+                $tp = $p.Trim(' ', '_', '-')
+                if ($tp -and $tp.ToUpperInvariant() -ne 'HIT') { $parts += $tp }
+            }
+            if ($parts.Count -eq 0) { return '' }
+            $slug = ($parts -join '+') -replace '[\\/:*?"<>|]', '_'
+            return $slug
+        }
+
+        $ordered = $allOutFiles | Sort-Object @{Expression={ $_.Name -match '^(carved|logfile|pagefile|hiberfil|swapfile)_' }}, FullName
+
+        # First pass: collect JSONs and build device_id -> hero folder map
+        foreach ($f in $ordered) {
+            if ($f.Extension -ne '.json') { continue }
+            try {
+                $bytes = [IO.File]::ReadAllBytes($f.FullName)
+                $txt = [Text.Encoding]::UTF8.GetString($bytes)
+                if (-not ($txt.Contains('refresh_user_token') -or $txt.Contains('"LF_AC"'))) { continue }
+                try {
+                    $j = $txt | ConvertFrom-Json -ErrorAction Stop
+                    $did = [string]($j.device_id)
+                    if (-not $did -and $j.cookies -and $j.cookies.udid) { $did = [string]$j.cookies.udid }
+                    if ($did -and $j.matched_heroes -and $j.matched_heroes.Count -gt 0) {
+                        $hNames = @()
+                        foreach ($mh in $j.matched_heroes) {
+                            $hn = if ($mh -is [string]) { $mh } else { [string]$mh.name }
+                            if ($hn -and ($hNames -notcontains $hn)) { $hNames += $hn }
+                        }
+                        if ($hNames.Count -gt 0) {
+                            $devToHero[$did] = (($hNames -join '+') -replace '[\\/:*?"<>|]', '_')
+                        }
+                    }
+                } catch {}
+                $hashHex = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
+                if ($seenReady.Add('J:' + $hashHex)) {
+                    if (Copy-SafeFile $f.FullName (Join-Path $readyJsonDir $f.Name)) { $readyJsonCount++ }
+                }
+            } catch {}
+        }
+
+        # Second pass: organize XMLs into hero folders (like lgrgs_api/accounts/HIT/<HeroFolder>/)
+        foreach ($f in $ordered) {
+            if ($f.Extension -ne '.xml') { continue }
+            try {
+                $bytes = [IO.File]::ReadAllBytes($f.FullName)
+                $txt = [Text.Encoding]::UTF8.GetString($bytes)
+                if (-not $txt.Contains('_ENC_LF_AC_KEY')) { continue }
+                $hashHex = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
+                if (-not $seenReady.Add('X:' + $hashHex)) { continue }
+
+                $heroFolder = Get-HeroFolderFromName $f.Name
+                if (-not $heroFolder -and $txt -match 'name="_DEVICE_UUID_KEY">([^<]+)</string>') {
+                    $xmlDid = $Matches[1].Trim()
+                    if ($devToHero.ContainsKey($xmlDid)) {
+                        $heroFolder = $devToHero[$xmlDid]
+                    }
+                }
+                if (-not $heroFolder) {
+                    if ($f.Name -match '^(carved|logfile|pagefile|hiberfil|swapfile)_') {
+                        $heroFolder = '_CARVED_NO_NAME'
+                    } else {
+                        $heroFolder = '_GUEST_NO_HERO'
+                    }
+                }
+                $dest = Join-Path (Join-Path $readyXmlDir $heroFolder) $f.Name
+                if (Copy-SafeFile $f.FullName $dest) { $readyXmlCount++ }
+            } catch {}
+        }
+
+        $reportPath = Join-Path $outRoot 'RECOVERY_REPORT.txt'
+        $rep = New-Object System.Collections.Generic.List[string]
+        $rep.Add(('LEONARD Recovery Report - ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
+        $rep.Add(('Unique usable HIT XMLs (ALL_HIT_READY)  : ' + $readyXmlCount))
+        $rep.Add(('Unique usable JSONs    (ALL_JSON_READY) : ' + $readyJsonCount))
+        $rep.Add(('MFT matched=' + $mftMatched + ', recovered=' + $stats.mft_files + ', TRIMmed/overwritten=' + $mftWiped))
+        $rep.Add(('Carved free-space=' + $stats.carved_files + ', $LogFile=' + $stats.logfile_files + ', swap/hiberfil=' + $stats.pagefile_files))
+        $rep.Add('')
+        $dirs = Get-ChildItem -LiteralPath $readyXmlDir -Recurse -File -ErrorAction SilentlyContinue | Group-Object DirectoryName | Sort-Object Count -Descending
+        foreach ($g in $dirs) {
+            $rep.Add(($g.Count.ToString().PadLeft(6) + '  ' + $g.Name))
+        }
+        [IO.File]::WriteAllLines($reportPath, $rep, [Text.Encoding]::UTF8)
     }
-    [IO.File]::WriteAllLines($reportPath, $rep, [Text.Encoding]::UTF8)
 }
 
 Write-Host ''
@@ -1230,7 +1304,7 @@ Write-Host ('  Raw Cluster Carve    : ' + $stats.carved_files) -ForegroundColor 
 Write-Host ('  Swap / Hiberfil      : ' + $stats.pagefile_files) -ForegroundColor Green
 Write-Host '============================================================' -ForegroundColor Cyan
 
-if ($total -gt 0) {
+if ($total -gt 0 -or $readyXmlCount -gt 0 -or $readyJsonCount -gt 0) {
     Write-Host ''
     Write-Host ('[OK] Total unique usable XML -> ' + $readyXmlCount + ' in ' + $readyXmlDir) -ForegroundColor Green
     if ($readyJsonCount -gt 0) {
