@@ -234,7 +234,13 @@
         style="cursor:pointer;font-size:11.5px;font-weight:700;padding:3px 10px;letter-spacing:.03em;margin-right:6px">
     proxy: …
   </span>
+  <span id="sync-pill" class="pill" title="คลิกเพื่อตั้งค่า เครื่องหลักรอรับ HIT / เครื่องลูกส่ง HIT"
+        onclick="openSyncModal()"
+        style="cursor:pointer;font-size:11.5px;font-weight:700;padding:3px 10px;letter-spacing:.03em;margin-right:6px">
+    hub: off
+  </span>
   <button class="small ghost" style="margin:0 6px 0 0" onclick="openProxyModal()" title="กรอก / วางรายการ Proxy เพื่อดึงมาใช้งาน">🌐 กรอก Proxy</button>
+  <button class="small ghost" style="margin:0 6px 0 0" onclick="openSyncModal()" title="ตั้งค่ารับ/ส่งไฟล์ HIT ข้ามเครื่อง (.exe หลายเครื่องส่งเข้าเครื่องหลัก)">📡 Hub รับ/ส่ง</button>
   <button class="small ghost" style="margin:0 6px 0 0" onclick="serverStatePull(true)" title="ดึงการตั้งค่าตู้, ฮีโร่เป้าหมาย และสวิตช์ทั้งหมดมาจากพอร์ต 8770">📥 ซิงค์ตู้ 8770</button>
   <span class="user-chip"><span class="user-dot"></span>guest_factory</span>
   <button class="small ghost" onclick="loadAll()">↻ refresh</button>
@@ -1537,6 +1543,107 @@
       <span style="flex:1"></span>
       <button class="small ghost" style="margin:0" onclick="closeProxyModal()">ปิด</button>
       <button class="small" style="margin:0" onclick="saveProxyModal()">💾 บันทึก & ใช้งานทันที</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="sync-modal">
+  <div class="mbox" style="max-width:780px">
+    <div class="mhead">
+      <h3>📡 HIT Sync Hub (เครื่องหลักรอรับ / เครื่องลูกส่งอัตโนมัติ)</h3>
+      <span id="sync-modal-badge" class="pill" style="font-size:11px">off</span>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeSyncModal()">✕</button>
+    </div>
+    <div class="mbody" style="display:flex;flex-direction:column;gap:12px">
+      <div class="row">
+        <div>
+          <label>บทบาทของเครื่องนี้</label>
+          <select id="sync-mode" onchange="onSyncModeChange()">
+            <option value="off">ปิดใช้งาน (Off)</option>
+            <option value="receiver">📥 เครื่องหลัก — รอรับ HIT จากเครื่องอื่นมากองรวมกันที่นี่</option>
+            <option value="sender">📤 เครื่องลูก (.exe) — ส่ง HIT ไปหาเครื่องหลักอัตโนมัติ</option>
+            <option value="both">🔁 ทั้งรับและส่ง (Receiver + Sender)</option>
+          </select>
+        </div>
+        <div>
+          <label>ชื่อเครื่องนี้ (แสดงใน log เครื่องหลัก)</label>
+          <input id="sync-worker-name" placeholder="เช่น PC-01, Worker-A">
+        </div>
+      </div>
+
+      <div id="sync-recv-box" style="border:1px solid #334155;border-radius:8px;padding:10px;background:rgba(15,23,42,.35)">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <strong style="font-size:13px">📥 ตั้งค่าเครื่องหลัก (Receiver)</strong>
+          <span id="sync-recv-state" class="muted" style="font-size:12px"></span>
+          <span style="flex:1"></span>
+          <button type="button" class="small ghost" style="margin:0" onclick="openSyncFirewall()">🛡 เปิด Firewall Port</button>
+        </div>
+        <div class="row">
+          <div>
+            <label>พอร์ตรอรับ (TCP Port — เว็บหลังบ้านยังอยู่ 8770 ส่วนตัว)</label>
+            <input id="sync-recv-port" type="number" min="1" max="65535" value="8788">
+          </div>
+          <div>
+            <label>Secret Token (ไม่บังคับ — ตั้งให้ตรงกันทั้งเครื่องหลัก/ลูก)</label>
+            <input id="sync-recv-token" placeholder="ว่างไว้ = ไม่เช็ค token">
+          </div>
+          <div>
+            <label>โฟลเดอร์ปลายทาง</label>
+            <select id="sync-recv-subbucket">
+              <option value="hit">รวมเข้า HIT/&lt;ชื่อตัว&gt;/ (แนะนำ — กรองและดูรวมที่แท็บหลัก)</option>
+              <option value="by_bucket">แยก HIT/ และ XML_GACHA/HIT/ ตามต้นทาง</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:8px">
+          <label>IP / URL สำหรับนำไปกรอกที่เครื่องลูก (รองรับ LAN &amp; Radmin VPN)</label>
+          <div id="sync-urls-box" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px"></div>
+        </div>
+      </div>
+
+      <div id="sync-send-box" style="border:1px solid #334155;border-radius:8px;padding:10px;background:rgba(15,23,42,.35)">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <strong style="font-size:13px">📤 ตั้งค่าเครื่องลูก (Sender)</strong>
+          <span id="sync-queue-badge" class="muted" style="font-size:12px">คิวรอส่ง: 0</span>
+          <span style="flex:1"></span>
+          <button type="button" class="small ghost" style="margin:0" onclick="testSyncConn()">🔌 ทดสอบเชื่อมต่อ</button>
+          <button type="button" class="small ghost" style="margin:0" onclick="pushAllSyncHits()">📤 ส่ง HIT ที่มีตอนนี้ทั้งหมด</button>
+          <button type="button" class="small danger" style="margin:0" onclick="clearSyncQueue()">🗑 ล้างคิว</button>
+        </div>
+        <div class="row">
+          <div style="flex:2">
+            <label>URL เครื่องหลัก (เช่น http://26.x.x.x:8788 หรือ http://192.168.1.50:8788)</label>
+            <input id="sync-target-url" placeholder="http://26.x.x.x:8788">
+          </div>
+          <div>
+            <label>Secret Token เครื่องหลัก</label>
+            <input id="sync-target-token" placeholder="ตรงกับเครื่องหลัก">
+          </div>
+        </div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;font-size:12.5px">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+            <input type="checkbox" id="sync-auto-send" checked style="width:auto"> ส่งอัตโนมัติทันทีทุกครั้งที่ได้ HIT (Reroll &amp; สุ่มจาก XML)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+            <input type="checkbox" id="sync-delete-after" style="width:auto"> ลบ HIT จากเครื่องลูกหลังส่งถึงเครื่องหลักสำเร็จ (200 OK)
+          </label>
+        </div>
+      </div>
+
+      <div style="border:1px solid #334155;border-radius:8px;padding:8px 10px;background:#0b1220">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-bottom:4px">
+          <span id="sync-stats-line" class="muted">รับแล้ว 0 · ซ้ำ 0 · ส่งแล้ว 0 · ค้างคิว 0</span>
+          <span id="sync-status-msg" class="muted"></span>
+        </div>
+        <div id="sync-recent-list" style="max-height:140px;overflow:auto;font-family:monospace;font-size:11.5px;line-height:1.5;color:#cbd5e1"></div>
+      </div>
+    </div>
+    <div class="mfoot">
+      <button class="small ghost" style="margin:0" onclick="loadSyncModal()">↻ รีเฟรช</button>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeSyncModal()">ปิด</button>
+      <button class="small" style="margin:0" onclick="saveSyncModal()">💾 บันทึก &amp; เริ่มใช้งาน</button>
     </div>
   </div>
 </div>
@@ -3216,6 +3323,204 @@ async function clearProxyModal(){
   const ta = document.getElementById('px-text');
   if (ta) ta.value = '';
   await saveProxyModal();
+}
+
+let _lastSyncRecvCount = -1;
+let _syncPollTimer = null;
+
+function onSyncModeChange(){
+  const m = document.getElementById('sync-mode')?.value || 'off';
+  const rb = document.getElementById('sync-recv-box');
+  const sb = document.getElementById('sync-send-box');
+  if (rb) rb.style.opacity = (m === 'receiver' || m === 'both') ? '1' : '.55';
+  if (sb) sb.style.opacity = (m === 'sender' || m === 'both') ? '1' : '.55';
+}
+
+function renderSyncStatus(r, keepInputs){
+  if (!r || !r.ok) return;
+  const cfg = r.config || {};
+  const recv = r.receiver || {};
+  const st = r.stats || {};
+  const pill = document.getElementById('sync-pill');
+  const badge = document.getElementById('sync-modal-badge');
+  const mode = cfg.mode || 'off';
+  let pillTxt = 'hub: off';
+  let pillBg = '#1e293b', pillCol = '#94a3b8';
+  if (mode === 'receiver'){
+    pillTxt = recv.running ? `hub: รับ :${recv.port} (${st.received||0})` : `hub: รับ (err)`;
+    pillBg = recv.running ? '#064e3b' : '#7f1d1d';
+    pillCol = recv.running ? '#6ee7b7' : '#fca5a5';
+  } else if (mode === 'sender'){
+    pillTxt = `hub: ส่ง (${st.sent||0}${r.queue_count?` · คิว ${r.queue_count}`:''})`;
+    pillBg = '#1e3a8a'; pillCol = '#93c5fd';
+  } else if (mode === 'both'){
+    pillTxt = `hub: รับ:${recv.port}(${st.received||0})/ส่ง(${st.sent||0})`;
+    pillBg = '#312e81'; pillCol = '#c4b5fd';
+  }
+  if (pill){
+    pill.textContent = pillTxt;
+    pill.style.background = pillBg;
+    pill.style.color = pillCol;
+  }
+  if (badge){
+    badge.textContent = pillTxt;
+    badge.style.background = pillBg;
+    badge.style.color = pillCol;
+  }
+
+  if (!keepInputs){
+    const setVal = (id, v)=>{ const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    const setChk = (id, v)=>{ const el = document.getElementById(id); if (el) el.checked = !!v; };
+    setVal('sync-mode', mode);
+    setVal('sync-worker-name', cfg.worker_name || '');
+    setVal('sync-recv-port', cfg.recv_port || 8788);
+    setVal('sync-recv-token', cfg.recv_token || '');
+    setVal('sync-recv-subbucket', cfg.recv_subbucket || 'hit');
+    setVal('sync-target-url', cfg.target_url || '');
+    setVal('sync-target-token', cfg.target_token || '');
+    setChk('sync-auto-send', cfg.auto_send !== false);
+    setChk('sync-delete-after', !!cfg.delete_after_send);
+    onSyncModeChange();
+  }
+
+  const rs = document.getElementById('sync-recv-state');
+  if (rs){
+    if (recv.running) rs.innerHTML = `<span style="color:#6ee7b7">● กำลังเปิดรับ 0.0.0.0:${recv.port}</span>`;
+    else if (recv.error) rs.innerHTML = `<span style="color:#fca5a5">✕ ${recv.error}</span>`;
+    else rs.textContent = 'ปิดรับอยู่';
+  }
+  const qb = document.getElementById('sync-queue-badge');
+  if (qb) qb.textContent = `คิวรอส่ง: ${r.queue_count || 0}`;
+
+  const ubox = document.getElementById('sync-urls-box');
+  if (ubox){
+    const urls = r.urls || [];
+    if (!urls.length){
+      ubox.innerHTML = '<span class="muted" style="font-size:12px">ไม่พบ LAN/VPN IP</span>';
+    } else {
+      ubox.innerHTML = urls.map(u =>
+        `<button type="button" class="small ghost" style="margin:0;font-family:monospace;font-size:11.5px" onclick="navigator.clipboard?.writeText('${u.url}');setSyncMsg('คัดลอก ${u.url} แล้ว')">📋 ${u.label}: ${u.url}</button>`
+      ).join('');
+    }
+  }
+
+  const sline = document.getElementById('sync-stats-line');
+  if (sline){
+    sline.textContent = `รับแล้ว ${st.received||0} (ซ้ำ ${st.received_dup||0}) · ส่งแล้ว ${st.sent||0} (ซ้ำ ${st.sent_dup||0}) · ค้างคิว ${r.queue_count||0}${st.last_error ? ' · Err: ' + st.last_error : ''}`;
+  }
+  const rlist = document.getElementById('sync-recent-list');
+  if (rlist){
+    const rec = r.recent || [];
+    rlist.innerHTML = rec.length
+      ? rec.map(x => {
+          const arrow = x.dir === 'in' ? '📥' : (x.dir === 'out' ? '📤' : '⚠️');
+          return `<div>[${x.ts}] ${arrow} <b>${x.hero}</b> · ${x.filename} · ${x.status} (${x.peer}) ${x.detail ? '— ' + x.detail : ''}</div>`;
+        }).join('')
+      : '<div class="muted">ยังไม่มีประวัติการรับ/ส่งในเซสชันนี้</div>';
+  }
+
+  const curRecv = Number(st.received || 0);
+  if (_lastSyncRecvCount >= 0 && curRecv > _lastSyncRecvCount){
+    if (typeof loadAccounts === 'function') loadAccounts();
+  }
+  _lastSyncRecvCount = curRecv;
+}
+
+function setSyncMsg(msg){
+  const el = document.getElementById('sync-status-msg');
+  if (el) el.textContent = msg || '';
+}
+
+async function refreshSyncPill(keepInputs = true){
+  try{
+    const r = await API.get('/api/sync/status');
+    renderSyncStatus(r, keepInputs);
+  }catch{}
+}
+setInterval(()=>refreshSyncPill(true), 5000);
+refreshSyncPill(true);
+
+async function openSyncModal(){
+  document.getElementById('sync-modal').classList.add('on');
+  await loadSyncModal();
+  if (_syncPollTimer) clearInterval(_syncPollTimer);
+  _syncPollTimer = setInterval(()=>refreshSyncPill(true), 2500);
+}
+function closeSyncModal(){
+  document.getElementById('sync-modal').classList.remove('on');
+  if (_syncPollTimer){ clearInterval(_syncPollTimer); _syncPollTimer = null; }
+}
+async function loadSyncModal(){
+  setSyncMsg('กำลังโหลด...');
+  try{
+    const r = await API.get('/api/sync/status');
+    renderSyncStatus(r, false);
+    setSyncMsg('');
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
+}
+async function saveSyncModal(){
+  setSyncMsg('กำลังบันทึก...');
+  try{
+    const body = {
+      mode: document.getElementById('sync-mode')?.value || 'off',
+      worker_name: document.getElementById('sync-worker-name')?.value || '',
+      recv_port: Number(document.getElementById('sync-recv-port')?.value || 8788),
+      recv_token: document.getElementById('sync-recv-token')?.value || '',
+      recv_subbucket: document.getElementById('sync-recv-subbucket')?.value || 'hit',
+      target_url: document.getElementById('sync-target-url')?.value || '',
+      target_token: document.getElementById('sync-target-token')?.value || '',
+      auto_send: !!document.getElementById('sync-auto-send')?.checked,
+      delete_after_send: !!document.getElementById('sync-delete-after')?.checked,
+    };
+    const r = await API.post('/api/sync/config', body);
+    renderSyncStatus(r, false);
+    setSyncMsg(r.receiver?.error ? '⚠️ ' + r.receiver.error : '✅ บันทึกแล้ว');
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
+}
+async function testSyncConn(){
+  const url = document.getElementById('sync-target-url')?.value || '';
+  const token = document.getElementById('sync-target-token')?.value || '';
+  setSyncMsg('กำลังทดสอบ...');
+  try{
+    const r = await API.post('/api/sync/test', {url, token});
+    setSyncMsg(r.ok ? `✅ เชื่อมต่อเครื่องหลักสำเร็จ (${r.host} · ${r.ms}ms)` : `❌ ${r.err}`);
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
+}
+async function pushAllSyncHits(){
+  await saveSyncModal();
+  setSyncMsg('กำลังส่ง HIT ทั้งหมดเข้าคิว...');
+  try{
+    const r = await API.post('/api/sync/push-all', {});
+    setSyncMsg(r.ok ? `✅ เข้าคิวส่ง ${r.queued} ไฟล์ (สแกน ${r.scanned})` : `❌ ${r.err}`);
+    await refreshSyncPill(true);
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
+}
+async function openSyncFirewall(){
+  const port = Number(document.getElementById('sync-recv-port')?.value || 8788);
+  setSyncMsg('กำลังเปิด Firewall...');
+  try{
+    const r = await API.post('/api/sync/firewall', {port});
+    setSyncMsg(r.ok ? `✅ ${r.msg}` : `❌ ${r.err}`);
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
+}
+async function clearSyncQueue(){
+  try{
+    const r = await API.post('/api/sync/clear-queue', {});
+    setSyncMsg(`🗑 ล้างคิวแล้ว ${r.removed || 0} รายการ`);
+    await refreshSyncPill(true);
+  }catch(e){
+    setSyncMsg('❌ ' + (e.message || e));
+  }
 }
 
 function showTab(name){

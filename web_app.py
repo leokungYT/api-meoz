@@ -1717,6 +1717,11 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                     name, out_path=os.path.join(dest_dir, f"{xml_base}_LINE_COCOS_PREF_KEY.xml"))
                 xml_exported = os.path.basename(xml)
                 extra["xml"] = os.path.relpath(xml, ACCOUNTS_DIR).replace("\\", "/")
+                if keep:
+                    try:
+                        sync_enqueue_hit(xml, hero_slug=hero_slug, bucket="HIT", source="reroll")
+                    except Exception:
+                        pass
             except Exception as exc:
                 extra["xml_error"] = str(exc)[:120]
             if keep:
@@ -3926,6 +3931,11 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
                 dest_fp = os.path.join(out_dir, f"{base}_{xid[-4:]}{ext}")
                 out_fn = os.path.basename(dest_fp)
             shutil.copyfile(xml_path, dest_fp)
+        if final_keep:
+            try:
+                sync_enqueue_hit(dest_fp, hero_slug=hero_slug, bucket="XML_GACHA", source="xml_gacha")
+            except Exception:
+                pass
 
         return {
             "status": "hit" if final_keep else "miss",
@@ -4913,6 +4923,795 @@ def _sync_catalog_from_api(account_name: str = "") -> dict:
         return _cat.sync_catalog(api, fp)
 
 
+# ---------- HIT Sync Hub (Central Receiver & Auto-Sender) ----------
+import hashlib as _hashlib
+import hmac as _hmac
+import socket as _socket
+
+SYNC_CONFIG_FILE = os.path.join(HERE, "bin", "sync_config.json")
+SYNC_QUEUE_DIR   = os.path.join(HERE, "bin", "sync_queue")
+_SYNC_LOCK       = threading.RLock()
+_SYNC_WAKE_EV    = threading.Event()
+_SYNC_STOP_EV    = threading.Event()
+_SYNC_FLUSHER_STARTED = [False]
+_SYNC_HASH_INDEX: set[str] | None = None
+_SYNC_RECV_STATE: dict = {
+    "running": False,
+    "host": "0.0.0.0",
+    "port": 8788,
+    "error": "",
+    "srv": None,
+    "thread": None,
+}
+_SYNC_STATS: dict = {
+    "received": 0,
+    "received_dup": 0,
+    "sent": 0,
+    "sent_dup": 0,
+    "failed": 0,
+    "last_recv_at": "",
+    "last_send_at": "",
+    "last_error": "",
+}
+_SYNC_RECENT: list[dict] = []
+
+
+def _sync_default_cfg() -> dict:
+    try:
+        host_name = _socket.gethostname() or "worker"
+    except Exception:
+        host_name = "worker"
+    return {
+        "mode": "off",  # "off" | "receiver" | "sender" | "both"
+        "recv_port": 8788,
+        "recv_token": "",
+        "recv_subbucket": "hit",  # "hit" (merge into HIT/<hero>/) | "by_bucket"
+        "target_url": "",
+        "target_token": "",
+        "auto_send": True,
+        "delete_after_send": False,
+        "worker_name": host_name[:32],
+    }
+
+
+def _sync_sanitize_cfg(raw: dict | None) -> dict:
+    d = _sync_default_cfg()
+    if not isinstance(raw, dict):
+        return d
+    mode = str(raw.get("mode") or d["mode"]).strip().lower()
+    if mode not in ("off", "receiver", "sender", "both"):
+        mode = "off"
+    d["mode"] = mode
+    try:
+        p = int(raw.get("recv_port") or 8788)
+        d["recv_port"] = p if 1 <= p <= 65535 else 8788
+    except Exception:
+        d["recv_port"] = 8788
+    d["recv_token"] = str(raw.get("recv_token") or "").strip()[:128]
+    subb = str(raw.get("recv_subbucket") or "hit").strip().lower()
+    d["recv_subbucket"] = subb if subb in ("hit", "by_bucket") else "hit"
+    d["target_url"] = _sync_normalize_url(str(raw.get("target_url") or ""))
+    d["target_token"] = str(raw.get("target_token") or "").strip()[:128]
+    d["auto_send"] = bool(raw.get("auto_send", True))
+    d["delete_after_send"] = bool(raw.get("delete_after_send", False))
+    wn = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(raw.get("worker_name") or d["worker_name"]).strip())
+    d["worker_name"] = (wn or d["worker_name"])[:32]
+    return d
+
+
+def _sync_load_cfg() -> dict:
+    with _SYNC_LOCK:
+        try:
+            with open(SYNC_CONFIG_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return _sync_sanitize_cfg(data)
+        except Exception:
+            return _sync_default_cfg()
+
+
+def _sync_save_cfg(patch: dict) -> dict:
+    with _SYNC_LOCK:
+        try:
+            with open(SYNC_CONFIG_FILE, "r", encoding="utf-8") as fh:
+                cur = json.load(fh)
+            if not isinstance(cur, dict):
+                cur = {}
+        except Exception:
+            cur = {}
+        merged = {**_sync_default_cfg(), **cur, **(patch or {})}
+        clean = _sync_sanitize_cfg(merged)
+        os.makedirs(os.path.dirname(SYNC_CONFIG_FILE), exist_ok=True)
+        tmp = SYNC_CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(clean, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, SYNC_CONFIG_FILE)
+        return clean
+
+
+def _sync_normalize_url(url: str) -> str:
+    u = (url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    if not re.match(r"^https?://", u, re.IGNORECASE):
+        u = "http://" + u
+    return u[:256]
+
+
+def _sync_sanitize_part(s: str, fallback: str = "HIT", max_len: int = 100) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (s or "").strip())
+    cleaned = cleaned.replace("..", "_").strip(" .")
+    return (cleaned or fallback)[:max_len]
+
+
+def _sync_sanitize_filename(fn: str, hero_slug: str, udid: str = "", sha_short: str = "") -> str:
+    base = os.path.basename((fn or "").replace("\\", "/")).strip()
+    if not base or not base.lower().endswith(".xml"):
+        uid_tag = _sync_sanitize_part(udid[:8] or sha_short[:8] or str(int(time.time())), "id", 16)
+        base = f"{hero_slug}+[{uid_tag}]+_LINE_COCOS_PREF_KEY.xml"
+    base = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", base).replace("..", "_").strip(" .")
+    if not base.lower().endswith(".xml"):
+        base += ".xml"
+    return base[:180]
+
+
+def _sync_record_event(direction: str, hero: str, filename: str, status: str,
+                       peer: str = "", detail: str = "") -> None:
+    item = {
+        "ts": time.strftime("%H:%M:%S"),
+        "dir": direction,
+        "hero": hero,
+        "filename": filename,
+        "status": status,
+        "peer": peer,
+        "detail": detail[:160],
+    }
+    with _SYNC_LOCK:
+        _SYNC_RECENT.append(item)
+        if len(_SYNC_RECENT) > 80:
+            del _SYNC_RECENT[: len(_SYNC_RECENT) - 80]
+
+
+def _sync_invalidate_accounts_cache() -> None:
+    _ACCOUNTS_SNAP_CACHE["ts"] = 0.0
+    _ACCOUNTS_SNAP_CACHE["sig"] = None
+
+
+def _sync_classify_ip(ip: str) -> str:
+    if ip.startswith("26."):
+        return "Radmin VPN"
+    if ip.startswith("100."):
+        return "Tailscale"
+    if ip.startswith(("192.168.", "10.")) or re.match(r"^172\.(?:1[6-9]|2\d|3[01])\.", ip):
+        return "LAN / VPN"
+    return "IP"
+
+
+def _sync_list_local_urls(port: int) -> list[dict]:
+    ips: list[str] = []
+    seen: set[str] = set()
+
+    def _add(ip: str):
+        ip = (ip or "").strip()
+        if not ip or ip in seen:
+            return
+        if ip.startswith("127.") or ip.startswith("169.254.") or ":" in ip:
+            return
+        seen.add(ip)
+        ips.append(ip)
+
+    try:
+        for info in _socket.getaddrinfo(_socket.gethostname(), None, _socket.AF_INET):
+            _add(info[4][0])
+    except Exception:
+        pass
+    try:
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            _add(s.getsockname()[0])
+    except Exception:
+        pass
+    try:
+        r = _sp.run(["ipconfig"], capture_output=True, text=True, timeout=3,
+                    creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))
+        for m in re.finditer(r"IPv4[^:\r\n]*:\s*(\d+\.\d+\.\d+\.\d+)", r.stdout or ""):
+            _add(m.group(1))
+    except Exception:
+        pass
+
+    # Prefer Radmin VPN (26.x) & LAN (192.168.x / 10.x) first
+    def _rank(ip: str) -> tuple[int, str]:
+        if ip.startswith("26."):
+            return (0, ip)
+        if ip.startswith("192.168."):
+            return (1, ip)
+        if ip.startswith("10."):
+            return (2, ip)
+        return (3, ip)
+
+    ips.sort(key=_rank)
+    return [{"ip": ip, "label": _sync_classify_ip(ip), "url": f"http://{ip}:{int(port)}"} for ip in ips]
+
+
+def _sync_check_token(headers, body_token: str, expected_token: str) -> bool:
+    exp = (expected_token or "").strip()
+    if not exp:
+        return True
+    tok = (headers.get("x-leo-token") or headers.get("X-Leo-Token") or "").strip()
+    if not tok:
+        auth = (headers.get("authorization") or headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            tok = auth[7:].strip()
+    if not tok:
+        tok = (body_token or "").strip()
+    if not tok:
+        return False
+    return _hmac.compare_digest(tok.encode("utf-8"), exp.encode("utf-8"))
+
+
+def _sync_ensure_hash_index_locked() -> set[str]:
+    global _SYNC_HASH_INDEX
+    if _SYNC_HASH_INDEX is not None:
+        return _SYNC_HASH_INDEX
+    idx: set[str] = set()
+    for root_dir in (HIT_DIR, XML_GACHA_HIT_DIR):
+        if not os.path.isdir(root_dir):
+            continue
+        for cur_root, _, files in os.walk(root_dir):
+            for fn in files:
+                if not fn.lower().endswith(".xml"):
+                    continue
+                fp = os.path.join(cur_root, fn)
+                try:
+                    with open(fp, "rb") as fh:
+                        idx.add(_hashlib.sha256(fh.read()).hexdigest())
+                except Exception:
+                    pass
+    _SYNC_HASH_INDEX = idx
+    return idx
+
+
+def _sync_save_incoming_hit(payload: dict, remote_ip: str = "") -> tuple[int, dict]:
+    xml_text = payload.get("xml")
+    if not isinstance(xml_text, str) or not xml_text.strip():
+        return 400, {"ok": False, "err": "missing xml"}
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        return 400, {"ok": False, "err": "invalid COCOS XML (_DEVICE_UUID_KEY/_ENC_LF_AC_KEY missing)"}
+
+    xml_bytes = xml_text.encode("utf-8")
+    digest = _hashlib.sha256(xml_bytes).hexdigest()
+    req_sha = str(payload.get("sha256") or "").strip().lower()
+    if req_sha and req_sha != digest:
+        return 400, {"ok": False, "err": "sha256 mismatch"}
+
+    raw_fn = str(payload.get("filename") or "")
+    raw_hero = str(payload.get("hero_slug") or "")
+    if not raw_hero and raw_fn:
+        stem = os.path.basename(raw_fn)
+        if "+[" in stem:
+            raw_hero = stem.split("+[", 1)[0]
+        else:
+            raw_hero = stem.replace("_LINE_COCOS_PREF_KEY.xml", "").replace(".xml", "")
+    hero_slug = _sync_sanitize_part(raw_hero, "HIT", 100)
+    filename = _sync_sanitize_filename(raw_fn, hero_slug, udid=parsed["udid"], sha_short=digest)
+    worker = _sync_sanitize_part(str(payload.get("worker") or remote_ip or "worker"), "worker", 40)
+    bucket = str(payload.get("bucket") or "HIT").strip().upper()
+
+    cfg = _sync_load_cfg()
+    if cfg.get("recv_subbucket") == "by_bucket" and bucket == "XML_GACHA":
+        base_root = XML_GACHA_HIT_DIR
+        dest_dir = XML_GACHA_HIT_DIR
+    else:
+        base_root = HIT_DIR
+        dest_dir = os.path.join(HIT_DIR, hero_slug)
+
+    with _SYNC_LOCK:
+        hash_idx = _sync_ensure_hash_index_locked()
+        if digest in hash_idx:
+            _SYNC_STATS["received_dup"] += 1
+            _SYNC_STATS["last_recv_at"] = time.strftime("%H:%M:%S")
+            dup_hit = True
+        else:
+            dup_hit = False
+    if dup_hit:
+        _sync_record_event("in", hero_slug, filename, "duplicate", peer=worker, detail="ซ้ำกับไฟล์ที่มีอยู่แล้ว")
+        return 200, {"ok": True, "duplicate": True, "sha256": digest, "hero_slug": hero_slug}
+
+    with _SYNC_LOCK:
+
+        os.makedirs(dest_dir, exist_ok=True)
+        dest_fp = os.path.join(dest_dir, filename)
+        base_abs = os.path.abspath(base_root)
+        if not os.path.abspath(dest_fp).startswith(base_abs + os.sep):
+            return 400, {"ok": False, "err": "unsafe path"}
+
+        if os.path.exists(dest_fp):
+            try:
+                with open(dest_fp, "rb") as fh:
+                    if _hashlib.sha256(fh.read()).hexdigest() == digest:
+                        hash_idx.add(digest)
+                        _SYNC_STATS["received_dup"] += 1
+                        _SYNC_STATS["last_recv_at"] = time.strftime("%H:%M:%S")
+                        return 200, {"ok": True, "duplicate": True, "sha256": digest, "hero_slug": hero_slug}
+            except Exception:
+                pass
+            stem, ext = os.path.splitext(filename)
+            dest_fp = os.path.join(dest_dir, f"{stem}_{parsed['udid'][:6]}_{digest[:4]}{ext}")
+            filename = os.path.basename(dest_fp)
+
+        tmp_fp = dest_fp + ".tmp"
+        with open(tmp_fp, "wb") as fh:
+            fh.write(xml_bytes)
+        os.replace(tmp_fp, dest_fp)
+        hash_idx.add(digest)
+        _SYNC_STATS["received"] += 1
+        _SYNC_STATS["last_recv_at"] = time.strftime("%H:%M:%S")
+
+    _sync_invalidate_accounts_cache()
+    rel = os.path.relpath(dest_fp, ACCOUNTS_DIR).replace("\\", "/")
+    _sync_record_event("in", hero_slug, filename, "saved", peer=worker, detail=rel)
+    return 200, {"ok": True, "duplicate": False, "sha256": digest, "hero_slug": hero_slug, "path": rel}
+
+
+class _ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _SyncHubHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def handle_one_request(self):
+        try:
+            return super().handle_one_request()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+            return
+
+    def _send_json(self, code: int, obj: dict):
+        body = _json(obj)
+        self.send_response(code)
+        self.send_header("content-type", "application/json; charset=utf-8")
+        self.send_header("content-length", str(len(body)))
+        self.send_header("cache-control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path != "/ping":
+            self._send_json(404, {"ok": False, "err": "not found"})
+            return
+        cfg = _sync_load_cfg()
+        if not _sync_check_token(self.headers, "", cfg.get("recv_token", "")):
+            self._send_json(401, {"ok": False, "err": "invalid token"})
+            return
+        self._send_json(200, {
+            "ok": True,
+            "role": "receiver",
+            "host": cfg.get("worker_name") or _socket.gethostname(),
+            "version": "1.3.0",
+        })
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path != "/upload-hit":
+            self._send_json(404, {"ok": False, "err": "not found"})
+            return
+        try:
+            n = int(self.headers.get("content-length") or 0)
+        except Exception:
+            n = 0
+        if n <= 0 or n > 2 * 1024 * 1024:
+            self._send_json(400, {"ok": False, "err": "invalid content-length"})
+            return
+        try:
+            raw = self.rfile.read(n)
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("json object expected")
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "err": f"bad json: {exc}"})
+            return
+
+        cfg = _sync_load_cfg()
+        if not _sync_check_token(self.headers, str(body.get("token") or ""), cfg.get("recv_token", "")):
+            self._send_json(401, {"ok": False, "err": "invalid token"})
+            return
+
+        try:
+            peer_ip = self.client_address[0] if self.client_address else ""
+            code, out = _sync_save_incoming_hit(body, remote_ip=peer_ip)
+            self._send_json(code, out)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "err": str(exc)[:180]})
+
+
+def sync_stop_receiver() -> None:
+    with _SYNC_LOCK:
+        srv = _SYNC_RECV_STATE.get("srv")
+        _SYNC_RECV_STATE["srv"] = None
+        _SYNC_RECV_STATE["thread"] = None
+        _SYNC_RECV_STATE["running"] = False
+    if srv is not None:
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+
+
+def sync_start_or_reload_receiver(cfg: dict | None = None) -> dict:
+    cfg = cfg or _sync_load_cfg()
+    want = cfg.get("mode") in ("receiver", "both")
+    want_port = int(cfg.get("recv_port") or 8788)
+
+    with _SYNC_LOCK:
+        cur_running = bool(_SYNC_RECV_STATE.get("running"))
+        cur_port = int(_SYNC_RECV_STATE.get("port") or 0)
+        if want and cur_running and cur_port == want_port:
+            return dict(_SYNC_RECV_STATE, srv=None, thread=None)
+
+    sync_stop_receiver()
+    if not want:
+        with _SYNC_LOCK:
+            _SYNC_RECV_STATE["error"] = ""
+            _SYNC_RECV_STATE["port"] = want_port
+            return dict(_SYNC_RECV_STATE, srv=None, thread=None)
+
+    try:
+        srv = _ReusableHTTPServer(("0.0.0.0", want_port), _SyncHubHandler)
+        t = threading.Thread(target=srv.serve_forever, name=f"sync-recv-{want_port}", daemon=True)
+        t.start()
+        with _SYNC_LOCK:
+            _SYNC_RECV_STATE.update({
+                "running": True,
+                "host": "0.0.0.0",
+                "port": want_port,
+                "error": "",
+                "srv": srv,
+                "thread": t,
+            })
+            return dict(_SYNC_RECV_STATE, srv=None, thread=None)
+    except Exception as exc:
+        with _SYNC_LOCK:
+            _SYNC_RECV_STATE.update({
+                "running": False,
+                "port": want_port,
+                "error": str(exc)[:180],
+                "srv": None,
+                "thread": None,
+            })
+            return dict(_SYNC_RECV_STATE, srv=None, thread=None)
+
+
+def _sync_queue_files() -> list[str]:
+    if not os.path.isdir(SYNC_QUEUE_DIR):
+        return []
+    try:
+        files = [
+            os.path.join(SYNC_QUEUE_DIR, fn)
+            for fn in sorted(os.listdir(SYNC_QUEUE_DIR))
+            if fn.endswith(".json")
+        ]
+        return files
+    except Exception:
+        return []
+
+
+def sync_enqueue_hit(xml_path: str, hero_slug: str = "", bucket: str = "HIT",
+                     source: str = "reroll", force: bool = False) -> bool:
+    cfg = _sync_load_cfg()
+    if not force:
+        if cfg.get("mode") not in ("sender", "both") or not cfg.get("auto_send", True):
+            return False
+    if not cfg.get("target_url"):
+        return False
+    if not xml_path or not os.path.isfile(xml_path):
+        return False
+
+    try:
+        with open(xml_path, "r", encoding="utf-8") as fh:
+            xml_text = fh.read()
+    except Exception:
+        return False
+    if not _parse_pref_xml(xml_text):
+        return False
+
+    digest = _hashlib.sha256(xml_text.encode("utf-8")).hexdigest()
+    fn = os.path.basename(xml_path)
+    if not hero_slug:
+        hero_slug = fn.split("+[", 1)[0] if "+[" in fn else fn.replace("_LINE_COCOS_PREF_KEY.xml", "").replace(".xml", "")
+    hero_slug = _sync_sanitize_part(hero_slug, "HIT", 100)
+
+    os.makedirs(SYNC_QUEUE_DIR, exist_ok=True)
+    # Deduplicate same payload already waiting in queue
+    for qfp in _sync_queue_files():
+        if digest[:16] in os.path.basename(qfp):
+            _SYNC_WAKE_EV.set()
+            _sync_ensure_flusher()
+            return False
+
+    q_id = f"{int(time.time() * 1000)}_{digest[:16]}"
+    q_path = os.path.join(SYNC_QUEUE_DIR, f"{q_id}.json")
+    item = {
+        "id": q_id,
+        "created_at": time.time(),
+        "filename": fn,
+        "hero_slug": hero_slug,
+        "bucket": bucket,
+        "source": source,
+        "xml_path": os.path.abspath(xml_path),
+        "xml": xml_text,
+        "sha256": digest,
+        "delete_after_send": bool(cfg.get("delete_after_send", False)),
+        "attempts": 0,
+        "last_error": "",
+    }
+    tmp = q_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(item, fh, ensure_ascii=False)
+    os.replace(tmp, q_path)
+    _sync_ensure_flusher()
+    _SYNC_WAKE_EV.set()
+    return True
+
+
+def _sync_post_item(sess, target_url: str, token: str, item: dict, worker_name: str) -> tuple[bool, dict]:
+    headers = {"content-type": "application/json; charset=utf-8"}
+    if token:
+        headers["X-Leo-Token"] = token
+    payload = {
+        "filename": item.get("filename", ""),
+        "hero_slug": item.get("hero_slug", "HIT"),
+        "bucket": item.get("bucket", "HIT"),
+        "xml": item.get("xml", ""),
+        "sha256": item.get("sha256", ""),
+        "worker": worker_name,
+        "token": token,
+    }
+    r = sess.post(
+        f"{target_url}/upload-hit",
+        json=payload,
+        headers=headers,
+        timeout=12,
+        proxies={"http": None, "https": None},
+    )
+    try:
+        data = r.json()
+    except Exception:
+        data = {"ok": False, "err": f"HTTP {r.status_code}"}
+    if r.status_code == 200 and isinstance(data, dict) and data.get("ok"):
+        return True, data
+    return False, {"ok": False, "err": (data or {}).get("err") or f"HTTP {r.status_code}"}
+
+
+def _sync_flusher_loop() -> None:
+    import requests as _req
+    sess = _req.Session()
+    sess.trust_env = False
+    while not _SYNC_STOP_EV.is_set():
+        cfg = _sync_load_cfg()
+        qfiles = _sync_queue_files()
+        target_url = cfg.get("target_url") or ""
+        if not qfiles or not target_url:
+            _SYNC_WAKE_EV.wait(6.0)
+            _SYNC_WAKE_EV.clear()
+            continue
+
+        any_sent = False
+        had_err = False
+        for qfp in qfiles:
+            if _SYNC_STOP_EV.is_set():
+                break
+            cfg = _sync_load_cfg()
+            target_url = cfg.get("target_url") or ""
+            if not target_url:
+                break
+            try:
+                with open(qfp, "r", encoding="utf-8") as fh:
+                    item = json.load(fh)
+            except Exception:
+                try:
+                    os.remove(qfp)
+                except OSError:
+                    pass
+                continue
+
+            fn = str(item.get("filename") or "hit.xml")
+            hero = str(item.get("hero_slug") or "HIT")
+            try:
+                ok, res = _sync_post_item(
+                    sess,
+                    target_url,
+                    cfg.get("target_token", ""),
+                    item,
+                    cfg.get("worker_name", "worker"),
+                )
+            except Exception as exc:
+                ok, res = False, {"ok": False, "err": _format_net_err(exc)}
+
+            if ok:
+                any_sent = True
+                try:
+                    os.remove(qfp)
+                except OSError:
+                    pass
+                if bool(cfg.get("delete_after_send", False)) or bool(item.get("delete_after_send", False)):
+                    src_xp = str(item.get("xml_path") or "")
+                    if src_xp and os.path.isfile(src_xp):
+                        abs_xp = os.path.abspath(src_xp)
+                        abs_hit = os.path.abspath(HIT_DIR)
+                        abs_xg = os.path.abspath(XML_GACHA_HIT_DIR)
+                        if abs_xp.startswith(abs_hit + os.sep) or abs_xp.startswith(abs_xg + os.sep):
+                            try:
+                                os.remove(abs_xp)
+                            except OSError:
+                                pass
+                dup = bool(res.get("duplicate"))
+                with _SYNC_LOCK:
+                    if dup:
+                        _SYNC_STATS["sent_dup"] += 1
+                    else:
+                        _SYNC_STATS["sent"] += 1
+                    _SYNC_STATS["last_send_at"] = time.strftime("%H:%M:%S")
+                    _SYNC_STATS["last_error"] = ""
+                _sync_record_event(
+                    "out", hero, fn,
+                    "duplicate" if dup else "sent",
+                    peer=target_url,
+                    detail="ซ้ำ (เครื่องหลักมีอยู่แล้ว)" if dup else "ส่งถึงเครื่องหลักแล้ว",
+                )
+            else:
+                had_err = True
+                err = str(res.get("err") or "send failed")[:180]
+                item["attempts"] = int(item.get("attempts") or 0) + 1
+                item["last_error"] = err
+                try:
+                    tmp = qfp + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(item, fh, ensure_ascii=False)
+                    os.replace(tmp, qfp)
+                except Exception:
+                    pass
+                with _SYNC_LOCK:
+                    _SYNC_STATS["failed"] += 1
+                    _SYNC_STATS["last_error"] = err
+                _sync_record_event("err", hero, fn, "retry", peer=target_url, detail=err)
+                break  # back off before hammering unreachable host
+
+        wait_s = 8.0 if had_err else (0.5 if any_sent and _sync_queue_files() else 6.0)
+        _SYNC_WAKE_EV.wait(wait_s)
+        _SYNC_WAKE_EV.clear()
+
+
+def _sync_ensure_flusher() -> None:
+    with _SYNC_LOCK:
+        if _SYNC_FLUSHER_STARTED[0]:
+            return
+        _SYNC_FLUSHER_STARTED[0] = True
+    threading.Thread(target=_sync_flusher_loop, name="sync-flusher", daemon=True).start()
+
+
+def sync_push_existing_hits() -> dict:
+    cfg = _sync_load_cfg()
+    if not cfg.get("target_url"):
+        return {"ok": False, "err": "ยังไม่ได้กรอก Target URL เครื่องหลัก"}
+    queued = 0
+    seen_files = 0
+    for root_dir, bucket in ((HIT_DIR, "HIT"), (XML_GACHA_HIT_DIR, "XML_GACHA")):
+        if not os.path.isdir(root_dir):
+            continue
+        for cur_root, _, files in os.walk(root_dir):
+            for fn in files:
+                if not fn.lower().endswith(".xml"):
+                    continue
+                fp = os.path.join(cur_root, fn)
+                seen_files += 1
+                rel_dir = os.path.relpath(cur_root, root_dir)
+                h_slug = "" if rel_dir == "." else rel_dir.replace("\\", "/").split("/")[0]
+                if sync_enqueue_hit(fp, hero_slug=h_slug, bucket=bucket, source="manual", force=True):
+                    queued += 1
+    _sync_ensure_flusher()
+    _SYNC_WAKE_EV.set()
+    return {"ok": True, "scanned": seen_files, "queued": queued, "pending": len(_sync_queue_files())}
+
+
+def sync_test_connection(url: str = "", token: str = "") -> dict:
+    import requests as _req
+    cfg = _sync_load_cfg()
+    tgt = _sync_normalize_url(url or cfg.get("target_url", ""))
+    tok = token if url else (token or cfg.get("target_token", ""))
+    if not tgt:
+        return {"ok": False, "err": "กรุณากรอก URL เครื่องหลักก่อน เช่น http://26.x.x.x:8788"}
+    t0 = time.time()
+    try:
+        sess = _req.Session()
+        sess.trust_env = False
+        headers = {"X-Leo-Token": tok} if tok else {}
+        r = sess.get(f"{tgt}/ping", headers=headers, timeout=6, proxies={"http": None, "https": None})
+        ms = int((time.time() - t0) * 1000)
+        try:
+            data = r.json()
+        except Exception:
+            data = {}
+        if r.status_code == 200 and data.get("ok"):
+            return {
+                "ok": True,
+                "ms": ms,
+                "host": data.get("host") or tgt,
+                "version": data.get("version") or "",
+                "url": tgt,
+            }
+        return {"ok": False, "ms": ms, "err": data.get("err") or f"HTTP {r.status_code}"}
+    except Exception as exc:
+        return {"ok": False, "err": _format_net_err(exc)}
+
+
+def sync_open_firewall(port: int = 0) -> dict:
+    cfg = _sync_load_cfg()
+    p = int(port or cfg.get("recv_port") or 8788)
+    rule_name = f"LeonardAPI HIT Hub ({p})"
+    cf = getattr(_sp, "CREATE_NO_WINDOW", 0)
+    try:
+        _sp.run(
+            ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"],
+            capture_output=True, text=True, timeout=6, creationflags=cf,
+        )
+        r = _sp.run(
+            [
+                "netsh", "advfirewall", "firewall", "add", "rule",
+                f"name={rule_name}", "dir=in", "action=allow", "protocol=TCP", f"localport={p}",
+            ],
+            capture_output=True, text=True, timeout=6, creationflags=cf,
+        )
+        if r.returncode == 0:
+            return {"ok": True, "port": p, "msg": f"เปิด Windows Firewall พอร์ต TCP {p} เรียบร้อย"}
+        err = (r.stderr or r.stdout or "ต้องรันโปรแกรมแบบ Run as Administrator").strip()
+        return {"ok": False, "err": err[:220]}
+    except Exception as exc:
+        return {"ok": False, "err": str(exc)[:180]}
+
+
+def sync_status_payload() -> dict:
+    cfg = _sync_load_cfg()
+    with _SYNC_LOCK:
+        recv = {
+            "running": bool(_SYNC_RECV_STATE.get("running")),
+            "port": int(_SYNC_RECV_STATE.get("port") or cfg.get("recv_port") or 8788),
+            "error": _SYNC_RECV_STATE.get("error") or "",
+        }
+        stats = dict(_SYNC_STATS)
+        recent = list(reversed(_SYNC_RECENT[-40:]))
+    return {
+        "ok": True,
+        "config": cfg,
+        "receiver": recv,
+        "urls": _sync_list_local_urls(recv["port"] or cfg["recv_port"]),
+        "queue_count": len(_sync_queue_files()),
+        "stats": stats,
+        "recent": recent,
+    }
+
+
+def sync_bootstrap() -> None:
+    cfg = _sync_load_cfg()
+    if cfg.get("mode") in ("receiver", "both"):
+        st = sync_start_or_reload_receiver(cfg)
+        if st.get("running"):
+            print(f"[sync-hub] receiver listening on 0.0.0.0:{st['port']}")
+        elif st.get("error"):
+            print(f"[sync-hub] receiver failed on port {st.get('port')}: {st['error']}")
+    if cfg.get("mode") in ("sender", "both") or _sync_queue_files():
+        _sync_ensure_flusher()
+        if _sync_queue_files() and cfg.get("target_url"):
+            _SYNC_WAKE_EV.set()
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
@@ -5414,6 +6213,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ui-state":
             self._send(200, _json(_load_ui_state())); return
+
+        if path == "/api/sync/status":
+            self._send(200, _json(sync_status_payload())); return
 
         if path == "/api/license-info":
             self._send(200, _json(license_client.get_active_license())); return
@@ -5922,6 +6724,55 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json(out))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/config":
+            try:
+                cfg = _sync_save_cfg(body if isinstance(body, dict) else {})
+                sync_start_or_reload_receiver(cfg)
+                if cfg.get("mode") in ("sender", "both") or _sync_queue_files():
+                    _sync_ensure_flusher()
+                    _SYNC_WAKE_EV.set()
+                self._send(200, _json(sync_status_payload()))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/test":
+            try:
+                out = sync_test_connection(
+                    url=str(body.get("url") or ""),
+                    token=str(body.get("token") or ""),
+                )
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/push-all":
+            try:
+                self._send(200, _json(sync_push_existing_hits()))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/firewall":
+            try:
+                p = int(body.get("port") or 0)
+            except Exception:
+                p = 0
+            self._send(200, _json(sync_open_firewall(p)))
+            return
+
+        if path == "/api/sync/clear-queue":
+            removed = 0
+            for qfp in _sync_queue_files():
+                try:
+                    os.remove(qfp)
+                    removed += 1
+                except OSError:
+                    pass
+            self._send(200, _json({"ok": True, "removed": removed}))
             return
 
         self._send(404, _json({"err": f"no route {path}"}))
@@ -7110,6 +7961,55 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             return
 
+        if path == "/api/sync/config":
+            try:
+                cfg = _sync_save_cfg(body if isinstance(body, dict) else {})
+                sync_start_or_reload_receiver(cfg)
+                if cfg.get("mode") in ("sender", "both") or _sync_queue_files():
+                    _sync_ensure_flusher()
+                    _SYNC_WAKE_EV.set()
+                self._send(200, _json(sync_status_payload()))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/test":
+            try:
+                out = sync_test_connection(
+                    url=str(body.get("url") or ""),
+                    token=str(body.get("token") or ""),
+                )
+                self._send(200, _json(out))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/push-all":
+            try:
+                self._send(200, _json(sync_push_existing_hits()))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/sync/firewall":
+            try:
+                p = int(body.get("port") or 0)
+            except Exception:
+                p = 0
+            self._send(200, _json(sync_open_firewall(p)))
+            return
+
+        if path == "/api/sync/clear-queue":
+            removed = 0
+            for qfp in _sync_queue_files():
+                try:
+                    os.remove(qfp)
+                    removed += 1
+                except OSError:
+                    pass
+            self._send(200, _json({"ok": True, "removed": removed}))
+            return
+
         self._send(404, _json({"err": f"no route {path}"}))
 
 
@@ -7587,6 +8487,7 @@ def main():
     # Enforce online HWID + expiry license check when compiled/enabled
     license_client.require_license()
 
+    sync_bootstrap()
     _ensure_swap_bot_running()
     _moved = _purge_stray_chk_accounts()
     if _moved: print(f"[web_app] moved {_moved} stray chk_* accounts -> CHECKED/")
