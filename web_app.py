@@ -1290,6 +1290,7 @@ class _ProxyBalancer:
         self._host_inflight = {h: 0 for h in hosts}
         self._host_rr = {h: 0 for h in hosts}
         self._cooldown_until = {p: 0.0 for p in self._proxies}
+        self._fail_streak = {p: 0 for p in self._proxies}
         self._mint_sems = {h: threading.Semaphore(max(1, int(mint_per_gateway))) for h in hosts}
         self._rr = 0
         self._cooldown_sec = cooldown_sec
@@ -1314,18 +1315,29 @@ class _ProxyBalancer:
             nh = len(self._hosts)
             ordered_hosts = [self._hosts[(self._rr + k) % nh] for k in range(nh)]
             self._rr = (self._rr + 1) % nh
-            host_cands = [h for h in ordered_hosts if h != excl_host] if (excl_host and nh > 1) else ordered_hosts
-            chosen_host = min(host_cands, key=lambda h: self._host_inflight.get(h, 0))
-            bucket = self._by_host[chosen_host]
-            nb = len(bucket)
-            off = self._host_rr[chosen_host] % nb
-            self._host_rr[chosen_host] = (off + 1) % nb
-            step_n = min(nb, 16)
-            sample = [bucket[(off + k) % nb] for k in range(step_n)]
-            cands = [p for p in sample if p != exclude] if (exclude and step_n > 1) else sample
-            healthy = [p for p in cands if self._cooldown_until.get(p, 0.0) <= now]
-            pool = healthy if healthy else cands
-            chosen = min(pool, key=lambda p: self._inflight.get(p, 0))
+
+            def _healthy_in(h):
+                return [p for p in self._by_host[h] if p != exclude and self._cooldown_until.get(p, 0.0) <= now]
+
+            # Prefer hosts that actually have at least one non-cooldown proxy,
+            # and prefer a different gateway host only if another host is healthy.
+            healthy_other = [h for h in ordered_hosts if h != excl_host and _healthy_in(h)]
+            healthy_any = healthy_other or [h for h in ordered_hosts if _healthy_in(h)]
+            if healthy_any:
+                chosen_host = min(healthy_any, key=lambda h: self._host_inflight.get(h, 0))
+                pool = _healthy_in(chosen_host)
+            else:
+                host_cands = [h for h in ordered_hosts if h != excl_host] if (excl_host and nh > 1) else ordered_hosts
+                chosen_host = min(host_cands, key=lambda h: self._host_inflight.get(h, 0))
+                bucket = self._by_host[chosen_host]
+                nb = len(bucket)
+                off = self._host_rr[chosen_host] % nb
+                self._host_rr[chosen_host] = (off + 1) % nb
+                step_n = min(nb, 16)
+                sample = [bucket[(off + k) % nb] for k in range(step_n)]
+                pool = [p for p in sample if p != exclude] if (exclude and step_n > 1) else sample
+
+            chosen = min(pool, key=lambda p: (self._cooldown_until.get(p, 0.0) > now, self._fail_streak.get(p, 0), self._inflight.get(p, 0)))
             self._inflight[chosen] = self._inflight.get(chosen, 0) + 1
             self._host_inflight[chosen_host] = self._host_inflight.get(chosen_host, 0) + 1
             return chosen
@@ -1340,11 +1352,23 @@ class _ProxyBalancer:
             if h and h in self._host_inflight:
                 self._host_inflight[h] = max(0, self._host_inflight[h] - 1)
 
+    def report_ok(self, proxy) -> None:
+        if not proxy:
+            return
+        with self._lock:
+            if proxy in self._fail_streak:
+                self._fail_streak[proxy] = 0
+            if proxy in self._cooldown_until:
+                self._cooldown_until[proxy] = 0.0
+
     def report_fail(self, proxy, cooldown_sec=None) -> None:
         if not proxy or len(self._proxies) <= 1:
             return
-        cd = self._cooldown_sec if cooldown_sec is None else cooldown_sec
+        base_cd = self._cooldown_sec if cooldown_sec is None else cooldown_sec
         with self._lock:
+            streak = self._fail_streak.get(proxy, 0) + 1
+            self._fail_streak[proxy] = streak
+            cd = min(120.0, float(base_cd) * (2 ** min(4, streak - 1)))
             if proxy in self._cooldown_until:
                 self._cooldown_until[proxy] = time.time() + cd
 
@@ -1362,6 +1386,19 @@ class _ProxyBalancer:
 
 
 # ---------- workers ----------
+def _format_net_err(exc) -> str:
+    """Keep the actionable root cause when urllib3 wraps an inner SSLError/ProxyError."""
+    if exc is None:
+        return ""
+    s = str(exc)
+    idx = s.rfind("Caused by ")
+    if idx >= 0:
+        tail = s[idx + 10:].strip().rstrip(")")
+        if tail:
+            return tail[:160]
+    return s[:160]
+
+
 def _short_err_tag(exc) -> str:
     s = str(exc).lower()
     if "429" in s or "too many requests" in s: return "429"
@@ -1445,6 +1482,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                 for _att in range(tries):
                     try:
                         r = fn_px(px[0])
+                        proxy_bal.report_ok(px[0])
                         _job_log(jid, f"  {label} ok ({time.time()-t0:.1f}s)")
                         return r
                     except Exception as exc:
@@ -1453,7 +1491,7 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                             px[0] = proxy_bal.swap(px[0], failed=True)
                             time.sleep(0.1)
                             continue
-                        _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {str(exc)[:150]}")
+                        _job_log(jid, f"  {label} failed ({time.time()-t0:.1f}s): {_format_net_err(exc)}")
                         return None
                 return None
 
@@ -1463,7 +1501,8 @@ def _run_batch_create(jid, count, prefix, target_level, do_claim, workers=1, use
                         return runner.create_guest_account(
                             name=name, auto_claim=False, verify=False,
                             fast_fail_429=bool(proxy_pool), proxy=p)
-                minted = _bstep("mint", _do_batch_mint, max_tries=3)
+                _mint_tries = max(3, min(10, len(proxy_pool) + 2)) if proxy_pool else 3
+                minted = _bstep("mint", _do_batch_mint, max_tries=_mint_tries)
                 if minted is None:
                     rec["error"] = "mint failed"
                     _record(rec)
@@ -1820,12 +1859,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 for attempt in range(max_tries):
                     last = attempt >= max_tries - 1
                     try:
-                        return True, fn_with_proxy(g_proxy[0])
+                        res = fn_with_proxy(g_proxy[0])
+                        proxy_bal.report_ok(g_proxy[0])
+                        return True, res
                     except Exception as exc:
                         if (_is_ipban(exc) or _is_transient(exc)) and not last:
                             runner.drop_session(name)
                             g_proxy[0] = proxy_bal.swap(g_proxy[0], failed=True)
-                            time.sleep(0.5 * (attempt + 1))
+                            time.sleep(0.3 * (attempt + 1))
                             continue
                         return False, exc
                 return False, None
@@ -1841,9 +1882,10 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         return runner.create_guest_account(
                             name=name, auto_claim=False,
                             fast_fail_429=True, verify=False, proxy=px)
-                ok, mint_err = _retry_step("mint", _do_mint, max_tries=4)
+                _mint_tries = max(4, min(10, len(proxy_pool) + 2)) if proxy_pool else 4
+                ok, mint_err = _retry_step("mint", _do_mint, max_tries=_mint_tries)
                 if not ok:
-                    _err_txt = f" ({str(mint_err)[:120]})" if mint_err else ""
+                    _err_txt = f" ({_format_net_err(mint_err)})" if mint_err else ""
                     _job_log(jid, f"  mint failed after retries{_err_txt}")
                     runner.drop_session(name)
                     proxy_bal.release(g_proxy[0])
