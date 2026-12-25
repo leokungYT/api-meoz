@@ -4481,6 +4481,7 @@ _FARM_STOP_EV = threading.Event()
 _FARM_ACTIVE = [False]
 _FARM_DB_MEM: dict | None = None
 _FARM_DB_PATH_CACHE = [""]
+_FARM_LAST_FLUSH = [0.0]
 _FARM_LOGS: list[str] = []
 _FARM_LOG_LOCK = threading.Lock()
 _LV_RB_PREFIX_RE = re.compile(r"^\d+Lv_\d+Rb_", re.IGNORECASE)
@@ -4505,10 +4506,11 @@ def _farm_write_disk_locked(db: dict) -> None:
     os.makedirs(FARM_DIR, exist_ok=True)
     tmp = f"{FARM_DB}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(db, fh, ensure_ascii=False, indent=2)
+        json.dump(db, fh, ensure_ascii=False, separators=(",", ":"))
     for attempt in range(4):
         try:
             os.replace(tmp, FARM_DB)
+            _FARM_LAST_FLUSH[0] = time.monotonic()
             return
         except PermissionError:
             if attempt < 3:
@@ -4549,7 +4551,7 @@ def _farm_db_save(db: dict) -> None:
         _farm_write_disk_locked(_FARM_DB_MEM)
 
 
-def _farm_db_update(fid: str, patch: dict) -> dict | None:
+def _farm_db_update(fid: str, patch: dict, flush: bool = False) -> dict | None:
     with FARM_LOCK:
         db = _farm_load_locked()
         rec = db.get(fid)
@@ -4557,7 +4559,8 @@ def _farm_db_update(fid: str, patch: dict) -> dict | None:
             return None
         rec.update(patch)
         db[fid] = rec
-        _farm_write_disk_locked(db)
+        if flush or (time.monotonic() - _FARM_LAST_FLUSH[0]) >= 2.5:
+            _farm_write_disk_locked(db)
         return dict(rec)
 
 
@@ -5006,6 +5009,7 @@ def _farm_run_special_quests(
 
     def _claim_ready():
         claimed_n = 0
+        dq = {}
         while True:
             dq = _get_dq()
             qtype = dq.get("questType") or "NEWBI"
@@ -5022,12 +5026,11 @@ def _farm_run_special_quests(
             if not got:
                 break
         if claimed_n:
-            for box in ("gift", "friendship"):
-                try:
-                    api.giftbox_receive_all(box)
-                except Exception:
-                    pass
-        return claimed_n
+            try:
+                api.giftbox_receive_all("gift")
+            except Exception:
+                pass
+        return claimed_n, dq
 
     def _cleared_num():
         sl = api.stage_last()
@@ -5056,14 +5059,16 @@ def _farm_run_special_quests(
     total_claimed = 0
     last_stage = ""
     cur_level = 0
+    cl_cache = None
     stopped = False
 
+    aq = None
     for _step in range(60):
         if stop_ev is not None and stop_ev.is_set():
             stopped = True
             break
-        total_claimed += _claim_ready()
-        dq = _get_dq()
+        claimed_step, dq = _claim_ready()
+        total_claimed += claimed_step
         aq = _active_q(dq)
         if not aq:
             break
@@ -5073,17 +5078,18 @@ def _farm_run_special_quests(
             break
 
         if max_level > 0:
-            try:
-                cur_level = int(((api.call("GET", "/home") or {}).get("player") or {}).get("level") or cur_level or 0)
-                if cur_level >= max_level:
-                    _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดเควส")
-                    break
-            except Exception:
-                pass
+            if cur_level <= 0:
+                try:
+                    cur_level = int(((api.call("GET", "/home") or {}).get("player") or {}).get("level") or cur_level or 0)
+                except Exception:
+                    pass
+            if cur_level >= max_level:
+                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดเควส")
+                break
 
         if mtype == "stage_main":
             need = max(1, int(aq.get("completionCount") or 1) - int(aq.get("currentCount") or 0))
-            cl = _cleared_num()
+            cl = cl_cache if cl_cache is not None else _cleared_num()
             for _ in range(need):
                 if stop_ev is not None and stop_ev.is_set():
                     stopped = True
@@ -5095,6 +5101,7 @@ def _farm_run_special_quests(
                 last_stage = sm.get("last_stage") or sc
                 if isinstance(sm.get("level"), int):
                     cur_level = sm["level"]
+            cl_cache = cl
         elif mtype == "unit_reinforce":
             _farm_reinforce_units(api, max_ops=1, allow_fallback=True)
         elif mtype == "fort_upgrade_times":
@@ -5103,7 +5110,7 @@ def _farm_run_special_quests(
             ar = str(aq.get("missionObject") or "ar01")
             anum = int(ar[2:])
             st_start, st_end = (anum - 1) * 12 + 1, anum * 12
-            cl = _cleared_num()
+            cl = cl_cache if cl_cache is not None else _cleared_num()
             for n in range(max(1, cl + 1), st_end + 1):
                 if stop_ev is not None and stop_ev.is_set():
                     stopped = True
@@ -5114,22 +5121,34 @@ def _farm_run_special_quests(
                 last_stage = sm.get("last_stage") or sc
                 if isinstance(sm.get("level"), int):
                     cur_level = sm["level"]
+                cl = max(cl, n)
                 _farm_db_update(fid, {"status": "running", "current_stage": sc, "last_stage": last_stage, "level": cur_level})
+            cl_cache = cl
             tries = 0
             while not stopped and tries < 36:
+                ki = api.call("GET", "/area/player/keyitem")
+                ar_info = next((x for x in (ki.get("areaKeyItems") or []) if x.get("areaCode") == ar), {})
+                missing_slots = [
+                    slot_i for slot_i, skey in enumerate(("1", "2", "3"))
+                    if not isinstance(ar_info.get(skey), dict) or int(ar_info.get(skey).get("grade") or 0) < 3
+                ]
+                if not missing_slots:
+                    break
+                for slot_i in missing_slots:
+                    if stop_ev is not None and stop_ev.is_set():
+                        stopped = True
+                        break
+                    pick = st_start + slot_i * 4 + (tries % 4)
+                    out = _stage_win_safe(f"st{pick:02d}")
+                    sm = runner._summarize_stage_win(out)
+                    if isinstance(sm.get("level"), int):
+                        cur_level = sm["level"]
+                    tries += 1
+                    if tries >= 36:
+                        break
                 aq2 = _active_q(_get_dq())
                 if not aq2 or aq2.get("missionType") != "treasure" or aq2.get("missionComplete"):
                     break
-                ki = api.call("GET", "/area/player/keyitem")
-                ar_info = next((x for x in (ki.get("areaKeyItems") or []) if x.get("areaCode") == ar), {})
-                pick = None
-                for slot_i, skey in enumerate(("1", "2", "3")):
-                    v = ar_info.get(skey)
-                    if not isinstance(v, dict) or int(v.get("grade") or 0) < 3:
-                        pick = st_start + slot_i * 4 + (tries % 4)
-                        break
-                _stage_win_safe(f"st{(pick or (st_start + tries % 12)):02d}")
-                tries += 1
         elif mtype == "gear_equip":
             _farm_auto_equip_team(api, max_attach=3)
         elif mtype == "stage_special":
@@ -5212,7 +5231,9 @@ def _farm_run_special_quests(
         else:
             break
 
-    total_claimed += _claim_ready()
+    if not stopped and aq is not None:
+        claimed_end, _ = _claim_ready()
+        total_claimed += claimed_end
     return {"quests_claimed": total_claimed, "last_stage": last_stage, "level": cur_level, "stopped": stopped}
 
 
@@ -5284,9 +5305,15 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
 
     cur_proxy = proxy_bal.acquire() if proxy_bal is not None else (proxy_fn() if proxy_fn else None)
     short_fid = (rec.get("rsn") or rec.get("filename") or fid)[:18]
+    _use_fast_pool = (proxy_bal is not None and len(proxy_bal) > 0) or (proxy_fn is not None)
 
     def _make_api(px: str | None, cookies: dict | None = None, lr=None, res_ts: int = 0) -> LgrgsApi:
-        a = LgrgsApi(proxy=px, resource_timestamp=res_ts)
+        a = LgrgsApi(
+            proxy=px,
+            resource_timestamp=res_ts,
+            timeout=(12.0 if _use_fast_pool else 30.0),
+            retries=(0 if _use_fast_pool else 1),
+        )
         a.load_cookies(cookies or {"LF_AC": lf, "guestCookie": lf, "udid": udid})
         if lr is not None:
             a.login_result = lr
@@ -5416,8 +5443,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                 pass
 
         short_tag = rsn or (rec.get("filename") or fid)[:18]
-        if upgrade_mineral:
-            _farm_upgrade_minerals(api, target_lv=(90 if do_special_quest else 99), player_level=cur_level)
+        # Skip pre-stage upgrade pass when gold is still low; post-stage runs with all earned Gold.
+        if upgrade_mineral and not do_special_quest and pre_level >= 20:
+            _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
 
         exp_boost_until_ms = 0
         if buy_exp_boost:
@@ -5806,7 +5834,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
             "elapsed_ms": int((time.time() - t0) * 1000),
             "error": "" if final_status == "done" else stop_reason,
         }
-        return _farm_db_update(fid, patch) or {**rec, **patch}
+        return _farm_db_update(fid, patch, flush=True) or {**rec, **patch}
     except Exception as exc:
         err_msg = str(exc)[:240]
         _farm_log(f"❌ [{(rec.get('rsn') or rec.get('filename') or fid)[:18]}] พลาด: {err_msg[:120]}")
@@ -5814,7 +5842,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
             "status": "error",
             "elapsed_ms": int((time.time() - t0) * 1000),
             "error": err_msg,
-        })
+        }, flush=True)
         raise RuntimeError(err_msg)
     finally:
         if proxy_bal is not None and cur_proxy:
@@ -8460,6 +8488,8 @@ class Handler(BaseHTTPRequestHandler):
                     _farm_log(f"🏁 จบงานไก่บี้: ครบด่าน {done['ok']} · หยุด/ค้าง {done['part']} · พลาด {done['fail']}")
                     _job_done(jid, result=done)
                 finally:
+                    with FARM_LOCK:
+                        _farm_write_disk_locked(_farm_load_locked())
                     _ACTIVE_FARM_BALANCER[0] = None
                     _FARM_ACTIVE[0] = False
             threading.Thread(target=_run_farm_batch, daemon=True).start()
