@@ -3659,10 +3659,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
         refreshed_lf = ""
 
         def _try_auto_get_lf_ac():
-            """Auto-fetch fresh LF_AC when expired (401):
-            1) GET /login (rotates LF_AC if session cookie still accepted)
+            """Fast HTTP-only auto-refresh of expired LF_AC (no disk scan!):
+            1) GET /login (rotates LF_AC if guestCookie still accepted)
             2) Trident POST /auth/v3.5/check/GUEST(udid) -> cc -> /login (API-minted XMLs)
-            3) Local accounts/*.json matching udid with refresh_user_token -> /auth/v3.8/refresh -> cc -> /login
             """
             from lgrgs_api.client import guest as _guest
             # 1) Direct /login
@@ -3671,8 +3670,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 _c = api.dump_cookies().get("LF_AC") or ""
                 if _c:
                     return _c, ""
-            except Exception:
-                pass
+            except Exception as _e1:
+                if _is_ipban(_e1) or _is_transient(_e1):
+                    raise
             # 2) Trident check/GUEST by udid
             try:
                 _auth = _guest.guest_check(udid, proxy=px_ref[0])
@@ -3681,23 +3681,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     _nlf = _lres.get("lf_ac") or ""
                     if _nlf:
                         return _nlf, _auth.cc
-            except Exception:
-                pass
-            # 3) Local store lookup by udid for refresh_user_token
-            try:
-                for _acc in store.list_accounts(ACCOUNTS_DIR):
-                    _au = (_acc.cookies or {}).get("udid") or getattr(_acc, "device_id", "") or ""
-                    _rt = getattr(_acc, "refresh_user_token", "") or ""
-                    if _au == udid and _rt:
-                        _r = _guest.guest_refresh(_rt, device_id=udid, country=nation, proxy=px_ref[0])
-                        if _r and _r.cc:
-                            _lres = _guest.guest_login_cc(_r.cc, nation_code=nation, proxy=px_ref[0])
-                            _nlf = _lres.get("lf_ac") or ""
-                            if _nlf:
-                                return _nlf, _r.cc
-                        break
-            except Exception:
-                pass
+            except Exception as _e2:
+                if _is_ipban(_e2) or _is_transient(_e2):
+                    raise
             return "", ""
 
         try:
@@ -4121,7 +4107,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
     px_ref = [proxy_bal.acquire() if proxy_bal else None]
     last_exc = None
     try:
-        for attempt in range(4):
+        for attempt in range(8):
             if stop_ev and stop_ev.is_set():
                 raise RuntimeError("หยุดงานโดยผู้ใช้")
             try:
@@ -4129,13 +4115,14 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 return _xg_db_update(xid, patch) or {**rec, **patch}
             except Exception as exc:
                 last_exc = exc
-                if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                if attempt < 7 and (_is_ipban(exc) or _is_transient(exc)):
                     if proxy_bal:
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                        time.sleep(0.1)
                     elif _is_ipban(exc):
                         _rotate_ip(f"xml-gacha:{xid}")
                     else:
-                        time.sleep(2)
+                        time.sleep(1.5)
                     continue
                 break
     finally:

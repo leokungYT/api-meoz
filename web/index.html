@@ -2958,6 +2958,7 @@ function settingsHydrate(){
       const el = document.getElementById(id);
       if (!el || dump[id] == null) return;
       if (el.type === 'checkbox') el.checked = !!dump[id];
+      else if (el.tagName === 'SELECT' && typeof dump[id] === 'boolean') el.value = dump[id] ? '1' : '0';
       else el.value = dump[id];
     });
   }catch(e){}
