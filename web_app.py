@@ -5102,6 +5102,16 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         except Exception:
             pass
 
+        # Confirm level-appropriate tutorial flags (e.g. AUTO_BATTLE / NRML_STG_AUTO_PLAY
+        # once cur_level >= 10, while keeping starter/locked flags natural like real ADB).
+        if stop_reason != "stopped":
+            try:
+                runner.confirm_tutorials_for_session(
+                    api, level=cur_level, last_stage_num=effective_cleared, parallel=8,
+                )
+            except Exception:
+                pass
+
         out_fn = _format_farm_xml_name(
             rec.get("filename") or "account.xml",
             cur_level,

@@ -262,7 +262,8 @@ def build_battle_log(
     uls = list(unit_levels) if unit_levels is not None else _extract_unit_levels(raw, team_type)
 
     dur = max(1, int(duration_sec))
-    t_mid = f"{max(1.0, dur * 0.66):.2f}"
+    t_mid_val = 0.62 if dur <= 1 else max(0.50, dur * 0.64)
+    t_mid = f"{t_mid_val:.2f}"
     t_end = f"{dur:.2f}"
     events = (
         [

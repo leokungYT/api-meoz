@@ -1473,45 +1473,53 @@ def stage_clear(
     return _run(name, _inner, directory, proxy=proxy)
 
 
-DEFAULT_TUTORIAL_CONFIRMS = (
+STARTER_TUTORIAL_CONFIRMS = (
     "HOME_INTRO",
     "TEAM",
-    "GO_STAGE2",
     "GIFT",
     "UPGRADE",
     "UPGRADE_GET",
-    "UPGRADE_MAX",
-    "UPGRADE_MAX_GET",
     "GACHA",
     "GACHA_PITY",
+    "SPCL_QUEST_NEWBIE",
+    "SEVENDAYS_QUEST",
+    "FRIEND",
+    "ITEM",
+)
+
+LV10_TUTORIAL_CONFIRMS = (
+    "BATTLE_SPEED",
+    "AUTO_BATTLE",
+    "NRML_STG_AUTO_PLAY",
+    "SPCL_STG_AUTO_PLAY",
+    "UPGRADE_MAX",
+    "UPGRADE_MAX_GET",
+    "TEAM_CHANGE",
+    "TEAM_CHANGE_SET",
     "EQIP_GACHA",
     "EQUIP_GET",
     "EQUIP_GET_MTRL",
     "EQUIP_REINF",
     "EQUIP_WEAR",
     "EQUIP_SWITCH",
-    "EQUIP_UNLIMIT",
-    "EQUIP_SPECIALIZE",
-    "ITEM",
     "TREASURE",
-    "FRIEND",
     "SALLY_WEAPON",
-    "BATTLE_SPEED",
-    "AUTO_BATTLE",
-    "NRML_STG_AUTO_PLAY",
-    "SPCL_STG_AUTO_PLAY",
-    "SPCL_QUEST_NEWBIE",
-    "SEVENDAYS_QUEST",
     "STAR_WISH",
     "ROULETTE",
     "BINGO",
     "RANDOMDICE",
     "RANGERS_PASS",
     "RANGERS_PASS_BUY",
-    "TEAM_CHANGE",
-    "TEAM_CHANGE_SET",
     "SKILL_PLUS_MATCH",
     "EVOLVE",
+    "EVENT_STAGE_MENU",
+    "EVENT_STAGE_TEAM",
+    "EVENT_STAGE_BATTLE",
+)
+
+MID_TUTORIAL_CONFIRMS = (
+    "EQUIP_UNLIMIT",
+    "EQUIP_SPECIALIZE",
     "EARN_DR_LEONARD",
     "EARN_SP_LEONARD",
     "ENDLESS",
@@ -1521,15 +1529,10 @@ DEFAULT_TUTORIAL_CONFIRMS = (
     "ENDLESS_V2_BOSS",
     "ENDLESS_V2_SIEGE",
     "ENDLESS_V2_TIME",
-    "EVENT_STAGE_MENU",
-    "EVENT_STAGE_TEAM",
-    "EVENT_STAGE_BATTLE",
     "EVENT_GUILD_RAID",
     "EXPEDITION_LAB",
     "EXTR_GRADE_SEVEN",
     "EXTR_LAB",
-    "HARD_MODE_STAGE",
-    "EXTREME_MODE_STAGE",
     "GUILD_WAR_MENU",
     "GUILD_WAR_TEAM",
     "LABYRINTH_MAIN",
@@ -1539,6 +1542,110 @@ DEFAULT_TUTORIAL_CONFIRMS = (
     "SPACE_TRAIN_MAIN",
     "SPACE_TRAIN_BATTLE",
 )
+
+LATE_TUTORIAL_CONFIRMS = (
+    "HARD_MODE_STAGE",
+    "EXTREME_MODE_STAGE",
+)
+
+DEFAULT_TUTORIAL_CONFIRMS = (
+    STARTER_TUTORIAL_CONFIRMS
+    + ("GO_STAGE2",)
+    + LV10_TUTORIAL_CONFIRMS
+    + MID_TUTORIAL_CONFIRMS
+    + LATE_TUTORIAL_CONFIRMS
+)
+
+
+def _stage_num_from_code(stage_code: str) -> int:
+    s = str(stage_code or "").strip().lower()
+    if s.startswith("st") and s[2:].isdigit():
+        return int(s[2:])
+    return 0
+
+
+def tutorial_confirms_for_account(level: int = 1, last_stage_num: int = 0) -> Tuple[str, ...]:
+    """Return tutorial confirm keys that genuinely unlock at ``level`` / ``last_stage_num`` on real ADB.
+
+    Crucially keeps ``AUTO_BATTLE``, ``NRML_STG_AUTO_PLAY``, ``SPCL_STG_AUTO_PLAY`` and
+    ``BATTLE_SPEED`` locked until player reaches LV 10+, matching the real Android client.
+    """
+    lv = max(1, int(level or 1))
+    st = max(0, int(last_stage_num or 0))
+    keys: List[str] = list(STARTER_TUTORIAL_CONFIRMS)
+    if st >= 1:
+        keys.append("GO_STAGE2")
+    if lv >= 10:
+        keys.extend(LV10_TUTORIAL_CONFIRMS)
+    if lv >= 30:
+        keys.extend(MID_TUTORIAL_CONFIRMS)
+    if lv >= 99 or st >= 120:
+        keys.extend(LATE_TUTORIAL_CONFIRMS)
+    return tuple(keys)
+
+
+def confirm_tutorials_for_session(
+    api: LgrgsApi,
+    *,
+    level: Optional[int] = None,
+    last_stage_num: Optional[int] = None,
+    parallel: int = 12,
+    include_all: bool = False,
+) -> Dict[str, Any]:
+    """Confirm nickname + level-appropriate tutorial flags on an already-logged-in session."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    lr = getattr(api, "login_result", None) or api.login()
+    tut_state = dict((getattr(lr, "raw", None) or {}).get("tutorialStep") or {})
+    cur_lv = int(level if level is not None else (getattr(lr, "level", 1) or 1))
+    cur_st = int(
+        last_stage_num
+        if last_stage_num is not None
+        else _stage_num_from_code(getattr(lr, "last_stage", "") or "")
+    )
+
+    nick_set = False
+    nick = str(getattr(lr, "rsn", "") or (lr.uid[:8] if getattr(lr, "uid", "") else "")).strip()
+    if nick:
+        try:
+            api.player_set_name(nick)
+            nick_set = True
+        except Exception:
+            pass
+
+    allowed = (
+        list(DEFAULT_TUTORIAL_CONFIRMS)
+        if include_all
+        else list(tutorial_confirms_for_account(cur_lv, cur_st))
+    )
+    allowed_set = set(allowed)
+    keys = [k for k in allowed if tut_state.get(k) is not True]
+    if include_all:
+        for k in sorted(tut_state):
+            if k != "START" and k not in allowed_set and tut_state.get(k) is not True:
+                keys.append(k)
+
+    def _cf(k: str) -> bool:
+        try:
+            api.tutorial_confirm(k)
+            return True
+        except Exception:
+            return False
+
+    confirmed = 0
+    if keys:
+        workers = max(1, min(16, int(parallel or 12)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            confirmed = sum(1 for ok in pool.map(_cf, keys) if ok)
+
+    return {
+        "nick_set": nick_set,
+        "nick": nick,
+        "level": cur_lv,
+        "last_stage_num": cur_st,
+        "confirmed": confirmed,
+        "attempted": len(keys),
+    }
 
 
 def export_cocos_prefs(
@@ -1634,10 +1741,10 @@ def run_tutorial(
                 )
                 actions.append({"step": "START", "result": _summarize_stage_win(win_out)})
 
-            ordered_keys = list(DEFAULT_TUTORIAL_CONFIRMS)
-            for k in sorted(tut_state):
-                if k not in ordered_keys and k != "START":
-                    ordered_keys.append(k)
+            ordered_keys = list(tutorial_confirms_for_account(
+                getattr(lr, "level", 1) or 1,
+                _stage_num_from_code(getattr(lr, "last_stage", "") or ""),
+            ))
 
             # The confirm list is ~65 keys and each is its own GET. Done in a row
             # that was 15-18s of the tutorial, all of it latency, none of it work
@@ -1718,53 +1825,32 @@ def finish_tutorial_skip(
     proxy: Optional[str] = None,
     parallel: int = 12,
     showcase_codes: Optional[Sequence[str]] = None,
+    include_all: bool = False,
 ) -> Dict[str, Any]:
-    """Confirm nickname + all tutorial flags on a kept account so opening the
-    XML in MuMu/Android skips Set Nickname and tutorial.
+    """Confirm nickname + level-appropriate tutorial flags on a kept account so
+    opening the XML in MuMu/Android behaves naturally like real ADB play.
 
-    Does NOT call ``/tutorial/player/units/save`` (which auto-fills Team 1 with
-    5 random/junk units). Instead, when ``showcase_codes`` is provided (the
-    pulled HIT hero codes), places ONLY those pulled heroes center-out
-    (slot 2 -> 1 -> 3 -> 0 -> 4) on Team 1 via ``POST /player/units/save/team1``.
+    At LV 1-9 (e.g. LV 3 rerolls), keeps LV 10+ features (``AUTO_BATTLE``,
+    ``NRML_STG_AUTO_PLAY``, ``SPCL_STG_AUTO_PLAY``, ``BATTLE_SPEED``) locked so
+    Auto unlocks genuinely when the player reaches LV 10.
     """
-    from concurrent.futures import ThreadPoolExecutor
-
     _SLOT_ORDER = (2, 1, 3, 0, 4)
 
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
-        lr = getattr(api, "login_result", None) or api.login()
-        tut_state = dict(lr.raw.get("tutorialStep") or {})
+        # Touch lobby attendance cleanly on kept accounts like real Android launch
+        try:
+            api.call("GET", "/attendance/cbu")
+        except Exception:
+            pass
+        tut_res = confirm_tutorials_for_session(
+            api, parallel=parallel, include_all=include_all,
+        )
+        nick_set = tut_res["nick_set"]
+        nick = tut_res["nick"]
+        confirmed = tut_res["confirmed"]
+        attempted = tut_res["attempted"]
 
-        # 1. Confirm nickname (eliminates the "Set Nickname" popup on client open)
-        nick_set = False
-        nick = str(lr.rsn or (lr.uid[:8] if lr.uid else "")).strip()
-        if nick:
-            try:
-                api.player_set_name(nick)
-                nick_set = True
-            except Exception:
-                pass
-
-        # 2. Confirm all unconfirmed tutorial flags concurrently (~3-4s)
-        keys = [k for k in DEFAULT_TUTORIAL_CONFIRMS if tut_state.get(k) is not True]
-        for k in sorted(tut_state):
-            if k != "START" and k not in keys and tut_state.get(k) is not True:
-                keys.append(k)
-
-        def _cf(k: str) -> bool:
-            try:
-                api.tutorial_confirm(k)
-                return True
-            except Exception:
-                return False
-
-        confirmed = 0
-        if keys:
-            workers = max(1, min(16, int(parallel or 12)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                confirmed = sum(1 for ok in pool.map(_cf, keys) if ok)
-
-        # 3. Place ONLY the pulled HIT heroes onto Team 1 (never auto-fill junk)
+        # Place ONLY the pulled HIT heroes onto Team 1 (never auto-fill junk)
         showcase_placed: List[str] = []
         want_codes: List[str] = []
         for raw_c in (showcase_codes or ()):
@@ -1818,7 +1904,7 @@ def finish_tutorial_skip(
             "nick_set": nick_set,
             "nick": nick,
             "confirmed": confirmed,
-            "attempted": len(keys),
+            "attempted": attempted,
             "showcase_placed": showcase_placed,
         }
     return _run(name, _inner, directory, proxy=proxy)
@@ -2072,6 +2158,7 @@ __all__ = [
     "batch_create_guests", "status", "gacha_overview", "target_catalog",
     "check_account", "gacha_pull_and_check", "giftbox",
     "claim_giftbox", "stage_info", "battle_setup", "stage_clear",
-    "run_tutorial", "finish_tutorial_skip", "sevendays", "grind_to_level",
+    "run_tutorial", "finish_tutorial_skip", "confirm_tutorials_for_session",
+    "tutorial_confirms_for_account", "sevendays", "grind_to_level",
     "trigger_first_login", "pvp_grind",
 ]
