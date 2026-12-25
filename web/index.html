@@ -987,7 +987,7 @@
               <input id="pv-maxb" type="number" min="0" max="5000" value="0">
             </div>
             <div style="flex:1;min-width:110px">
-              <label title="0 = แลกจนรูบี้หมด">🪽 เพดานแลก (0=หมดรูบี้)</label>
+              <label title="0 = แลกจนรูบี้หมด">⇄ เพดานแลก (0=หมดรูบี้)</label>
               <input id="pv-maxs" type="number" min="0" max="1000" value="0">
             </div>
             <div style="flex:1;min-width:110px">
@@ -1037,30 +1037,51 @@
       </div>
     </div>
 
+    <style>
+      .pv-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:14px}
+      .pv-kpi{background:var(--card-2,rgba(255,255,255,.03));border:1px solid var(--border,rgba(148,163,184,.18));border-radius:10px;padding:10px 12px}
+      .pv-kpi .k{font-size:11px;color:var(--muted,#94a3b8);margin-bottom:2px}
+      .pv-kpi .v{font-size:18px;font-weight:700;line-height:1.2}
+      .pv-kpi .s{font-size:11px;color:var(--muted,#94a3b8);margin-top:2px}
+      #pv-table th{font-size:12px;font-weight:600;color:var(--muted,#94a3b8);text-align:left;padding:9px 8px;border-bottom:1px solid var(--border,rgba(148,163,184,.2));white-space:nowrap}
+      #pv-table td{padding:9px 8px;border-bottom:1px solid var(--border,rgba(148,163,184,.12));vertical-align:middle}
+      #pv-table tbody tr:hover{background:rgba(148,163,184,.06)}
+      .pv-fname{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--muted,#94a3b8)}
+      .pv-pill-nw{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600}
+      .pv-rank-card{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+      .pv-rank-tier{font-size:12.5px;font-weight:700;line-height:1.15}
+      .pv-rank-pos{font-size:11px;color:var(--muted,#94a3b8);line-height:1.2}
+      .pv-delta{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700}
+      .pv-delta.up{background:rgba(16,185,129,.16);color:#10b981}
+      .pv-delta.dn{background:rgba(239,68,68,.16);color:#ef4444}
+      .pv-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:5px;box-shadow:0 0 0 3px rgba(16,185,129,.22)}
+    </style>
     <div class="card" style="margin-top:16px">
-      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
         <div class="flex" style="gap:8px;align-items:center">
           <h2 style="border:none;padding:0;margin:0">รายการ PvP</h2>
           <span class="pill b" id="pv-tbl-count">0</span>
+          <span class="pill g" id="pv-live-badge" style="display:none"><span class="pv-live-dot"></span>Live 1s</span>
         </div>
         <div class="flex" style="gap:8px;align-items:center">
-          <input id="pv-q" placeholder="ค้นหาชื่อไฟล์ / rsn..." style="width:220px;margin:0" oninput="renderPvp()">
+          <input id="pv-q" placeholder="ค้นหาชื่อไฟล์ / rsn / แรงค์..." style="width:230px;margin:0" oninput="renderPvp()">
           <button class="small ghost" style="margin:0" onclick="openAccountsDir('PVP_GRIND')">📂 เปิดโฟลเดอร์</button>
           <button class="small ghost" style="margin:0" onclick="loadPvp()">↻ รีเฟรช</button>
         </div>
       </div>
+      <div id="pv-kpi" class="pv-kpi-grid"></div>
       <div style="overflow:auto">
-        <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <table id="pv-table" style="width:100%;border-collapse:collapse;font-size:13px">
           <thead>
             <tr>
-              <th>ไฟล์</th>
-              <th>rsn / LV</th>
+              <th>ไอดี / ไฟล์</th>
+              <th>Rank ปัจจุบัน</th>
               <th>สถานะ</th>
-              <th>🏆 trophy ก่อน→หลัง</th>
-              <th>💎 รูบี้ ก่อน→หลัง</th>
-              <th>🪽 แลก</th>
-              <th>⚔ นัด (ชนะ/ล้ม)</th>
-              <th>เหลือขน</th>
+              <th>🏆 Trophy</th>
+              <th>💎 รูบี้</th>
+              <th>⇄ แลก</th>
+              <th>⚔ นัด</th>
+              <th>ขนรุ้งเหลือ</th>
               <th>.xml</th>
               <th></th>
             </tr>
@@ -4683,7 +4704,7 @@ async function pvStartRun(rerunAll){
   const jid = r.job_id;
   const startedAt = Date.now();
   const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
-  if (st) st.textContent = `🪽 กำลังวิ่ง ${r.started} ไอดี (${payload.workers} workers${netNote})`;
+  if (st) st.textContent = `⚡ กำลังวิ่ง ${r.started} ไอดี (${payload.workers} workers${netNote})`;
   _pvSig = '';
   await loadPvp();
   if (_pvPollTimer) clearInterval(_pvPollTimer);
@@ -4694,7 +4715,7 @@ async function pvStartRun(rerunAll){
     const p = j.progress || {};
     const done = p.done || 0, tot = p.total || r.started;
     const sec = Math.max(1, (Date.now() - startedAt) / 1000);
-    if (st) st.textContent = `🪽 กำลังทำงาน · เสร็จ ${done}/${tot} ไอดี (✔ ${p.hits||0} · พลาด/หยุด ${p.misses||0}) · ${Math.round(sec)}s`;
+    if (st) st.textContent = `⚡ กำลังทำงาน · เสร็จ ${done}/${tot} ไอดี (✔ ${p.hits||0} · พลาด/หยุด ${p.misses||0}) · ${Math.round(sec)}s`;
     if (j.state === 'done' || j.state === 'error'){
       clearInterval(_pvPollTimer); _pvPollTimer = null;
       const res = j.result || {};
@@ -4702,7 +4723,7 @@ async function pvStartRun(rerunAll){
       _pvSig = '';
       await loadPvp();
     }
-  }, 1500);
+  }, 1000);
 }
 
 async function pvStopRun(){
@@ -4731,6 +4752,82 @@ async function pvDeleteOne(pid){
   _pvSig = ''; loadPvp();
 }
 
+const _PV_TIER_META = {
+  BRONZE:   { name:'Bronze',   bg:'#78350f', fg:'#d97706', hi:'#fbbf24', rim:'#fcd34d', shape:'shield' },
+  SILVER:   { name:'Silver',   bg:'#334155', fg:'#94a3b8', hi:'#e2e8f0', rim:'#f8fafc', shape:'shield' },
+  GOLD:     { name:'Gold',     bg:'#854d0e', fg:'#eab308', hi:'#fef08a', rim:'#fde047', shape:'crown' },
+  PLATINUM: { name:'Platinum', bg:'#115e59', fg:'#14b8a6', hi:'#99f6e4', rim:'#5eead4', shape:'gem' },
+  DIAMOND:  { name:'Diamond',  bg:'#1e3a8a', fg:'#3b82f6', hi:'#bfdbfe', rim:'#60a5fa', shape:'gem' },
+  MASTER:   { name:'Master',   bg:'#4c1d95', fg:'#8b5cf6', hi:'#ede9fe', rim:'#c4b5fd', shape:'crown' },
+  CHAMPION: { name:'Champion', bg:'#7f1d1d', fg:'#ef4444', hi:'#fecaca', rim:'#fca5a5', shape:'crown' },
+  LEGEND:   { name:'Legend',   bg:'#831843', fg:'#ec4899', hi:'#fde047', rim:'#f472b6', shape:'legend' },
+};
+
+function _pvInferRank(leagueRaw, trophy){
+  let raw = String(leagueRaw || '').trim().toUpperCase();
+  raw = raw.replace(/^PVP_/, '').replace(/_NM$/, '');
+  if (raw){
+    const m = raw.match(/^(BRONZE|SILVER|GOLD|PLATINUM|DIAMOND|MASTER|CHAMPION|LEGEND)(?:_([123]))?$/);
+    if (m) return { tier: m[1], div: m[2] || '', inferred: false };
+    for (const k of Object.keys(_PV_TIER_META)){
+      if (raw.includes(k)) return { tier: k, div: '', inferred: false };
+    }
+  }
+  const t = Number(trophy || 0);
+  if (t <= 0) return null;
+  if (t >= 3400) return { tier:'LEGEND',   div:'',  inferred:true };
+  if (t >= 3000) return { tier:'CHAMPION', div:'1', inferred:true };
+  if (t >= 2600) return { tier:'MASTER',   div:'1', inferred:true };
+  if (t >= 2000) return { tier:'DIAMOND',  div:'1', inferred:true };
+  if (t >= 1400) return { tier:'PLATINUM', div:'2', inferred:true };
+  if (t >= 800)  return { tier:'GOLD',     div:'3', inferred:true };
+  if (t >= 400)  return { tier:'SILVER',   div:'2', inferred:true };
+  return { tier:'BRONZE', div:'1', inferred:true };
+}
+
+function pvRenderRank(r){
+  const tEnd = Number(r.trophy_end ?? r.trophy_start ?? 0);
+  const info = _pvInferRank(r.pvp_league || r.pvp_league_start, tEnd);
+  if (!info){
+    return `<div class="pv-rank-card">
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3 L27 7 V15 C27 22 22 27 16 29 C10 27 5 22 5 15 V7 Z" fill="#1e293b" stroke="#475569" stroke-width="1.6"/>
+        <text x="16" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="#64748b">-</text>
+      </svg>
+      <div><div class="pv-rank-tier" style="color:#64748b">ยังไม่ดึง</div><div class="pv-rank-pos">รอ /pvp/main</div></div>
+    </div>`;
+  }
+  const m = _PV_TIER_META[info.tier] || _PV_TIER_META.BRONZE;
+  const roman = ({'1':'I','2':'II','3':'III'}[info.div] || info.div || '');
+  const label = roman ? `${m.name} ${roman}` : m.name;
+  const rPos = Number(r.rank_pos || 0);
+  const posHtml = rPos > 0
+    ? `<span style="color:${m.hi};font-weight:600">#${rPos.toLocaleString()}</span> ในลีก`
+    : (info.inferred ? 'ประมาณจากถ้วย' : 'กำลังอัปเดตลีก');
+  const crown = (m.shape === 'crown' || m.shape === 'legend')
+    ? `<path d="M9 7 L12 3 L16 6.5 L20 3 L23 7 Z" fill="${m.hi}" stroke="${m.bg}" stroke-width="1"/>`
+    : (m.shape === 'gem'
+      ? `<polygon points="16,2 20,6 16,9 12,6" fill="${m.hi}" stroke="${m.bg}" stroke-width="0.9"/>`
+      : '');
+  const wing = m.shape === 'legend'
+    ? `<path d="M3 10 L7 12 L5 17 Z M29 10 L25 12 L27 17 Z" fill="${m.hi}" opacity="0.9"/>`
+    : '';
+  return `<div class="pv-rank-card" title="${label}${rPos>0?' · อันดับ #'+rPos.toLocaleString():''}">
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink:0">
+      ${wing}
+      <path d="M16 5 L26 8.5 V15.5 C26 21.8 21.5 26.8 16 29 C10.5 26.8 6 21.8 6 15.5 V8.5 Z" fill="${m.bg}" stroke="${m.rim}" stroke-width="1.8"/>
+      <path d="M16 7.5 L23.5 10 V15.3 C23.5 20.3 20.1 24.3 16 26.1 V7.5 Z" fill="${m.fg}" opacity="0.88"/>
+      <path d="M16 7.5 L8.5 10 V15.3 C8.5 20.3 11.9 24.3 16 26.1 V7.5 Z" fill="${m.hi}" opacity="0.42"/>
+      ${crown}
+      <text x="16" y="21" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff" stroke="${m.bg}" stroke-width="2.4" paint-order="stroke">${roman || '★'}</text>
+    </svg>
+    <div>
+      <div class="pv-rank-tier" style="color:${m.hi}">${label}</div>
+      <div class="pv-rank-pos">${posHtml}</div>
+    </div>
+  </div>`;
+}
+
 async function loadPvp(){
   try{
     const d = await API.get('/api/pvp/list');
@@ -4738,12 +4835,18 @@ async function loadPvp(){
     const logs = Array.isArray(d.logs) ? d.logs : [];
     const active = !!d.active;
     const sig = [next.length, active?1:0, logs.length,
-      next.map(r => `${r.id}:${r.status}:${r.trophy_end||0}:${r.ruby_end||0}:${r.battles_run||0}:${r.feather_end||0}`).join(',')
+      next.map(r => [
+        r.id, r.status, r.pvp_league||'', r.rank_pos||0,
+        r.trophy_start||0, r.trophy_end||0,
+        r.ruby_start||0, r.ruby_end||0,
+        r.swaps_done||0, r.battles_run||0, r.battles_won||0, r.battles_failed||0,
+        r.feather_end||0, r.error||''
+      ].join(':')).join(',')
     ].join('|');
     PV_ROWS = next; PV_LOGS = logs; PV_ACTIVE = active;
     if (sig !== _pvSig){ _pvSig = sig; renderPvp(); }
     if (active && !_pvPollTimer && !_pvFastTimer){
-      _pvFastTimer = setInterval(loadPvp, 1500);
+      _pvFastTimer = setInterval(loadPvp, 1000);
     } else if (!active && _pvFastTimer){
       clearInterval(_pvFastTimer); _pvFastTimer = null;
     }
@@ -4756,6 +4859,35 @@ function renderPvp(){
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   setTxt('pv-queue-badge', `${rows.length} ไอดี`);
   setTxt('pv-tbl-count', rows.length);
+  const liveBadge = document.getElementById('pv-live-badge');
+  if (liveBadge) liveBadge.style.display = PV_ACTIVE ? 'inline-flex' : 'none';
+
+  const nRunning = rows.filter(r => r.status === 'running').length;
+  const nDone = rows.filter(r => r.status === 'done').length;
+  const nErr = rows.filter(r => r.status === 'error' || r.status === 'stopped').length;
+  const totBattles = rows.reduce((a, r) => a + Number(r.battles_run || 0), 0);
+  const totWins = rows.reduce((a, r) => a + Number(r.battles_won || 0), 0);
+  const totGain = rows.reduce((a, r) => a + (Number(r.trophy_end||0) - Number(r.trophy_start||0)), 0);
+  let bestRow = null;
+  for (const r of rows){
+    const cur = Number(r.trophy_end ?? r.trophy_start ?? 0);
+    if (!bestRow || cur > Number(bestRow.trophy_end ?? bestRow.trophy_start ?? 0)) bestRow = r;
+  }
+  const bestInfo = bestRow ? _pvInferRank(bestRow.pvp_league || bestRow.pvp_league_start, bestRow.trophy_end ?? bestRow.trophy_start) : null;
+  const bestMeta = bestInfo ? _PV_TIER_META[bestInfo.tier] : null;
+  const bestLabel = bestInfo && bestMeta
+    ? `${bestMeta.name}${bestInfo.div ? ' ' + ({'1':'I','2':'II','3':'III'}[bestInfo.div]||bestInfo.div) : ''}`
+    : '-';
+  const kpiEl = document.getElementById('pv-kpi');
+  if (kpiEl){
+    kpiEl.innerHTML = `
+      <div class="pv-kpi"><div class="k">ไอดีทั้งหมด</div><div class="v">${rows.length}</div><div class="s">⏳ ${nRunning} · ✔ ${nDone} · ✗ ${nErr}</div></div>
+      <div class="pv-kpi"><div class="k">แรงค์สูงสุดในคิว</div><div class="v" style="color:${bestMeta?bestMeta.hi:'inherit'}">${bestLabel}</div><div class="s">${bestRow && bestRow.rank_pos ? `#${Number(bestRow.rank_pos).toLocaleString()} ในลีก` : (bestRow ? `🏆 ${Number(bestRow.trophy_end??bestRow.trophy_start??0).toLocaleString()}` : '-')}</div></div>
+      <div class="pv-kpi"><div class="k">ถ้วยสะสมรวม</div><div class="v" style="color:${totGain>=0?'#10b981':'#ef4444'}">${totGain>=0?'+':''}${totGain.toLocaleString()}</div><div class="s">จาก ${rows.length} ไอดี</div></div>
+      <div class="pv-kpi"><div class="k">นัดที่วิ่งรวม</div><div class="v">${totBattles.toLocaleString()}</div><div class="s">✔ ชนะ ${totWins.toLocaleString()} นัด</div></div>
+      <div class="pv-kpi"><div class="k">Win Rate</div><div class="v">${totBattles>0 ? Math.round((totWins/totBattles)*100) : 0}%</div><div class="s">${PV_ACTIVE ? 'กำลังอัปเดตสด 1s' : 'พร้อมรัน'}</div></div>
+    `;
+  }
 
   const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const stColor = s => s==='done'?'#059669':(s==='running'?'#2563eb':(s==='error'?'#dc2626':(s==='stopped'?'#b45309':'#64748b')));
@@ -4764,22 +4896,33 @@ function renderPvp(){
   const tb = document.getElementById('pv-tbody');
   if (tb){
     tb.innerHTML = rows
-      .filter(r => !q || (r.filename||'').toLowerCase().includes(q) || (r.rsn||'').toLowerCase().includes(q))
+      .filter(r => !q || (r.filename||'').toLowerCase().includes(q) || (r.rsn||'').toLowerCase().includes(q) || (r.pvp_league||'').toLowerCase().includes(q))
       .map(r => {
         const st = r.status || 'pending';
-        const trB = `${r.trophy_start||0} → ${r.trophy_end||0}`;
-        const rbB = `${r.ruby_start||0} → ${r.ruby_end||0}`;
-        const bt = `${r.battles_run||0} (✔${r.battles_won||0}/✗${r.battles_failed||0})`;
+        const tS = Number(r.trophy_start || 0), tE = Number(r.trophy_end ?? tS);
+        const tDiff = tE - tS;
+        const deltaHtml = tDiff !== 0
+          ? `<span class="pv-delta ${tDiff>0?'up':'dn'}">${tDiff>0?'+':''}${tDiff.toLocaleString()}</span>`
+          : '';
+        const trB = `<b>${tS.toLocaleString()}</b> → <b>${tE.toLocaleString()}</b>${deltaHtml}`;
+        const rbS = Number(r.ruby_start || 0), rbE = Number(r.ruby_end ?? rbS);
+        const rbB = `${rbS.toLocaleString()} → <b>${rbE.toLocaleString()}</b>`;
+        const bRun = Number(r.battles_run || 0), bWin = Number(r.battles_won || 0), bFail = Number(r.battles_failed || 0);
+        const bt = `<b>${bRun}</b> <span class="muted" style="font-size:11.5px">(✔${bWin} / ✗${bFail})</span>`;
+        const fname = String(r.filename || r.id || '');
         return `<tr>
-          <td>${esc(r.filename||r.id)}</td>
-          <td>${esc(r.rsn||'-')} <span class="muted">LV${r.level||0}</span></td>
-          <td><span class="pill" style="background:${stColor(st)};color:#fff">${stLabel(st)}</span>
-              ${r.error?`<div class="muted" style="font-size:11px;color:#dc2626">${esc(r.error)}</div>`:''}</td>
-          <td>${trB}</td>
-          <td>${rbB}</td>
-          <td>${r.swaps_done||0}</td>
-          <td>${bt}</td>
-          <td>${r.feather_end||0}</td>
+          <td>
+            <div style="font-weight:700;font-size:13px">${esc(r.rsn||'-')} <span class="muted" style="font-weight:500">LV${r.level||0}</span></div>
+            <div class="pv-fname" title="${esc(fname)}">${esc(fname)}</div>
+          </td>
+          <td>${pvRenderRank(r)}</td>
+          <td><span class="pv-pill-nw" style="background:${stColor(st)};color:#fff">${stLabel(st)}</span>
+              ${r.error?`<div class="muted" style="font-size:11px;color:#ef4444;margin-top:3px;max-width:170px">${esc(r.error)}</div>`:''}</td>
+          <td style="white-space:nowrap">${trB}</td>
+          <td style="white-space:nowrap">${rbB}</td>
+          <td style="white-space:nowrap"><b>${Number(r.swaps_done||0)}</b></td>
+          <td style="white-space:nowrap">${bt}</td>
+          <td style="white-space:nowrap">${Number(r.feather_end||0).toLocaleString()}</td>
           <td><a class="pill g" href="/api/pvp/xml?id=${encodeURIComponent(r.id)}" title="โหลด .xml">⬇</a></td>
           <td><button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="pvDeleteOne('${encodeURIComponent(r.id)}')">🗑</button></td>
         </tr>`;

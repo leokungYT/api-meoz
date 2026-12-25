@@ -2118,18 +2118,27 @@ def pvp_grind_session(
     min_pack_cost = min(p["needRuby"] for p in packs)
 
     trophy_start = 0
+    pvp_league_start = ""
+    pvp_league = ""
+    rank_pos = 0
     try:
         pm0 = api.pvp_main()
         if isinstance(pm0, Mapping):
             ppi = pm0.get("playerPvPInfo") or pm0.get("pvpInfo") or {}
             if isinstance(ppi, Mapping):
                 trophy_start = int(ppi.get("trophy") or 0)
+                pvp_league_start = str(ppi.get("pvpLeaguePhase") or "").strip()
+                pvp_league = pvp_league_start
+            my_rk = ((pm0.get("league") or {}).get("myRanking") or {}) if isinstance(pm0.get("league"), Mapping) else {}
+            if isinstance(my_rk, Mapping) and my_rk.get("rank") is not None:
+                rank_pos = int(my_rk["rank"])
             f_pm = _extract_feather_count(pm0)
             if f_pm > feather:
                 feather = f_pm
     except Exception:
         pass
     trophy_now = trophy_start
+    feather_start = feather
 
     swaps: List[Dict[str, Any]] = []
     battles: List[Dict[str, Any]] = []
@@ -2150,10 +2159,34 @@ def pvp_grind_session(
                 "rsn": rsn, "level": level,
                 "ruby_start": start_ruby, "ruby_end": ruby,
                 "trophy_start": trophy_start, "trophy_end": trophy_now,
-                "feather_end": feather,
+                "pvp_league_start": pvp_league_start, "pvp_league": pvp_league,
+                "rank_pos": rank_pos,
+                "feather_start": feather_start, "feather_end": feather,
                 "swaps_done": swaps_done,
                 "battles_run": ran, "battles_won": wins, "battles_failed": losses,
             })
+
+    def _refresh_pvp_rank() -> None:
+        nonlocal trophy_now, pvp_league, pvp_league_start, rank_pos, feather
+        try:
+            pm_r = api.pvp_main()
+            if isinstance(pm_r, Mapping):
+                ppi = pm_r.get("playerPvPInfo") or pm_r.get("pvpInfo") or {}
+                if isinstance(ppi, Mapping):
+                    if ppi.get("trophy") is not None:
+                        trophy_now = int(ppi["trophy"])
+                    ph = str(ppi.get("pvpLeaguePhase") or "").strip()
+                    if ph:
+                        pvp_league = ph
+                        if not pvp_league_start:
+                            pvp_league_start = ph
+                my_rk = ((pm_r.get("league") or {}).get("myRanking") or {}) if isinstance(pm_r.get("league"), Mapping) else {}
+                if isinstance(my_rk, Mapping) and my_rk.get("rank") is not None:
+                    rank_pos = int(my_rk["rank"])
+                if isinstance((pm_r.get("player") or {}).get("secondaryHearts"), Mapping):
+                    feather = _extract_feather_count(pm_r)
+        except Exception:
+            pass
 
     _emit_progress()
     _log(f"⚔️ เริ่ม PvP · LV {level} · รูบี้={ruby} · ขนนกรุ้ง={feather} · ถ้วย={trophy_start}")
@@ -2233,8 +2266,9 @@ def pvp_grind_session(
                 notes.append(f"enter err={exc.code}")
                 break
 
+            saw_enter_feather = isinstance(ent_raw, Mapping) and isinstance((ent_raw.get("player") or {}).get("secondaryHearts"), Mapping)
             f_ent = _extract_feather_count(ent_raw if isinstance(ent_raw, Mapping) else {})
-            if isinstance(ent_raw, Mapping) and isinstance((ent_raw.get("player") or {}).get("secondaryHearts"), Mapping):
+            if saw_enter_feather:
                 feather = f_ent
             opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or 300000)
             ent = StageEntry.from_payload(ent_raw, bt)
@@ -2253,16 +2287,22 @@ def pvp_grind_session(
                 if isinstance(sres, Mapping):
                     ppi = sres.get("playerPvPInfo") or {}
                     tr = ppi.get("trophy") if isinstance(ppi, Mapping) else sres.get("trophy")
-                    if isinstance(tr, int):
-                        trophy_now = tr
+                    if tr is not None:
+                        trophy_now = int(tr)
+                    ph = str(ppi.get("pvpLeaguePhase") or "").strip() if isinstance(ppi, Mapping) else ""
+                    if ph:
+                        pvp_league = ph
                     if isinstance((sres.get("player") or {}).get("secondaryHearts"), Mapping):
                         feather = _extract_feather_count(sres)
-                    else:
+                    elif not saw_enter_feather:
                         feather = max(0, feather - 1)
-                else:
+                elif not saw_enter_feather:
                     feather = max(0, feather - 1)
+                if ran == 1 or ran % 3 == 0 or feather == 0:
+                    _refresh_pvp_rank()
                 if ran == 1 or ran % 5 == 0 or feather == 0:
-                    _log(f"⚔️ PvP #{ran} ✔ vs {ou[:8]} · ถ้วย={trophy_now} · ขนเหลือ={feather}")
+                    rk_txt = f" [{pvp_league} #{rank_pos}]" if pvp_league else ""
+                    _log(f"⚔️ PvP #{ran} ✔ vs {ou[:8]} · ถ้วย={trophy_now}{rk_txt} · ขนเหลือ={feather}")
                 _emit_progress()
             except ApiError as exc:
                 losses += 1
@@ -2283,14 +2323,7 @@ def pvp_grind_session(
             break
 
     # Final read of /pvp/main + /home
-    try:
-        pm_end = api.pvp_main()
-        if isinstance(pm_end, Mapping):
-            ppi = pm_end.get("playerPvPInfo") or pm_end.get("pvpInfo") or {}
-            if isinstance(ppi, Mapping) and ppi.get("trophy") is not None:
-                trophy_now = int(ppi["trophy"])
-    except Exception:
-        pass
+    _refresh_pvp_rank()
     try:
         h_end = api.call("GET", "/home")
         if isinstance(h_end, Mapping):
@@ -2309,8 +2342,12 @@ def pvp_grind_session(
         "level": level,
         "trophy_start": trophy_start,
         "trophy_end": trophy_now,
+        "pvp_league_start": pvp_league_start,
+        "pvp_league": pvp_league,
+        "rank_pos": rank_pos,
         "ruby_start": start_ruby,
         "ruby_end": ruby,
+        "feather_start": feather_start,
         "feather_end": feather,
         "swaps_done": swaps_done,
         "swaps": swaps,
