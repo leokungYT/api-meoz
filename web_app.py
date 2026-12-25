@@ -3661,8 +3661,31 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             home = api.call("GET", home_ep)
         except ApiError as exc:
             if str(exc.code) == "401":
-                api.login()
-                home = api.call("GET", home_ep)
+                try:
+                    api.login()
+                    home = api.call("GET", home_ep)
+                except ApiError as exc2:
+                    if str(exc2.code) == "401":
+                        # Fallback: Trident guest_check(udid) -> fresh cc -> /login (recovers expired API-minted XMLs)
+                        try:
+                            from lgrgs_api.client import guest as _guest
+                            _auth = _guest.guest_check(udid, proxy=px_ref[0])
+                            if _auth and _auth.cc:
+                                _lres = _guest.guest_login_cc(_auth.cc, nation_code=nation, proxy=px_ref[0])
+                                _new_lf = _lres.get("lf_ac") or ""
+                                if _new_lf:
+                                    api.load_cookies({"LF_AC": _new_lf, "guestCookie": _new_lf, "udid": udid, "cc": _auth.cc})
+                                    home = api.call("GET", home_ep)
+                                else:
+                                    raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (เข้าเกมไม่ได้)")
+                            else:
+                                raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (เข้าเกมไม่ได้)")
+                        except RuntimeError:
+                            raise
+                        except Exception:
+                            raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (ต้องใช้ไฟล์ .xml ล่าสุดที่ยังไม่ถูกหมุน token)")
+                    else:
+                        raise
             else:
                 raise
         if not isinstance(home, dict):
@@ -3670,8 +3693,19 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
         player = home.get("player") or {}
         rsn = str(player.get("rsn") or "").strip()
         mid = str(player.get("mid") or "").strip()
+        uid = str(player.get("uid") or "").strip()
         level = int(player.get("level") or 0)
         pre_ruby = _extract_ruby_balance(home)
+
+        # Seed api.login_result so write-headers (uid) work on gacha_pull / giftbox / save_unit_team
+        if api.login_result is None and (uid or mid or rsn):
+            import types as _t
+            api.login_result = _t.SimpleNamespace(
+                uid=uid or mid or rsn,
+                mid=mid,
+                rsn=rsn,
+                level=level,
+            )
 
         # Optional pre-pull claim (auto-discovered popup + 7day + giftbox, matching Auto Reroll)
         if claim_first:
