@@ -3150,6 +3150,7 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
     nation = parsed.get("nation") or "TH"
+    nation = parsed.get("nation") or "TH"
 
     claim_popup = bool(opts.get("claim_popup", True))
     auto_popups = bool(opts.get("auto_popups", True))
@@ -3639,6 +3640,7 @@ def _team_run_one(tid: str, targets: list[str], proxy_fn=None, mode: str = "set"
 
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
+    nation = parsed.get("nation") or "TH"
 
     def _exec_once(px: str | None) -> dict:
         api = LgrgsApi(proxy=px)
@@ -3962,6 +3964,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
+    nation = parsed.get("nation") or "TH"
 
     banners_chain = list(opts.get("banners") or [])
     base_targets = list(opts.get("targets") or [])
@@ -5269,6 +5272,46 @@ class _FarmRetryingApi:
         return self._get().session
 
 
+def _write_pref_xml_atomic(xml_path: str, udid: str, lf_ac: str, nation: str = "TH", lock=None) -> bool:
+    """Persist rotated/revived ``LF_AC`` back into a ``_LINE_COCOS_PREF_KEY.xml`` file."""
+    if not xml_path or not udid or not lf_ac:
+        return False
+    try:
+        from lgrgs_api.client import guest as _guest
+        data = _guest.build_pref_xml(udid, lf_ac, nation_code=nation or "TH").encode("utf-8")
+        if lock is not None:
+            with lock:
+                with open(xml_path, "wb") as fw:
+                    fw.write(data)
+        else:
+            with open(xml_path, "wb") as fw:
+                fw.write(data)
+        return True
+    except Exception:
+        return False
+
+
+def _revive_guest_session(api, udid: str, nation: str = "TH", proxy: str | None = None,
+                          xml_path: str = "", lock=None) -> str:
+    """Revive an expired GUEST XML via Trident `check/GUEST` -> `cc` -> `/login` without MuMu."""
+    from lgrgs_api.client import guest as _guest
+    try:
+        auth = _guest.guest_check(udid, timeout=15.0, proxy=proxy)
+    except Exception as exc:
+        if "404" in str(exc) or "AUTH_404" in str(exc):
+            return ""
+        raise
+    if not auth or not auth.cc:
+        return ""
+    lres = _guest.guest_login_cc(auth.cc, nation_code=nation or "TH", timeout=15.0, proxy=proxy)
+    new_lf = str((lres or {}).get("lf_ac") or "").strip()
+    if not new_lf:
+        return ""
+    api.load_cookies({"LF_AC": new_lf, "guestCookie": new_lf, "cc": auth.cc, "udid": udid})
+    _write_pref_xml_atomic(xml_path, udid, new_lf, nation=nation, lock=lock)
+    return new_lf
+
+
 def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=None) -> dict:
     """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#30) on one .xml account."""
     from lgrgs_api.client.api import LgrgsApi, ApiError
@@ -5289,6 +5332,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
 
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
+    nation = parsed.get("nation") or "TH"
     start_stage = max(1, min(999, int(opts.get("start_stage") or 1)))
     raw_end = int(opts.get("end_stage") if opts.get("end_stage") is not None else 150)
     end_stage = 999 if raw_end <= 0 else max(start_stage, min(999, raw_end))
@@ -5358,6 +5402,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
         has_pool = (proxy_bal is not None and pool_n > 0) or (proxy_fn is not None)
         max_tries = max(6, min(12, pool_n + 3)) if has_pool else 4
         tried_401_login = False
+        tried_401_revive = False
         tried_401_swap = False
         for attempt in range(max_tries):
             try:
@@ -5373,22 +5418,30 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                         tried_401_login = True
                         try:
                             _raw_api.login()
+                            _nlf = _raw_api.dump_cookies().get("LF_AC") or ""
+                            if _nlf and _nlf != lf:
+                                _write_pref_xml_atomic(xml_path, udid, _nlf, nation=nation, lock=FARM_LOCK)
                             continue
                         except Exception as login_exc:
                             if has_pool and (_is_ipban(login_exc) or _is_transient(login_exc)):
                                 _swap_api_proxy(f"{label}:401-login", login_exc)
-                                try:
-                                    _raw_api.login()
-                                except Exception:
-                                    pass
+                                continue
+                    if not tried_401_revive:
+                        tried_401_revive = True
+                        try:
+                            _rev_lf = _revive_guest_session(
+                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=FARM_LOCK
+                            )
+                            if _rev_lf:
+                                _farm_log(f"🩺 [{short_fid}] ชุบ session 401 จาก UDID สำเร็จ (ไม่ต้องเปิด MuMu)")
+                                continue
+                        except Exception as rev_exc:
+                            if has_pool and (_is_ipban(rev_exc) or _is_transient(rev_exc)):
+                                _swap_api_proxy(f"{label}:401-revive", rev_exc)
                                 continue
                     if has_pool and not tried_401_swap:
                         tried_401_swap = True
                         _swap_api_proxy(f"{label}:401", exc)
-                        try:
-                            _raw_api.login()
-                        except Exception:
-                            pass
                         continue
                 if not is_last and (_is_ipban(exc) or _is_transient(exc)):
                     if has_pool:
@@ -5846,6 +5899,12 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
         }, flush=True)
         raise RuntimeError(err_msg)
     finally:
+        try:
+            _end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
+            if _end_lf and _end_lf != lf:
+                _write_pref_xml_atomic(xml_path, udid, _end_lf, nation=nation, lock=FARM_LOCK)
+        except Exception:
+            pass
         if proxy_bal is not None and cur_proxy:
             proxy_bal.release(cur_proxy)
 
@@ -8273,6 +8332,154 @@ class Handler(BaseHTTPRequestHandler):
                 _PVP_LOGS.clear()
             self._send(200, _json({"ok": True, "removed": n})); return
 
+        if path in ("/api/pvp/revive", "/api/farm/revive"):
+            kind = "pvp" if path == "/api/pvp/revive" else "farm"
+            if kind == "pvp" and _PVP_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังรัน PvP อยู่ — กดหยุดก่อนชุบ XML"})); return
+            if kind == "farm" and _FARM_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังรันไก่บี้อยู่ — กดหยุดก่อนชุบ XML"})); return
+            workers = max(1, min(64, int(body.get("workers") or 10)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", True))
+            revive_all = bool(body.get("all", False))
+            load_fn = _pvp_db_load if kind == "pvp" else _farm_db_load
+            upd_fn = _pvp_db_update if kind == "pvp" else _farm_db_update
+            log_fn = _pvp_log if kind == "pvp" else _farm_log
+            db_lock = PVP_LOCK if kind == "pvp" else FARM_LOCK
+            active_flag = _PVP_ACTIVE if kind == "pvp" else _FARM_ACTIVE
+            db = load_fn()
+            if revive_all:
+                target_ids = list(db.keys())
+            else:
+                target_ids = [pid for pid, r in db.items()
+                              if (r.get("status") or "pending") in ("error", "stopped", "pending", "partial")]
+            if not target_ids:
+                target_ids = list(db.keys())
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีไฟล์ .xml ในคิว"})); return
+
+            active_flag[0] = True
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
+            proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=max(10, workers)) if proxy_pool else None
+            jid = _job_new(f"{kind}_revive", {"count": len(target_ids), "workers": workers})
+            px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
+            log_fn(f"🩺 เริ่มชุบ .xml ผ่าน Trident {len(target_ids)} ไฟล์ · {workers} workers{px_txt}")
+
+            def _run_revive_batch():
+                import queue as _q
+                from lgrgs_api.client.api import LgrgsApi
+                qu = _q.Queue()
+                for xid in target_ids:
+                    qu.put(xid)
+                done = {"n": 0, "ok": 0, "fail": 0}
+                lk = threading.Lock()
+
+                def _rw():
+                    while True:
+                        try:
+                            xid = qu.get_nowait()
+                        except Exception:
+                            return
+                        rec = load_fn().get(xid)
+                        if not rec:
+                            continue
+                        xp = rec.get("xml_path") or ""
+                        tag = (rec.get("rsn") or rec.get("filename") or xid)[:22]
+                        px = proxy_bal.acquire() if proxy_bal is not None else None
+                        try:
+                            if not os.path.isfile(xp):
+                                raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+                            with open(xp, "r", encoding="utf-8", errors="replace") as fh:
+                                parsed = _parse_pref_xml(fh.read())
+                            if not parsed:
+                                raise ValueError("อ่าน UDID/LF_AC จาก XML ไม่ได้")
+                            udid = parsed["udid"]
+                            nation = parsed.get("nation") or "TH"
+                            new_lf = ""
+                            last_err = None
+                            max_try = max(3, min(8, len(proxy_pool) + 2)) if proxy_pool else 2
+                            api = None
+                            for _att in range(max_try):
+                                try:
+                                    api = LgrgsApi(proxy=px, timeout=(12.0 if proxy_pool else 20.0), retries=0 if proxy_pool else 1)
+                                    new_lf = _revive_guest_session(api, udid, nation=nation, proxy=px, xml_path=xp, lock=db_lock)
+                                    if not new_lf:
+                                        raise RuntimeError("กู้ไม่ได้: UDID ไม่มี GUEST session บน Trident (AUTH_404)")
+                                    home = api.call("GET", "/home")
+                                    if proxy_bal is not None and px:
+                                        proxy_bal.report_ok(px)
+                                    break
+                                except Exception as ex:
+                                    last_err = ex
+                                    if proxy_bal is not None and _att < max_try - 1 and (_is_ipban(ex) or _is_transient(ex)):
+                                        px = proxy_bal.swap(px, failed=True)
+                                        continue
+                                    raise
+                            if api is None or not new_lf:
+                                raise RuntimeError(str(last_err or "revive failed"))
+                            pl = (home or {}).get("player") or {}
+                            rsn = str(pl.get("rsn") or rec.get("rsn") or "")
+                            lv = int(pl.get("level") or rec.get("level") or 0)
+                            rb = _extract_ruby_balance(home or {})
+                            patch = {"status": "pending", "error": "", "rsn": rsn, "level": lv}
+                            if kind == "pvp":
+                                patch["ruby_start"] = rb
+                                patch["ruby_end"] = rb
+                                patch["feather_end"] = runner._extract_feather_count(home or {})
+                                try:
+                                    pm = api.pvp_main()
+                                    ppi = (pm or {}).get("playerPvPInfo") or {}
+                                    if isinstance(ppi, dict):
+                                        if ppi.get("trophy") is not None:
+                                            patch["trophy_start"] = int(ppi["trophy"])
+                                            patch["trophy_end"] = int(ppi["trophy"])
+                                        if ppi.get("pvpLeaguePhase"):
+                                            patch["pvp_league_start"] = str(ppi["pvpLeaguePhase"])
+                                            patch["pvp_league"] = str(ppi["pvpLeaguePhase"])
+                                    rk = ((pm or {}).get("league") or {}).get("myRanking") or {}
+                                    if isinstance(rk, dict) and rk.get("rank") is not None:
+                                        patch["rank_pos"] = int(rk["rank"])
+                                except Exception:
+                                    pass
+                            else:
+                                patch["ruby"] = rb
+                            upd_fn(xid, patch, flush=True)
+                            with lk:
+                                done["n"] += 1
+                                done["ok"] += 1
+                            log_fn(f"🩺 [{tag}] ชุบสำเร็จ! · {rsn} LV{lv} · 💎 {rb} Rb (อัปเดต .xml แล้ว)")
+                        except Exception as ex:
+                            em = str(ex)[:200]
+                            upd_fn(xid, {"status": "error", "error": em}, flush=True)
+                            with lk:
+                                done["n"] += 1
+                                done["fail"] += 1
+                            log_fn(f"❌ [{tag}] ชุบไม่สำเร็จ: {em[:120]}")
+                        finally:
+                            if proxy_bal is not None and px:
+                                proxy_bal.release(px)
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["ok"], "misses": done["fail"]}
+                try:
+                    ts = []
+                    for _ in range(min(workers, len(target_ids))):
+                        t = threading.Thread(target=_rw, daemon=True)
+                        t.start()
+                        ts.append(t)
+                    for t in ts:
+                        t.join()
+                    log_fn(f"🏁 ชุบ .xml เสร็จ: สำเร็จ {done['ok']} · ไม่ผ่าน {done['fail']}")
+                    _job_done(jid, result=done)
+                finally:
+                    active_flag[0] = False
+
+            threading.Thread(target=_run_revive_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
         if path == "/api/pvp/run":
             if _PVP_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังรัน PvP อยู่แล้ว — รอให้จบหรือกดหยุดก่อน"})); return
@@ -9135,19 +9342,17 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
     nation = parsed.get("nation") or "TH"
+    nation = parsed.get("nation") or "TH"
     tag = (rec.get("rsn") or rec.get("filename") or pid)[:24]
 
     def _save_fresh_lf_ac() -> None:
+        _end_lf = ""
         try:
-            end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
-            if end_lf and end_lf != lf:
-                from lgrgs_api.client import guest as _guest
-                xml_bytes = _guest.build_pref_xml(udid, end_lf, nation_code=nation).encode("utf-8")
-                with PVP_LOCK:
-                    with open(xml_path, "wb") as _fw:
-                        _fw.write(xml_bytes)
+            _end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
         except Exception:
             pass
+        if _end_lf and _end_lf != lf:
+            _write_pref_xml_atomic(xml_path, udid, _end_lf, nation=nation, lock=PVP_LOCK)
 
     _pvp_db_update(pid, {"status": "running", "error": ""})
 
@@ -9204,6 +9409,7 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
         has_pool = (proxy_bal is not None and pool_n > 0) or (proxy_fn is not None)
         max_tries = max(6, min(12, pool_n + 3)) if has_pool else 4
         tried_401_login = False
+        tried_401_revive = False
         tried_401_swap = False
         for attempt in range(max_tries):
             if stop_ev is not None and stop_ev.is_set():
@@ -9221,22 +9427,30 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
                         tried_401_login = True
                         try:
                             _raw_api.login()
+                            _nlf = _raw_api.dump_cookies().get("LF_AC") or ""
+                            if _nlf and _nlf != lf:
+                                _write_pref_xml_atomic(xml_path, udid, _nlf, nation=nation, lock=PVP_LOCK)
                             continue
                         except Exception as login_exc:
                             if has_pool and (_is_ipban(login_exc) or _is_transient(login_exc)):
                                 _swap_api_proxy(f"{label}:401-login", login_exc)
-                                try:
-                                    _raw_api.login()
-                                except Exception:
-                                    pass
+                                continue
+                    if not tried_401_revive:
+                        tried_401_revive = True
+                        try:
+                            _rev_lf = _revive_guest_session(
+                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=PVP_LOCK
+                            )
+                            if _rev_lf:
+                                _pvp_log(f"[{tag}] 🩺 ชุบ session 401 จาก UDID สำเร็จ (ไม่ต้องเปิด MuMu)")
+                                continue
+                        except Exception as rev_exc:
+                            if has_pool and (_is_ipban(rev_exc) or _is_transient(rev_exc)):
+                                _swap_api_proxy(f"{label}:401-revive", rev_exc)
                                 continue
                     if has_pool and not tried_401_swap:
                         tried_401_swap = True
                         _swap_api_proxy(f"{label}:401", exc)
-                        try:
-                            _raw_api.login()
-                        except Exception:
-                            pass
                         continue
                 if not is_last and (_is_ipban(exc) or _is_transient(exc)):
                     if has_pool:
@@ -9293,7 +9507,7 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
     except Exception as exc:
         err = str(exc or "unknown error")[:240]
         if "errorCode=401" in err:
-            err = "401: session ใน .xml หมดอายุ/ถูก login ซ้อน (ต้องดึงไฟล์ .xml ใหม่)"
+            err = "401: กู้ผ่าน Trident ไม่ได้ (บัญชีนี้อาจไม่ใช่ GUEST หรือถูกผูก/ลบบนเซิร์ฟเวอร์)"
         _pvp_log(f"[{tag}] ❌ พลาด: {err[:140]}")
         _pvp_db_update(pid, {
             "status": "error",

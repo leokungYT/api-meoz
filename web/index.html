@@ -858,6 +858,7 @@
           <button style="flex:2;min-width:165px;margin:0" onclick="fmStartRun(false)">▶ เริ่มไก่บี้ (รายการรอ/ต่อ)</button>
           <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="fmStopRun()">⏹ หยุด</button>
           <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="fmStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="reviveQueueXml('farm')" title="ชุบ .xml ที่ติด 401 ผ่าน Trident (ไม่ต้องเปิด MuMu)">🩺 ชุบ .xml 401</button>
           <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="fmDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
           <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="fmClearAll()">🗑 ล้างคิว</button>
         </div>
@@ -1011,6 +1012,7 @@
           <button style="flex:2;min-width:165px;margin:0;background:#8b5cf6" onclick="pvStartRun(false)">▶ เริ่มเรื้อน PvP</button>
           <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="pvStopRun()">⏹ หยุด</button>
           <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="pvStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="reviveQueueXml('pvp')" title="ชุบ .xml ที่ติด 401 ผ่าน Trident (ไม่ต้องเปิด MuMu)">🩺 ชุบ .xml 401</button>
           <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="pvDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
           <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="pvClearAll()">🗑 ล้างคิว</button>
         </div>
@@ -4683,6 +4685,32 @@ async function pvHandleFiles(files){
   _pvSig = '';
   await loadPvp();
   if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว PvP ${added} ไอดี${failed?` (ไม่ผ่าน ${failed})`:''} — กด "▶ เริ่มเรื้อน PvP"`;
+}
+
+async function reviveQueueXml(kind){
+  const isPvp = (kind === 'pvp');
+  const st = document.getElementById(isPvp ? 'pv-status' : 'fm-status');
+  const workers = Math.max(1, Math.min(64, parseInt(document.getElementById(isPvp ? 'pv-workers' : 'fm-workers')?.value || '10', 10) || 10));
+  const useProxy = !!document.getElementById(isPvp ? 'pv-proxy-pool' : 'fm-proxy-pool')?.checked;
+  if (st) st.textContent = '🩺 กำลังชุบไฟล์ .xml ผ่าน Trident (ไม่ต้องเปิด MuMu)...';
+  const r = await API.post(isPvp ? '/api/pvp/revive' : '/api/farm/revive', {workers, use_proxy_pool: useProxy});
+  if (!r.ok){ if (st) st.textContent = 'ชุบไม่สำเร็จ: ' + (r.err || '?'); return; }
+  if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีไฟล์ .xml ให้ชุบ'; return; }
+  const jid = r.job_id;
+  if (isPvp){ _pvSig = ''; await loadPvp(); } else { _fmSig = ''; await loadFarm(); }
+  const tm = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    if (isPvp) await loadPvp(); else await loadFarm();
+    if (!j) return;
+    const p = j.progress || {};
+    if (st) st.textContent = `🩺 กำลังชุบ .xml · ${p.done||0}/${p.total||r.started} (✔ ${p.hits||0} · ❌ ${p.misses||0})`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(tm);
+      const res = j.result || {};
+      if (st) st.textContent = `🩺 ชุบ .xml เสร็จ! ได้ไฟล์ใหม่ ${res.ok||0} ไฟล์ · ไม่ผ่าน ${res.fail||0} (โหลด ZIP หรือกดเริ่มต่อได้เลย)`;
+      if (isPvp){ _pvSig = ''; await loadPvp(); } else { _fmSig = ''; await loadFarm(); }
+    }
+  }, 1000);
 }
 
 async function pvStartRun(rerunAll){
