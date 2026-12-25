@@ -4559,6 +4559,19 @@ def _is_material_leonard(unit_code: str) -> bool:
     return bool(re.match(r"^u0+\d+[shu]-leonard$", uc))
 
 
+def _infer_unit_grade(u: dict) -> int:
+    """Return numeric star grade (1..8+) from unit dict or its unitCode."""
+    g = int((u or {}).get("grade") or (u or {}).get("unitGrade") or 0)
+    if g > 0:
+        return g
+    uc = str((u or {}).get("unitCode") or (u or {}).get("code") or "").lower()
+    m = re.match(r"^u\d+([ehus])-", uc)
+    if not m:
+        return 3
+    ch = m.group(1)
+    return 8 if ch in ("u", "h") else (7 if ch == "s" else 6)
+
+
 def _farm_pick_team5(owned_units: list[dict], mode: str = "low_first") -> tuple[dict[int, str], list[str]]:
     """Select up to 5 unique-unitCode units from inventory to fill Team 1 (slots 0..4).
 
@@ -4575,7 +4588,7 @@ def _farm_pick_team5(owned_units: list[dict], mode: str = "low_first") -> tuple[
         if not (inv and uc):
             continue
         lv = int(u.get("unitLevel") or u.get("level") or 0)
-        grade = int(u.get("grade") or u.get("unitGrade") or 0)
+        grade = _infer_unit_grade(u)
         cur = by_inv.get(inv)
         if cur is None or lv > cur["unitLevel"]:
             by_inv[inv] = {"invenId": inv, "unitCode": uc, "unitLevel": lv, "grade": grade}
@@ -4593,9 +4606,7 @@ def _farm_pick_team5(owned_units: list[dict], mode: str = "low_first") -> tuple[
     def _sort_key_high(item: dict):
         uc = item["unitCode"].lower()
         mat_pen = 1 if _is_material_leonard(uc) else 0
-        has_tier = re.match(r"^u\d+([ehus])-", uc)
-        tier_ch = has_tier.group(1) if has_tier else ""
-        g = item["grade"] if item["grade"] > 0 else (8 if tier_ch in ("u", "h") else (7 if tier_ch == "s" else (6 if tier_ch == "e" else 3)))
+        g = item["grade"]
         # Prefer 8* and 7* first, then 6*, 5*, starters
         tier_rank = 0 if g >= 8 else (1 if g == 7 else (2 if g >= 5 else 3))
         return (mat_pen, tier_rank, -g, -item["unitLevel"], item["invenId"])
@@ -4665,7 +4676,7 @@ def _infer_equip_type(eq: dict) -> str:
     et = str(eq.get("equipType") or eq.get("type") or "").strip().upper()
     if et in ("WEAPON", "ARMOR", "ACCESSORY"):
         return et
-    code = str(eq.get("equipItemCode") or eq.get("code") or "").lower()
+    code = str(eq.get("equipItemCode") or eq.get("equipCode") or eq.get("code") or "").lower()
     if "_amr_" in code or "armor" in code:
         return "ARMOR"
     if "_acc_" in code or "acc" in code:
@@ -4703,22 +4714,256 @@ def _farm_ensure_exp_boost(api, player_obj: dict | None = None, exp_until_ms: in
         return False, 0
 
 
-def _farm_upgrade_minerals(api, target_lv: int = 99) -> int:
-    """Upgrade ENERGY_PRODUCTION up to target_lv while coins allow; returns levels gained."""
+_FARM_UPGRADE_SPECS = (
+    ("ENERGY_PRODUCTION", "energyProductionLevel", 1),
+    ("ENERGY_MAX_LIMIT", "energyLimitLevel", 1),
+    ("MACHINE_ATTACK", "machineAttackLevel", 1),
+    ("MACHINE_HP", "machineHpLevel", 1),
+    ("MACHINE_ATTACK_SCOPE", "machineAttackScopeLevel", 1),
+    ("MACHINE_CHARGE", "machineChargeSpeedLevel", 100),
+    ("ACQUIRE_ENERGY", "acquireEnergyLevel", 100),
+    ("UNIT_HP", "unitHpLevel", 199),
+    ("UNIT_ATTACK", "unitAttackLevel", 199),
+)
+
+
+def _farm_upgrade_minerals(api, target_lv: int = 99, player_level: int = 0) -> int:
+    """Upgrade base/unlocked UPGRADE stats evenly up to ``target_lv`` while coins allow."""
     gained = 0
     try:
         st = api.call("GET", "/player/upgrade/status")
-        cur_p = int(((st or {}).get("playerUpgradeLevelStatus") or {}).get("energyProductionLevel") or 1)
-        while cur_p < target_lv:
-            cur_p += 1
-            api.call("POST", "/player/upgrade/", json_body={
-                "reinforceType": "ENERGY_PRODUCTION",
-                "reinforceLevel": cur_p,
-            })
-            gained += 1
+        levels = ((st or {}).get("playerUpgradeLevelStatus") or {})
+        active = []
+        for idx, (rtype, skey, min_lv) in enumerate(_FARM_UPGRADE_SPECS):
+            if player_level > 0 and player_level < min_lv:
+                continue
+            cur_lv = int(levels.get(skey) or 1)
+            if cur_lv < target_lv:
+                active.append([cur_lv, idx, rtype])
+        max_steps = len(_FARM_UPGRADE_SPECS) * max(1, int(target_lv))
+        for _ in range(max_steps):
+            if not active:
+                break
+            active.sort()
+            cur_lv, idx, rtype = active[0]
+            if cur_lv >= target_lv:
+                active.pop(0)
+                continue
+            try:
+                api.call("POST", "/player/upgrade/", json_body={
+                    "reinforceType": rtype,
+                    "reinforceLevel": cur_lv + 1,
+                })
+                gained += 1
+                active[0][0] = cur_lv + 1
+                if active[0][0] >= target_lv:
+                    active.pop(0)
+            except Exception:
+                # Out of coins for this level, maxed, or level-gated: drop and keep trying cheaper stats.
+                active.pop(0)
     except Exception:
         pass
     return gained
+
+
+def _farm_fort_upgrade_lowest(api, target_lv: int = 99) -> bool:
+    """Upgrade whichever Lv.1 base stat is currently lowest (cheapest for fort_upgrade_times)."""
+    try:
+        st = api.call("GET", "/player/upgrade/status")
+        levels = ((st or {}).get("playerUpgradeLevelStatus") or {})
+        cands = []
+        for idx, (rtype, skey, min_lv) in enumerate(_FARM_UPGRADE_SPECS):
+            if min_lv > 1:
+                continue
+            cur_lv = int(levels.get(skey) or 1)
+            if cur_lv < target_lv:
+                cands.append((cur_lv, idx, rtype))
+        cands.sort()
+        for cur_lv, _idx, rtype in cands:
+            try:
+                api.call("POST", "/player/upgrade/", json_body={
+                    "reinforceType": rtype,
+                    "reinforceLevel": cur_lv + 1,
+                })
+                return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def _farm_collect_units_and_team(ur: dict) -> tuple[list[dict], list[dict], set[str]]:
+    """Return ``(team1_units, all_units, protected_ids)`` deduplicated by invenId."""
+    tgroup = (ur or {}).get("playerUnitTeamGroupMap") or {}
+    team1_raw = list(((tgroup.get("team1") or {}).get("1") or [])) if isinstance(tgroup.get("team1"), dict) else []
+    pvp_raw = list(((tgroup.get("pvpteam") or {}).get("1") or [])) if isinstance(tgroup.get("pvpteam"), dict) else []
+    protected_ids: set[str] = set()
+    team1_ids: set[str] = set()
+    for u in team1_raw:
+        if isinstance(u, dict) and u.get("invenId"):
+            tid = str(u["invenId"])
+            team1_ids.add(tid)
+            protected_ids.add(tid)
+    for u in pvp_raw:
+        if isinstance(u, dict) and u.get("invenId"):
+            protected_ids.add(str(u["invenId"]))
+
+    by_inv: dict[str, dict] = {}
+    for u in list((ur or {}).get("playerUnits") or []) + team1_raw + pvp_raw:
+        if not isinstance(u, dict) or not u.get("invenId"):
+            continue
+        inv = str(u["invenId"])
+        lv = int(u.get("unitLevel") or u.get("level") or 0)
+        if u.get("lockYn") or u.get("useLab"):
+            protected_ids.add(inv)
+        prev = by_inv.get(inv)
+        if prev is None or lv >= int(prev.get("unitLevel") or prev.get("level") or 0):
+            by_inv[inv] = u
+
+    all_units = list(by_inv.values())
+    team1_units = [u for u in all_units if str(u["invenId"]) in team1_ids]
+    team1_units.sort(
+        key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)),
+        reverse=True,
+    )
+    return team1_units, all_units, protected_ids
+
+
+def _farm_reinforce_units(api, max_ops: int = 1, allow_fallback: bool = True) -> int:
+    """Safely level up Team 1 fighters using low-tier unlocked fodder outside teams."""
+    ops = 0
+    for _ in range(max(1, int(max_ops))):
+        try:
+            ur = api.player_units_equip(inven=True, team=True, deck=True)
+        except Exception:
+            break
+        team1_units, all_units, protected_ids = _farm_collect_units_and_team(ur)
+        targets = [
+            u for u in team1_units
+            if not _is_material_leonard(u.get("unitCode") or "")
+            and int(u.get("unitLevel") or u.get("level") or 1) < int(u.get("maxLevel") or u.get("playerUnitMaxLevel") or 140)
+        ]
+        if not targets:
+            targets = [
+                u for u in sorted(
+                    all_units,
+                    key=lambda x: (_infer_unit_grade(x), int(x.get("unitLevel") or x.get("level") or 0)),
+                    reverse=True,
+                )
+                if not _is_material_leonard(u.get("unitCode") or "")
+                and int(u.get("unitLevel") or u.get("level") or 1) < int(u.get("maxLevel") or u.get("playerUnitMaxLevel") or 140)
+            ]
+        if not targets:
+            break
+        tgt = targets[0]
+        tgt_id = str(tgt["invenId"])
+        safe_fodder = [
+            u for u in all_units
+            if str(u["invenId"]) != tgt_id
+            and str(u["invenId"]) not in protected_ids
+            and _infer_unit_grade(u) <= 4
+        ]
+        if not safe_fodder and allow_fallback:
+            safe_fodder = [
+                u for u in all_units
+                if str(u["invenId"]) != tgt_id
+                and str(u["invenId"]) not in protected_ids
+                and _infer_unit_grade(u) <= 6
+            ]
+        if not safe_fodder:
+            break
+        safe_fodder.sort(key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)))
+        mat_ids = [str(u["invenId"]) for u in safe_fodder[:5]]
+        try:
+            api.call("POST", f"/player/units/reinforce?reqId={int(time.time()*1000)}", json_body={
+                "invenId": tgt_id,
+                "materialInvenIds": mat_ids,
+            })
+            ops += 1
+        except Exception:
+            break
+    return ops
+
+
+def _farm_auto_equip_team(api, max_attach: int = 15) -> int:
+    """Attach highest-grade unequipped gears into empty slots on Team 1 heroes."""
+    attached = 0
+    try:
+        ur = api.player_units_equip(inven=True, team=True, deck=True)
+        pi = api.player_item(equip=True)
+    except Exception:
+        return 0
+    team1_units, all_units, _ = _farm_collect_units_and_team(ur)
+    if not team1_units:
+        team1_units = [
+            u for u in sorted(
+                all_units,
+                key=lambda x: (_infer_unit_grade(x), int(x.get("unitLevel") or x.get("level") or 0)),
+                reverse=True,
+            )
+            if not _is_material_leonard(u.get("unitCode") or "")
+        ][:5]
+
+    used_gear_ids: set[str] = set()
+    for u in all_units:
+        emap = u.get("equipMap")
+        if isinstance(emap, dict):
+            for gv in emap.values():
+                if isinstance(gv, dict) and gv.get("invenId"):
+                    used_gear_ids.add(str(gv["invenId"]))
+
+    raw_gears = (
+        list((pi or {}).get("playerEquipItems") or [])
+        + list((ur or {}).get("playerEquipItems") or [])
+        + list((ur or {}).get("playerEquips") or [])
+    )
+    free_by_type: dict[str, list[dict]] = {"WEAPON": [], "ARMOR": [], "ACCESSORY": []}
+    seen_gears: set[str] = set()
+    for eq in raw_gears:
+        if not isinstance(eq, dict) or not eq.get("invenId"):
+            continue
+        eid = str(eq["invenId"])
+        if eid in seen_gears or eid in used_gear_ids:
+            continue
+        if eq.get("unitInvenId") or eq.get("equipUnitInvenId") or eq.get("useUnitInvenId"):
+            continue
+        seen_gears.add(eid)
+        et = _infer_equip_type(eq)
+        free_by_type.setdefault(et, []).append(eq)
+
+    for glist in free_by_type.values():
+        glist.sort(
+            key=lambda g: (int(g.get("grade") or 0), int(g.get("equipLevel") or g.get("level") or 0), int(g.get("invenId") or 0)),
+            reverse=True,
+        )
+
+    for u in team1_units:
+        if attached >= max_attach or _is_material_leonard(u.get("unitCode") or ""):
+            continue
+        emap = u.get("equipMap") if isinstance(u.get("equipMap"), dict) else {}
+        filled_types = {str(k).upper() for k, v in emap.items() if v}
+        for gv in emap.values():
+            if isinstance(gv, dict):
+                filled_types.add(_infer_equip_type(gv))
+        for et in ("WEAPON", "ARMOR", "ACCESSORY"):
+            if attached >= max_attach:
+                break
+            if et in filled_types or not free_by_type.get(et):
+                continue
+            eq = free_by_type[et].pop(0)
+            try:
+                api.call("POST", "/player/units/equip/attach", json_body={
+                    "unitInvenId": str(u["invenId"]),
+                    "equipType": et,
+                    "equipInvenId": str(eq["invenId"]),
+                })
+                attached += 1
+                filled_types.add(et)
+            except Exception:
+                free_by_type[et].insert(0, eq)
+                break
+    return attached
 
 
 def _farm_run_special_quests(
@@ -4833,18 +5078,9 @@ def _farm_run_special_quests(
                 if isinstance(sm.get("level"), int):
                     cur_level = sm["level"]
         elif mtype == "unit_reinforce":
-            ur = api.player_units_equip(inven=True, team=True, deck=True)
-            inven = list((ur or {}).get("playerUnits") or [])
-            if len(inven) >= 2:
-                inven.sort(key=lambda u: (int(u.get("grade") or 0), int(u.get("unitLevel") or 0)))
-                api.call("POST", f"/player/units/reinforce?reqId={int(time.time()*1000)}", json_body={
-                    "invenId": str(inven[-1]["invenId"]),
-                    "materialInvenIds": [str(inven[0]["invenId"])],
-                })
+            _farm_reinforce_units(api, max_ops=1, allow_fallback=True)
         elif mtype == "fort_upgrade_times":
-            st = api.call("GET", "/player/upgrade/status")
-            cur_p = int(((st or {}).get("playerUpgradeLevelStatus") or {}).get("energyProductionLevel") or 1)
-            api.call("POST", "/player/upgrade/", json_body={"reinforceType": "ENERGY_PRODUCTION", "reinforceLevel": cur_p + 1})
+            _farm_fort_upgrade_lowest(api, target_lv=99)
         elif mtype == "treasure":
             ar = str(aq.get("missionObject") or "ar01")
             anum = int(ar[2:])
@@ -4877,17 +5113,7 @@ def _farm_run_special_quests(
                 _stage_win_safe(f"st{(pick or (st_start + tries % 12)):02d}")
                 tries += 1
         elif mtype == "gear_equip":
-            ur = api.player_units_equip(inven=True, team=True, deck=True)
-            pi = api.player_item(equip=True)
-            equips = (pi or {}).get("playerEquipItems") or (ur or {}).get("playerEquipItems") or []
-            units = list((ur or {}).get("playerUnits") or [])
-            if equips and units:
-                eq, un = equips[0], units[0]
-                api.call("POST", "/player/units/equip/attach", json_body={
-                    "unitInvenId": str(un["invenId"]),
-                    "equipType": _infer_equip_type(eq),
-                    "equipInvenId": str(eq.get("invenId")),
-                })
+            _farm_auto_equip_team(api, max_attach=3)
         elif mtype == "stage_special":
             need = max(1, int(aq.get("completionCount") or 3) - int(aq.get("currentCount") or 0))
             sa = api.call("GET", "/special/area", params={"admission": "true"})
@@ -5084,7 +5310,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
 
         short_tag = rsn or (rec.get("filename") or fid)[:18]
         if upgrade_mineral:
-            _farm_upgrade_minerals(api, target_lv=99)
+            _farm_upgrade_minerals(api, target_lv=(90 if do_special_quest else 99), player_level=cur_level)
 
         exp_boost_until_ms = 0
         if buy_exp_boost:
@@ -5418,6 +5644,24 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     cur_hearts = int(he["total"])
         except Exception:
             pass
+
+        # Post-farm polish: attach quest gears onto Team 1 & spend earned Gold on all unlocked UPGRADE stats
+        if stop_reason != "stopped":
+            if do_special_quest:
+                try:
+                    eq_n = _farm_auto_equip_team(api, max_attach=15)
+                    rf_n = _farm_reinforce_units(api, max_ops=2, allow_fallback=False)
+                    if eq_n or rf_n:
+                        _farm_log(f"🛡 [{short_tag}] ติดเกียร์ทีม 1 (+{eq_n}) · อัปเวลตัว (+{rf_n})")
+                except Exception:
+                    pass
+            if upgrade_mineral:
+                try:
+                    up_n = _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
+                    if up_n:
+                        _farm_log(f"⛏ [{short_tag}] อัปเกรดฐานครบทุกช่อง (+{up_n} ระดับ · LV {cur_level})")
+                except Exception:
+                    pass
 
         # Confirm nickname cleanly without blasting bulk tutorial_confirm skip APIs.
         if stop_reason != "stopped":
