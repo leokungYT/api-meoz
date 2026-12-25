@@ -279,6 +279,10 @@
     <span class="ico">🔑</span>
     <span class="tt"><b>Login เข้าเกม</b><small>login สะสม + รับของ .xml/.zip</small></span>
   </button>
+  <button class="tab" data-tab="revive" onclick="showTab('revive')">
+    <span class="ico">🩺</span>
+    <span class="tt"><b>ชุบ .xml 401</b><small>กู้ session จาก udid ไม่ต้องเปิด MuMu</small></span>
+  </button>
   <button class="tab" data-tab="team" onclick="showTab('team')">
     <span class="ico">👑</span>
     <span class="tt"><b>จัดทีมโชว์</b><small>ตั้งทีม 1 กลางหน้า + .xml</small></span>
@@ -350,9 +354,9 @@
   body[data-tab="accounts"] main{grid-template-columns:1fr}
   .lg-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
   @media(max-width:920px){.lg-grid{grid-template-columns:1fr}}
-  #lg-drop:hover,#tm-drop:hover,#xg-drop:hover,#fm-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
-  #lg-drop.drag,#tm-drop.drag,#xg-drop.drag,#fm-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
-  #lg-drop.drag svg,#tm-drop.drag svg,#xg-drop.drag svg,#fm-drop.drag svg{stroke:#3b82f6}
+  #lg-drop:hover,#tm-drop:hover,#xg-drop:hover,#fm-drop:hover,#pv-drop:hover,#rv-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
+  #lg-drop.drag,#tm-drop.drag,#xg-drop.drag,#fm-drop.drag,#pv-drop.drag,#rv-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
+  #lg-drop.drag svg,#tm-drop.drag svg,#xg-drop.drag svg,#fm-drop.drag svg,#pv-drop.drag svg,#rv-drop.drag svg{stroke:#3b82f6}
   .lg-step{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;color:#334155}
   .lg-step b.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
     border-radius:50%;background:#eff6ff;color:#2563eb;font-size:12px;flex:0 0 22px}
@@ -1089,6 +1093,102 @@
             </tr>
           </thead>
           <tbody id="pv-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div data-page="revive">
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">🩺 ชุบ .xml หมดอายุ / 401 (ไม่ต้องเปิด MuMu)</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">โยน .xml หรือ .zip ที่ติด 401 — ระบบดึง <code>cc</code> จาก Trident ด้วย <code>udid</code> แล้วออก <code>LF_AC</code> ใบใหม่เขียนกลับเข้าไฟล์ .xml ให้ทันที</div>
+          </div>
+          <span class="pill b" id="rv-queue-badge">0 ไฟล์</span>
+        </div>
+
+        <label id="rv-drop" for="rv-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:30px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#b45309">ลากไฟล์ .xml / .zip มาวาง หรือกดเลือกไฟล์</div>
+          <div class="muted" style="font-size:12px">รองรับหลายไฟล์พร้อมกัน — ชุบเสร็จกดโหลด ZIP ไปใช้กับทุกแท็บได้ทันที</div>
+          <input id="rv-file" type="file" accept=".xml,.zip" multiple style="display:none" onchange="rvHandleFiles(this.files);this.value=''">
+        </label>
+
+        <div class="row" style="gap:8px;margin-top:12px;align-items:end;flex-wrap:wrap">
+          <div style="flex:1;min-width:110px">
+            <label>Workers (1–64)</label>
+            <input id="rv-workers" type="number" min="1" max="64" value="10">
+          </div>
+          <div style="flex:2;min-width:200px">
+            <label class="sw" title="ใช้ Proxy Pool พร้อมสลับอัตโนมัติ">
+              <input type="checkbox" id="rv-proxy-pool" checked><i></i>
+              <span>ใช้ Proxy Pool (สลับอัตโนมัติ)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:170px;margin:0;background:#d97706" onclick="rvStartRun(false)">🩺 เริ่มชุบ .xml (รอ/พลาด)</button>
+          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="rvStartRun(true)">🔁 ชุบใหม่ทั้งหมด</button>
+          <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="rvDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="rvClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="rv-status" class="muted" style="margin-top:8px;font-size:12.5px">พร้อมรับไฟล์ .xml หรือ .zip</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#d97706;text-transform:uppercase;margin-bottom:4px">HOW IT WORKS</div>
+          <h2 style="border:none;padding:0;margin:0 0 10px">ชุบ .xml ทำงานยังไง</h2>
+          <div class="lg-step"><b class="num">1</b><div><b>อ่าน UDID จากไฟล์ .xml</b> — ใช้ <code>_DEVICE_UUID_KEY</code> ยิง <code>/auth/v3.5/check/GUEST</code> บน Trident เพื่อขอ <code>cc</code> ใหม่</div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>ออก LF_AC ใบใหม่</b> — ยิง <code>/v12.4/login</code> ด้วย <code>cc</code> แล้วเข้ารหัส <code>_ENC_LF_AC_KEY</code> เขียนกลับลงไฟล์ .xml อัตโนมัติ</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>ยืนยัน <code>/home</code> จริง</b> — เช็ก <code>rsn / LV / รูบี้</code> ให้ชัวร์ว่า .xml กลับมาใช้งานได้ 100% พร้อมโหลดออกเป็น ZIP</div></div>
+        </div>
+
+        <div class="card" style="padding:14px 16px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b style="font-size:13px;color:#0f172a">📜 Log การชุบ .xml</b>
+            <span class="muted" id="rv-log-cnt" style="font-size:11.5px">0 บรรทัด</span>
+          </div>
+          <pre id="rv-log" class="log" style="margin:0;height:200px;max-height:200px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#1c1917;color:#fde68a">ยังไม่มี log — โยนไฟล์ .xml แล้วกด "🩺 เริ่มชุบ .xml"</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <div class="flex" style="gap:8px;align-items:center">
+          <h2 style="border:none;padding:0;margin:0">รายการ .xml ชุบ session</h2>
+          <span class="pill b" id="rv-tbl-count">0</span>
+        </div>
+        <div class="flex" style="gap:8px;align-items:center">
+          <button class="small ghost" style="margin:0" onclick="openAccountsDir('REVIVED_XML')">📂 เปิดโฟลเดอร์</button>
+          <button class="small ghost" style="margin:0" onclick="_rvSig='';loadRevive()">↻ รีเฟรช</button>
+        </div>
+      </div>
+      <div style="overflow:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead>
+            <tr>
+              <th>ไฟล์</th>
+              <th>rsn / LV</th>
+              <th>💎 รูบี้</th>
+              <th>สถานะ</th>
+              <th>.xml</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rv-tbody"></tbody>
         </table>
       </div>
     </div>
@@ -3317,6 +3417,7 @@ function loadAll(){
   if ((tab === 'xmlgacha' || first) && typeof loadXmlGacha === 'function') loadXmlGacha();
   if ((tab === 'farm' || first) && typeof loadFarm === 'function') loadFarm();
   if ((tab === 'pvp' || first) && typeof loadPvp === 'function') loadPvp();
+  if ((tab === 'revive' || first) && typeof loadRevive === 'function') loadRevive();
 }
 
 async function refreshLicensePill(){
@@ -3620,11 +3721,12 @@ function showTab(name){
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้อน PvP', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้อน PvP', revive:'ชุบ .xml 401', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
   if (name === 'pvp' && typeof loadPvp === 'function') loadPvp();
+  if (name === 'revive' && typeof loadRevive === 'function') loadRevive();
   if (name === 'accounts' && typeof loadAccounts === 'function') loadAccounts();
 }
 showTab(localStorage.getItem('activeTab') || 'create');
@@ -5166,13 +5268,130 @@ function renderFarm(){
     : '');
 }
 
-(function wireFarmDrop(){
-  const dz = document.getElementById('fm-drop');
-  if (!dz) return;
-  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
-  ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
-  dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) fmHandleFiles(e.dataTransfer.files); });
+(function wireReviveAndPvpDrop(){
+  [['fm-drop', fmHandleFiles], ['pv-drop', pvHandleFiles], ['rv-drop', rvHandleFiles]].forEach(([id, fn]) => {
+    const dz = document.getElementById(id);
+    if (!dz || dz.dataset.wired) return;
+    dz.dataset.wired = '1';
+    ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+    ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
+    dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) fn(e.dataTransfer.files); });
+  });
 })();
+
+let RV_ROWS = [], RV_LOGS = [], RV_ACTIVE = false, _rvSig = '', _rvPoll = null;
+
+async function rvHandleFiles(files){
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const st = document.getElementById('rv-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/revive/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){ added += (r.added||0); failed += (r.failed? r.failed.length:0); } else failed += 1;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/revive/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){ failed += 1; }
+  }
+  _rvSig = '';
+  await loadRevive();
+  if (st) st.textContent = `เพิ่มไฟล์เข้าคิวชุบแล้ว ${added} ไฟล์${failed?` (ไม่ผ่าน ${failed})`:''} — กด "🩺 เริ่มชุบ .xml"`;
+}
+
+async function rvStartRun(all){
+  const st = document.getElementById('rv-status');
+  const workers = Math.max(1, Math.min(64, parseInt(document.getElementById('rv-workers')?.value || '10', 10) || 10));
+  const use_proxy_pool = !!document.getElementById('rv-proxy-pool')?.checked;
+  if (st) st.textContent = '🩺 กำลังส่งคำสั่งชุบ .xml ผ่าน Trident...';
+  const r = await API.post('/api/revive/run', {workers, use_proxy_pool, all: !!all});
+  if (!r.ok){ if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?'); return; }
+  if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีไฟล์ให้ชุบ'; return; }
+  const jid = r.job_id;
+  _rvSig = '';
+  await loadRevive();
+  if (_rvPoll) clearInterval(_rvPoll);
+  _rvPoll = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadRevive();
+    if (!j) return;
+    const p = j.progress || {};
+    if (st) st.textContent = `🩺 กำลังชุบ · ${p.done||0}/${p.total||r.started} (✔ ${p.hits||0} · ❌ ${p.misses||0})`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_rvPoll); _rvPoll = null;
+      const res = j.result || {};
+      if (st) st.textContent = `🩺 ชุบเสร็จแล้ว! สำเร็จ ${res.ok||0} · ไม่ผ่าน ${res.fail||0} (โหลด ZIP ด้านบนได้เลย)`;
+      _rvSig = '';
+      await loadRevive();
+    }
+  }, 1000);
+}
+
+function rvDownloadZip(){
+  if (!RV_ROWS.length){ alert('ยังไม่มีไฟล์ในคิวชุบ'); return; }
+  window.location = '/api/revive/zip';
+}
+
+async function rvClearAll(){
+  if (!confirm('ล้างรายการชุบ .xml ทั้งหมด?')) return;
+  await API.post('/api/revive/clear', {});
+  _rvSig = '';
+  const st = document.getElementById('rv-status');
+  if (st) st.textContent = 'ล้างคิวเรียบร้อย';
+  loadRevive();
+}
+
+async function rvDeleteOne(rid){
+  await API.post('/api/revive/delete', {id: rid});
+  _rvSig = ''; loadRevive();
+}
+
+async function loadRevive(){
+  try{
+    const d = await API.get('/api/revive/list');
+    const next = d.rows || [], logs = d.logs || [], active = !!d.active;
+    const sig = [next.length, active?1:0, logs.length,
+      next.map(r => `${r.id}:${r.status}:${r.rsn||''}:${r.level||0}:${r.ruby||0}:${r.error||''}`).join(',')
+    ].join('|');
+    RV_ROWS = next; RV_LOGS = logs; RV_ACTIVE = active;
+    if (sig !== _rvSig){ _rvSig = sig; renderRevive(); }
+  }catch(e){}
+}
+
+function renderRevive(){
+  const rows = RV_ROWS || [];
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('rv-queue-badge', `${rows.length} ไฟล์`);
+  setTxt('rv-tbl-count', rows.length);
+  const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const stColor = s => s==='done'?'#059669':(s==='error'?'#dc2626':'#64748b');
+  const stLabel = s => ({done:'✔ ชุบแล้ว', error:'✗ ไม่ผ่าน', pending:'⏸ รอชุบ'}[s] || s || '-');
+  const tb = document.getElementById('rv-tbody');
+  if (tb){
+    tb.innerHTML = rows.map(r => `<tr>
+      <td><div class="pv-fname" style="max-width:260px;color:#0f172a;font-weight:600" title="${esc(r.filename)}">${esc(r.filename||r.id)}</div></td>
+      <td>${esc(r.rsn||'-')} <span class="muted">LV${r.level||0}</span></td>
+      <td><b>${Number(r.ruby||0).toLocaleString()}</b></td>
+      <td><span class="pv-pill-nw" style="background:${stColor(r.status)};color:#fff">${stLabel(r.status)}</span>
+          ${r.error?`<div class="muted" style="font-size:11px;color:#dc2626;margin-top:2px">${esc(r.error)}</div>`:''}</td>
+      <td><a class="pill g" href="/api/revive/xml?id=${encodeURIComponent(r.id)}" title="โหลด .xml">⬇</a></td>
+      <td><button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="rvDeleteOne('${encodeURIComponent(r.id)}')">🗑</button></td>
+    </tr>`).join('') || `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">ยังไม่มีไฟล์ — โยน .xml หรือ .zip ลงมาได้เลย</td></tr>`;
+  }
+  const logEl = document.getElementById('rv-log'), logCnt = document.getElementById('rv-log-cnt');
+  if (logEl){
+    logEl.textContent = RV_LOGS.length ? RV_LOGS.join('\n') : 'ยังไม่มี log — โยนไฟล์ .xml แล้วกด "🩺 เริ่มชุบ .xml"';
+    logEl.scrollTop = logEl.scrollHeight;
+    if (logCnt) logCnt.textContent = `${RV_LOGS.length} บรรทัด`;
+  }
+}
 
 // ---------- live-reload (SSE auto-refresh when server HTML/JS/CSS or .py changes) ----------
 (function(){

@@ -285,6 +285,8 @@ FARM_DIR = os.path.join(ACCOUNTS_DIR, "FARM_RUBY")
 FARM_DB = os.path.join(FARM_DIR, "_db.json")
 PVP_DIR = os.path.join(ACCOUNTS_DIR, "PVP_GRIND")
 PVP_DB = os.path.join(PVP_DIR, "_db.json")
+REVIVE_DIR = os.path.join(ACCOUNTS_DIR, "REVIVED_XML")
+REVIVE_DB = os.path.join(REVIVE_DIR, "_db.json")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -7564,6 +7566,62 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="xml_gacha_{label}_{total_n}.zip"'})
             return
 
+        if path == "/api/revive/list":
+            db = _rv_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({
+                "rows": rows,
+                "active": bool(_REVIVE_ACTIVE[0]),
+                "logs": _rv_logs_tail(120),
+            })); return
+
+        if path == "/api/revive/xml":
+            rid = q("id")
+            rec = _rv_db_load().get(rid)
+            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("filename") or f"{rid}.xml"
+            with open(rec["xml_path"], "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/revive/zip":
+            db = _rv_db_load()
+            buf = io.BytesIO()
+            ok_n, fail_n = 0, 0
+            used, report = set(), []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    orig = rec.get("filename") or os.path.basename(xp)
+                    if st == "done":
+                        arc = orig
+                        ok_n += 1
+                    else:
+                        arc = f"{st}/{orig}"
+                        fail_n += 1
+                    if arc in used:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used.add(arc)
+                    zf.write(xp, arcname=arc)
+                    report.append(f"[{st.upper()}] {orig} | rsn={rec.get('rsn','')} | LV={rec.get('level',0)} | ruby={rec.get('ruby',0)}"
+                                  + (f" | {rec['error']}" if rec.get("error") else ""))
+                if report:
+                    zf.writestr("report.txt", (f"XML Revive Report: OK={ok_n}, FAIL={fail_n}\n" + ("=" * 60) + "\n" + "\n".join(report) + "\n").encode("utf-8"))
+            if not (ok_n or fail_n):
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิว"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="revived_{ok_n}ok_{fail_n}fail.zip"'})
+            return
+
         if path == "/api/pvp/list":
             db = _pvp_db_load()
             rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
@@ -8332,8 +8390,60 @@ class Handler(BaseHTTPRequestHandler):
                 _PVP_LOGS.clear()
             self._send(200, _json({"ok": True, "removed": n})); return
 
-        if path in ("/api/pvp/revive", "/api/farm/revive"):
-            kind = "pvp" if path == "/api/pvp/revive" else "farm"
+        if path == "/api/revive/stage":
+            zip_b64 = body.get("zip_b64")
+            if zip_b64:
+                import base64 as _b64
+                try:
+                    items = _login_extract_zip(_b64.b64decode(zip_b64))
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"แตกไฟล์ ZIP ไม่ได้: {exc}"})); return
+                added, failed = 0, []
+                for fn, txt in items:
+                    try:
+                        _rv_stage_xml(txt, fn); added += 1
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:180]})
+                self._send(200, _json({"ok": True, "added": added, "failed": failed}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _rv_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/revive/delete":
+            rid = str(body.get("id") or "").strip()
+            db = _rv_db_load()
+            rec = db.pop(rid, None)
+            if rec:
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try: os.remove(xp)
+                    except OSError: pass
+                _rv_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/revive/clear":
+            db = _rv_db_load()
+            n = 0
+            for rec in db.values():
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try: os.remove(xp); n += 1
+                    except OSError: pass
+            _rv_db_save({})
+            with _REVIVE_LOG_LOCK:
+                _REVIVE_LOGS.clear()
+            self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path in ("/api/pvp/revive", "/api/farm/revive", "/api/revive/run"):
+            kind = "revive" if path == "/api/revive/run" else ("pvp" if path == "/api/pvp/revive" else "farm")
+            if kind == "revive" and _REVIVE_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังชุบ .xml อยู่แล้ว"})); return
             if kind == "pvp" and _PVP_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังรัน PvP อยู่ — กดหยุดก่อนชุบ XML"})); return
             if kind == "farm" and _FARM_ACTIVE[0]:
@@ -8341,11 +8451,11 @@ class Handler(BaseHTTPRequestHandler):
             workers = max(1, min(64, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", True))
             revive_all = bool(body.get("all", False))
-            load_fn = _pvp_db_load if kind == "pvp" else _farm_db_load
-            upd_fn = _pvp_db_update if kind == "pvp" else _farm_db_update
-            log_fn = _pvp_log if kind == "pvp" else _farm_log
-            db_lock = PVP_LOCK if kind == "pvp" else FARM_LOCK
-            active_flag = _PVP_ACTIVE if kind == "pvp" else _FARM_ACTIVE
+            load_fn = _rv_db_load if kind == "revive" else (_pvp_db_load if kind == "pvp" else _farm_db_load)
+            upd_fn = _rv_db_update if kind == "revive" else (_pvp_db_update if kind == "pvp" else _farm_db_update)
+            log_fn = _rv_log if kind == "revive" else (_pvp_log if kind == "pvp" else _farm_log)
+            db_lock = REVIVE_LOCK if kind == "revive" else (PVP_LOCK if kind == "pvp" else FARM_LOCK)
+            active_flag = _REVIVE_ACTIVE if kind == "revive" else (_PVP_ACTIVE if kind == "pvp" else _FARM_ACTIVE)
             db = load_fn()
             if revive_all:
                 target_ids = list(db.keys())
@@ -8420,7 +8530,7 @@ class Handler(BaseHTTPRequestHandler):
                             rsn = str(pl.get("rsn") or rec.get("rsn") or "")
                             lv = int(pl.get("level") or rec.get("level") or 0)
                             rb = _extract_ruby_balance(home or {})
-                            patch = {"status": "pending", "error": "", "rsn": rsn, "level": lv}
+                            patch = {"status": ("done" if kind == "revive" else "pending"), "error": "", "rsn": rsn, "level": lv}
                             if kind == "pvp":
                                 patch["ruby_start"] = rb
                                 patch["ruby_end"] = rb
@@ -8973,6 +9083,8 @@ class Handler(BaseHTTPRequestHandler):
                     "XML_GACHA_HIT": XML_GACHA_HIT_DIR,
                     "XML_GACHA_NORANDOM": XML_GACHA_NORAND_DIR,
                     "FARM_RUBY": FARM_DIR,
+                    "PVP_GRIND": PVP_DIR,
+                    "REVIVED_XML": REVIVE_DIR,
                 }
                 target = bucket_map.get(bucket, ACCOUNTS_DIR)
                 os.makedirs(target, exist_ok=True)
@@ -9179,6 +9291,102 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(404, _json({"err": f"no route {path}"}))
+
+
+REVIVE_LOCK = threading.Lock()
+_REVIVE_ACTIVE = [False]
+_REVIVE_LOG_LOCK = threading.Lock()
+_REVIVE_LOGS: list[str] = []
+_REVIVE_DB_MEM: dict | None = None
+
+
+def _rv_log(msg: str) -> None:
+    line = time.strftime("%H:%M:%S") + " " + str(msg)
+    with _REVIVE_LOG_LOCK:
+        _REVIVE_LOGS.append(line)
+        if len(_REVIVE_LOGS) > 400:
+            del _REVIVE_LOGS[: len(_REVIVE_LOGS) - 400]
+
+
+def _rv_logs_tail(limit: int = 120) -> list[str]:
+    with _REVIVE_LOG_LOCK:
+        return list(_REVIVE_LOGS[-max(1, int(limit)):])
+
+
+def _rv_db_load() -> dict:
+    global _REVIVE_DB_MEM
+    with REVIVE_LOCK:
+        if _REVIVE_DB_MEM is None:
+            try:
+                with open(REVIVE_DB, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                _REVIVE_DB_MEM = data if isinstance(data, dict) else {}
+            except Exception:
+                _REVIVE_DB_MEM = {}
+        return {k: dict(v) for k, v in _REVIVE_DB_MEM.items()}
+
+
+def _rv_db_save(db: dict) -> None:
+    global _REVIVE_DB_MEM
+    with REVIVE_LOCK:
+        _REVIVE_DB_MEM = {k: dict(v) for k, v in (db or {}).items()}
+        os.makedirs(REVIVE_DIR, exist_ok=True)
+        tmp = f"{REVIVE_DB}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(_REVIVE_DB_MEM, fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, REVIVE_DB)
+
+
+def _rv_db_update(rid: str, patch: dict, flush: bool = False) -> dict | None:
+    with REVIVE_LOCK:
+        if _REVIVE_DB_MEM is None:
+            try:
+                with open(REVIVE_DB, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                globals()["_REVIVE_DB_MEM"] = data if isinstance(data, dict) else {}
+            except Exception:
+                globals()["_REVIVE_DB_MEM"] = {}
+        rec = _REVIVE_DB_MEM.get(rid)
+        if not rec:
+            return None
+        rec.update(patch)
+        _REVIVE_DB_MEM[rid] = rec
+        if flush:
+            os.makedirs(REVIVE_DIR, exist_ok=True)
+            tmp = f"{REVIVE_DB}.{threading.get_ident()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(_REVIVE_DB_MEM, fh, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, REVIVE_DB)
+        return dict(rec)
+
+
+def _rv_stage_xml(xml_text: str, filename: str) -> dict:
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    os.makedirs(REVIVE_DIR, exist_ok=True)
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    rid = f"rv_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    xml_path = os.path.join(REVIVE_DIR, f"{rid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": rid,
+        "filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed.get("nation") or "TH",
+        "xml_path": xml_path,
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "rsn": "",
+        "level": 0,
+        "ruby": 0,
+        "error": "",
+    }
+    db = _rv_db_load()
+    db[rid] = rec
+    _rv_db_save(db)
+    return rec
 
 
 # ────────────────────────────────────────────────────────────────────────────
