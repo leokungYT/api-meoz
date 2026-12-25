@@ -1150,12 +1150,14 @@ def grind_to_level(
     max_runs: int = 40,
     directory: str = store.DEFAULT_DIR,
     proxy: Optional[str] = None,
+    min_runs: int = 0,
+    init_quest: bool = False,
+    claim_completed_quest: bool = False,
 ) -> Dict[str, Any]:
-    """Loop ``stage_win`` until ``level >= target_level`` or ``max_runs`` hit.
+    """Loop ``stage_win`` until ``level >= target_level`` (and ``runs >= min_runs``) or ``max_runs`` hit.
 
-    When ``stage_codes`` is supplied (e.g. ``("st01", "st02")``), advances
-    through those stages in order instead of repeating ``st01`` twice, falling
-    back to the last cleared stage if a later stage is still locked (102201).
+    When ``init_quest=True``, primes ``GET /dailyquest`` before the first stage so
+    the server tracks Newbie Quest #0 (``Clear Main Stage 0/3``) accurately.
     """
     def _inner(api: LgrgsApi) -> Dict[str, Any]:
         login_res = getattr(api, "login_result", None) or api.login()
@@ -1163,13 +1165,19 @@ def grind_to_level(
         fallback_code = stage_code or (seq[0] if seq else "") or login_res.last_stage or "st01"
         if not seq:
             seq = [fallback_code]
+        if init_quest:
+            try:
+                api.call("GET", "/dailyquest")
+            except Exception:
+                pass
         current_level = int(login_res.level or 0)
         start_level = current_level
         runs: List[Dict[str, Any]] = []
         stages_played: List[str] = []
         last_ok_code = fallback_code
+        need_min = max(0, int(min_runs or 0))
         for run_idx in range(max(1, int(max_runs))):
-            if current_level >= int(target_level):
+            if current_level >= int(target_level) and len(runs) >= need_min:
                 break
             code = seq[run_idx] if run_idx < len(seq) else last_ok_code
             try:
@@ -1197,6 +1205,22 @@ def grind_to_level(
             ls = summary.get("last_stage")
             if ls:
                 login_res.last_stage = str(ls)
+
+        quests_claimed = 0
+        if claim_completed_quest:
+            try:
+                dq = (api.call("GET", "/dailyquest") or {}).get("playerDailyQuest") or {}
+                qtype = dq.get("questType") or "NEWBI"
+                for c in (dq.get("contents") or []):
+                    if isinstance(c, Mapping) and c.get("missionComplete") and not c.get("receiveReward"):
+                        try:
+                            api.call("POST", f"/dailyquest/receive/reward/{qtype}/{int(c.get('index'))}", json_body={})
+                            quests_claimed += 1
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
         if current_level > start_level:
             login_res.level = current_level
             # Each level-up grants +3 rubies on fresh accounts; keep cached ruby in sync.
@@ -1207,6 +1231,7 @@ def grind_to_level(
             "target_level": int(target_level),
             "final_level": current_level,
             "runs": len(runs),
+            "quests_claimed": quests_claimed,
             "reached": current_level >= int(target_level),
             "results": runs,
         }

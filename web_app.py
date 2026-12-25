@@ -1915,21 +1915,31 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             # top up ruby/tickets before pull — fresh guest has ~20 ruby after tutorial
             grind_level = None
             if claim_first:
-                _job_step(jid, "grind st01→st02 → lv3+")
                 _t0 = time.time()
-                # Play st01 then st02 (2 runs -> lv4 + lastStage=st02) BEFORE claiming
-                # 7day/first-login/giftbox or pulling.
-                ok, g = _retry_step("grind→lv3",
-                    lambda px: runner.grind_to_level(name, target_level=3,
-                                                     stage_code="st01",
-                                                     stage_codes=("st01", "st02"),
-                                                     wait_sec=0, max_runs=20,
-                                                     proxy=px))
+                if natural_adb:
+                    _job_step(jid, "grind st01→st03 + quest #0")
+                    ok, g = _retry_step("grind→lv3",
+                        lambda px: runner.grind_to_level(name, target_level=3,
+                                                         stage_code="st01",
+                                                         stage_codes=("st01", "st02", "st03"),
+                                                         wait_sec=0, max_runs=20,
+                                                         min_runs=3, init_quest=True,
+                                                         claim_completed_quest=True,
+                                                         proxy=px))
+                else:
+                    _job_step(jid, "grind st01→st02 → lv3+")
+                    ok, g = _retry_step("grind→lv3",
+                        lambda px: runner.grind_to_level(name, target_level=3,
+                                                         stage_code="st01",
+                                                         stage_codes=("st01", "st02"),
+                                                         wait_sec=0, max_runs=20,
+                                                         proxy=px))
                 if ok and isinstance(g, dict):
                     if isinstance(g.get("final_level"), int):
                         grind_level = g["final_level"]
                     _st_str = "→".join(g.get("stages_played") or [g.get("stage_code") or "st01"])
-                    _job_log(jid, f"  grind {_st_str} → lv={g.get('final_level')} · {g.get('runs')} รอบ"
+                    _q_note = f" · quest +{g.get('quests_claimed')}" if g.get("quests_claimed") else ""
+                    _job_log(jid, f"  grind {_st_str} → lv={g.get('final_level')} · {g.get('runs')} รอบ{_q_note}"
                                   f" ({time.time()-_t0:.1f}s)")
                     if int(g.get("final_level") or 0) < 3:
                         _job_log(jid, f"  ⚠ เลเวลยังไม่ถึง 3 (lv={g.get('final_level')})")
@@ -4939,6 +4949,14 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 _farm_log(f"⚠️ [{short_tag}] Special Quest หยุดกลางคัน: {str(sq_exc)[:90]}")
             if buy_exp_boost and exp_boost_until_ms <= int(time.time() * 1000) + 60_000:
                 _ok_exp, exp_boost_until_ms = _farm_ensure_exp_boost(api, player_obj=None, exp_until_ms=exp_boost_until_ms, short_tag=short_tag)
+
+        # Prime /dailyquest before stage farming even when do_special_quest=False so
+        # Newbie Quest #0 ("Clear Main Stage 0/3") tracks progress instead of staying 0/3.
+        if not do_special_quest:
+            try:
+                api.call("GET", "/dailyquest")
+            except Exception:
+                pass
 
         # Step 2: Auto-detect exact latest stage via GET /stage/last (clearCount tells us
         # whether lastStage was actually cleared or only entered before an interruption)
