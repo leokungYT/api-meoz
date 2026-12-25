@@ -4345,7 +4345,7 @@ function xgDownloadZip(src){
   window.location = '/api/xml_gacha/zip?src=' + encodeURIComponent(src || 'hit');
 }
 async function xgClearAll(){
-  if (!confirm('ล้างรายการสุ่มจาก XML ทั้งหมด? (ลบไฟล์ชั่วคราวใน XML_GACHA ด้วย)')) return;
+  if (!confirm('ล้างรายการสุ่มจาก XML ทั้งหมด? (ลบไฟล์ชั่วคราวในโฟลเดอร์ xml-to-random ด้วย)')) return;
   await API.post('/api/xml_gacha/clear', {});
   _xgSig = '';
   const st = document.getElementById('xg-status');
