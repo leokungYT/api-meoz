@@ -4717,13 +4717,6 @@ def _farm_ensure_exp_boost(api, player_obj: dict | None = None, exp_until_ms: in
 _FARM_UPGRADE_SPECS = (
     ("ENERGY_PRODUCTION", "energyProductionLevel", 1),
     ("ENERGY_MAX_LIMIT", "energyLimitLevel", 1),
-    ("MACHINE_ATTACK", "machineAttackLevel", 1),
-    ("MACHINE_HP", "machineHpLevel", 1),
-    ("MACHINE_ATTACK_SCOPE", "machineAttackScopeLevel", 1),
-    ("MACHINE_CHARGE", "machineChargeSpeedLevel", 100),
-    ("ACQUIRE_ENERGY", "acquireEnergyLevel", 100),
-    ("UNIT_HP", "unitHpLevel", 199),
-    ("UNIT_ATTACK", "unitAttackLevel", 199),
 )
 
 
@@ -5659,7 +5652,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 try:
                     up_n = _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
                     if up_n:
-                        _farm_log(f"⛏ [{short_tag}] อัปเกรดฐานครบทุกช่อง (+{up_n} ระดับ · LV {cur_level})")
+                        _farm_log(f"⛏ [{short_tag}] อัปแร่ + Max Limit (+{up_n} ระดับ · LV {cur_level})")
                 except Exception:
                     pass
 
