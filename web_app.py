@@ -9033,6 +9033,16 @@ def _pvp_load_locked() -> dict:
         db = data if isinstance(data, dict) else {}
     except Exception:
         db = {}
+    if not _PVP_ACTIVE[0]:
+        changed = False
+        for _rec in db.values():
+            if isinstance(_rec, dict) and _rec.get("status") == "running":
+                _rec["status"] = "stopped"
+                if not _rec.get("error"):
+                    _rec["error"] = "หยุดจากรอบก่อน (กด ▶ เพื่อวิ่งต่อ)"
+                changed = True
+        if changed:
+            _pvp_write_disk_locked(db)
     _PVP_DB_MEM = db
     _PVP_DB_PATH_CACHE[0] = PVP_DB
     return db

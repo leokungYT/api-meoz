@@ -1066,7 +1066,7 @@
         <div class="flex" style="gap:8px;align-items:center">
           <input id="pv-q" placeholder="ค้นหาชื่อไฟล์ / rsn / แรงค์..." style="width:230px;margin:0" oninput="renderPvp()">
           <button class="small ghost" style="margin:0" onclick="openAccountsDir('PVP_GRIND')">📂 เปิดโฟลเดอร์</button>
-          <button class="small ghost" style="margin:0" onclick="loadPvp()">↻ รีเฟรช</button>
+          <button class="small ghost" style="margin:0" onclick="_pvSig='';loadPvp()">↻ รีเฟรช</button>
         </div>
       </div>
       <div id="pv-kpi" class="pv-kpi-grid"></div>
@@ -1763,7 +1763,7 @@
 
 <script>
 const API = {
-  async get(url){ const r = await fetch(url); return r.json() },
+  async get(url){ const r = await fetch(url, {cache:'no-store'}); return r.json() },
   async post(url, body){
     const r = await fetch(url, {method:'POST',
       headers:{'content-type':'application/json'},
@@ -4790,9 +4790,9 @@ function pvRenderRank(r){
   const info = _pvInferRank(r.pvp_league || r.pvp_league_start, tEnd);
   if (!info){
     return `<div class="pv-rank-card">
-      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M16 3 L27 7 V15 C27 22 22 27 16 29 C10 27 5 22 5 15 V7 Z" fill="#1e293b" stroke="#475569" stroke-width="1.6"/>
-        <text x="16" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="#64748b">-</text>
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+        <path d="M18 4 L30 8.5 V17.5 C30 25.2 24.6 30.8 18 33 C11.4 30.8 6 25.2 6 17.5 V8.5 Z" fill="#1e293b" stroke="#475569" stroke-width="1.6"/>
+        <text x="18" y="22.5" text-anchor="middle" font-size="11" font-weight="700" fill="#64748b">-</text>
       </svg>
       <div><div class="pv-rank-tier" style="color:#64748b">ยังไม่ดึง</div><div class="pv-rank-pos">รอ /pvp/main</div></div>
     </div>`;
@@ -4800,26 +4800,45 @@ function pvRenderRank(r){
   const m = _PV_TIER_META[info.tier] || _PV_TIER_META.BRONZE;
   const roman = ({'1':'I','2':'II','3':'III'}[info.div] || info.div || '');
   const label = roman ? `${m.name} ${roman}` : m.name;
+  const startInfo = r.pvp_league_start ? _pvInferRank(r.pvp_league_start, 0) : null;
+  const promoted = startInfo && !info.inferred && (r.pvp_league && r.pvp_league !== r.pvp_league_start);
   const rPos = Number(r.rank_pos || 0);
   const posHtml = rPos > 0
-    ? `<span style="color:${m.txt};font-weight:700">#${rPos.toLocaleString()}</span> ในลีก`
+    ? `<span style="color:${m.txt};font-weight:700">#${rPos.toLocaleString()}</span> ในลีก${promoted ? ` <span class="pv-delta up" style="margin-left:3px;padding:0 4px">↑</span>` : ''}`
     : (info.inferred ? 'ประมาณจากถ้วย' : 'กำลังอัปเดตลีก');
-  const crown = (m.shape === 'crown' || m.shape === 'legend')
-    ? `<path d="M9 7 L12 3 L16 6.5 L20 3 L23 7 Z" fill="${m.hi}" stroke="${m.bg}" stroke-width="1"/>`
-    : (m.shape === 'gem'
-      ? `<polygon points="16,2 20,6 16,9 12,6" fill="${m.hi}" stroke="${m.bg}" stroke-width="0.9"/>`
-      : '');
-  const wing = m.shape === 'legend'
-    ? `<path d="M3 10 L7 12 L5 17 Z M29 10 L25 12 L27 17 Z" fill="${m.hi}" opacity="0.9"/>`
+
+  // Visual tier distinction: stars per division (I=3, II=2, III=1), outer wings for Gold+, top crown/gem
+  const starCount = info.div === '1' ? 3 : (info.div === '2' ? 2 : 1);
+  const stars = Array.from({length: starCount}, (_, i) => {
+    const cx = starCount === 1 ? 18 : (starCount === 2 ? (i === 0 ? 14 : 22) : (12 + i * 6));
+    return `<circle cx="${cx}" cy="31.5" r="1.7" fill="${m.rim}" stroke="${m.bg}" stroke-width="0.7"/>`;
+  }).join('');
+  const showWings = ['GOLD','PLATINUM','DIAMOND','MASTER','CHAMPION','LEGEND'].includes(info.tier);
+  const wings = showWings
+    ? `<path d="M2 11 L8 13.5 L6.5 19.5 L3 17 Z M34 11 L28 13.5 L29.5 19.5 L33 17 Z" fill="${m.fg}" stroke="${m.rim}" stroke-width="0.9"/>`
     : '';
+  const topOrnament = (m.shape === 'crown' || m.shape === 'legend')
+    ? `<path d="M10.5 8 L13 3.2 L18 6.8 L23 3.2 L25.5 8 Z" fill="${m.hi}" stroke="${m.bg}" stroke-width="1"/>`
+    : (m.shape === 'gem'
+      ? `<polygon points="18,2 22.5,6.5 18,10.5 13.5,6.5" fill="${m.hi}" stroke="${m.bg}" stroke-width="1"/>`
+      : `<circle cx="18" cy="5.5" r="2.2" fill="${m.rim}" stroke="${m.bg}" stroke-width="0.8"/>`);
+  const innerCrest = (info.tier === 'DIAMOND' || info.tier === 'PLATINUM')
+    ? `<polygon points="18,8.5 27.5,14 25.5,24.5 18,29.5 10.5,24.5 8.5,14" fill="${m.bg}" stroke="${m.rim}" stroke-width="1.8"/>`
+    : `<path d="M18 7 L28.5 10.8 V18 C28.5 24.4 23.8 29 18 31.2 C12.2 29 7.5 24.4 7.5 18 V10.8 Z" fill="${m.bg}" stroke="${m.rim}" stroke-width="1.8"/>`;
+  const innerHighlight = (info.tier === 'DIAMOND' || info.tier === 'PLATINUM')
+    ? `<polygon points="18,10.5 25.5,14.8 23.8,23.5 18,27.5" fill="${m.fg}" opacity="0.88"/>
+       <polygon points="18,10.5 10.5,14.8 12.2,23.5 18,27.5" fill="${m.hi}" opacity="0.45"/>`
+    : `<path d="M18 9.2 L26 12.1 V17.8 C26 22.9 22.4 26.8 18 28.6 V9.2 Z" fill="${m.fg}" opacity="0.88"/>
+       <path d="M18 9.2 L10 12.1 V17.8 C10 22.9 13.6 26.8 18 28.6 V9.2 Z" fill="${m.hi}" opacity="0.45"/>`;
+
   return `<div class="pv-rank-card" title="${label}${rPos>0?' · อันดับ #'+rPos.toLocaleString():''}">
-    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink:0">
-      ${wing}
-      <path d="M16 5 L26 8.5 V15.5 C26 21.8 21.5 26.8 16 29 C10.5 26.8 6 21.8 6 15.5 V8.5 Z" fill="${m.bg}" stroke="${m.rim}" stroke-width="1.8"/>
-      <path d="M16 7.5 L23.5 10 V15.3 C23.5 20.3 20.1 24.3 16 26.1 V7.5 Z" fill="${m.fg}" opacity="0.88"/>
-      <path d="M16 7.5 L8.5 10 V15.3 C8.5 20.3 11.9 24.3 16 26.1 V7.5 Z" fill="${m.hi}" opacity="0.42"/>
-      ${crown}
-      <text x="16" y="21" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff" stroke="${m.bg}" stroke-width="2.4" paint-order="stroke">${roman || '★'}</text>
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" style="flex-shrink:0">
+      ${wings}
+      ${innerCrest}
+      ${innerHighlight}
+      ${topOrnament}
+      <text x="18" y="23" text-anchor="middle" font-size="11" font-weight="900" fill="#fff" stroke="${m.bg}" stroke-width="2.6" paint-order="stroke">${roman || '★'}</text>
+      ${stars}
     </svg>
     <div>
       <div class="pv-rank-tier" style="color:${m.txt}">${label}</div>
@@ -4834,9 +4853,11 @@ async function loadPvp(){
     const next = d.rows || [];
     const logs = Array.isArray(d.logs) ? d.logs : [];
     const active = !!d.active;
-    const sig = [next.length, active?1:0, logs.length,
+    const anyRunning = next.some(r => r.status === 'running');
+    const lastLog = logs.length ? logs[logs.length - 1] : '';
+    const sig = [next.length, active?1:0, logs.length, lastLog,
       next.map(r => [
-        r.id, r.status, r.pvp_league||'', r.rank_pos||0,
+        r.id, r.status, r.pvp_league_start||'', r.pvp_league||'', r.rank_pos||0,
         r.trophy_start||0, r.trophy_end||0,
         r.ruby_start||0, r.ruby_end||0,
         r.swaps_done||0, r.battles_run||0, r.battles_won||0, r.battles_failed||0,
@@ -4845,9 +4866,9 @@ async function loadPvp(){
     ].join('|');
     PV_ROWS = next; PV_LOGS = logs; PV_ACTIVE = active;
     if (sig !== _pvSig){ _pvSig = sig; renderPvp(); }
-    if (active && !_pvPollTimer && !_pvFastTimer){
+    if ((active || anyRunning) && !_pvPollTimer && !_pvFastTimer){
       _pvFastTimer = setInterval(loadPvp, 1000);
-    } else if (!active && _pvFastTimer){
+    } else if (!active && !anyRunning && _pvFastTimer){
       clearInterval(_pvFastTimer); _pvFastTimer = null;
     }
   }catch(e){ console.warn('[pvp] loadPvp failed:', e); }
