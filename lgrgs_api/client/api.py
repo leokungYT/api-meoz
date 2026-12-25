@@ -897,8 +897,7 @@ class LgrgsApi:
 
     def pvp_pick_opponent(self, pick_again: bool = False) -> Dict[str, Any]:
         flag = "true" if pick_again else "false"
-        return self.call("POST", f"/pvp/battle/pick/opponent?pickAgain={flag}",
-                         json_body={})
+        return self.call("GET", "/pvp/battle/pick/opponent", params={"pickAgain": flag})
 
     def pvp_challenge(self, battle_sn: Any, opponent_uid: str,
                       body: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:

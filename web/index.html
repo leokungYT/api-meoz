@@ -273,7 +273,7 @@
   </button>
   <button class="tab" data-tab="pvp" onclick="showTab('pvp')">
     <span class="ico">⚔️</span>
-    <span class="tt"><b>เรื้ยน PvP</b><small>รูบี้→ขนนกรุ้ง แล้วลุย PvP จนหมด</small></span>
+    <span class="tt"><b>เรื้อน PvP</b><small>รูบี้→ขนนกรุ้ง แล้วลุย PvP จนหมด</small></span>
   </button>
   <button class="tab" data-tab="login" onclick="showTab('login')">
     <span class="ico">🔑</span>
@@ -958,8 +958,8 @@
       <div class="card">
         <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
           <div>
-            <h2 style="border:none;padding:0;margin:0">⚔️ เรื้ยน PvP — รูบี้→ขนนกรุ้ง แล้วลุย PvP จนขนหมด</h2>
-            <div class="muted" style="font-size:12px;margin-top:2px">โยนไฟล์ .xml (หรือ .zip) — ระบบจะ login, แลกรูบี้เป็นขนนกรุ้งจาก Exchange Shop, แล้ววิ่ง PvP challenge ทีละนัดจนขนหมด</div>
+            <h2 style="border:none;padding:0;margin:0">⚔️ เรื้อน PvP — แลกขนนกรุ้ง แล้วลุย PvP จนรูบี้หมด</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">โยนไฟล์ .xml (หรือ .zip) LV 30+ — ระบบจะซื้อแพ็กเกจขนนกรุ้งที่คุ้มสุด (100→160 … 5→5) จนหมดรูบี้ แล้วลงสู้ PvP ชนะรวดจนขนนกรุ้งเหลือ 0</div>
           </div>
           <span class="pill b" id="pv-queue-badge">0 ไอดี</span>
         </div>
@@ -983,42 +983,32 @@
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <div style="flex:1;min-width:110px">
-              <label title="หยุด challenge เมื่อครบจำนวนนัดนี้ (กันลูป)">⚔ เพดานนัด PvP</label>
-              <input id="pv-maxb" type="number" min="1" max="2000" value="200">
+              <label title="0 = ตีจนขนนกรุ้งเหลือ 0">⚔ เพดานนัด (0=หมดขน)</label>
+              <input id="pv-maxb" type="number" min="0" max="5000" value="0">
             </div>
             <div style="flex:1;min-width:110px">
-              <label title="หยุดแลกขนเมื่อครบจำนวนครั้งนี้">🪽 เพดานครั้งแลกขน</label>
-              <input id="pv-maxs" type="number" min="0" max="500" value="50">
+              <label title="0 = แลกจนรูบี้หมด">🪽 เพดานแลก (0=หมดรูบี้)</label>
+              <input id="pv-maxs" type="number" min="0" max="1000" value="0">
             </div>
             <div style="flex:1;min-width:110px">
-              <label title="หยุดแลกเมื่อรูบี้เหลือเท่านี้ (0 = ใช้ให้หมด)">💎 เหลือรูบี้ไว้</label>
+              <label title="หยุดแลกเมื่อรูบี้เหลือเท่านี้ (0 = ใช้หมดเลย)">💎 เหลือรูบี้ไว้</label>
               <input id="pv-stop-rb" type="number" min="0" max="999999" value="0">
             </div>
             <div style="flex:1;min-width:110px">
-              <label>Workers (1–32)</label>
-              <input id="pv-workers" type="number" min="1" max="32" value="3">
-            </div>
-          </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
-            <div style="flex:1;min-width:140px">
-              <label title="เว้นว่าง = auto-probe (pvp / feather / mileage / ruby)">🏪 shopType (ว่าง = auto)</label>
-              <input id="pv-shop-type" type="text" placeholder="auto">
-            </div>
-            <div style="flex:1;min-width:140px">
-              <label title="เว้นว่าง = 1">🔖 shopSeq</label>
-              <input id="pv-shop-seq" type="text" placeholder="1">
+              <label>Workers (1–128)</label>
+              <input id="pv-workers" type="number" min="1" max="128" value="10">
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(1,1fr);gap:8px;margin-top:10px">
-            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt">
-              <input type="checkbox" id="pv-proxy-pool"><i></i>
-              <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
+            <label class="sw" title="ใช้ Proxy Pool (bin/chan-proxy / bin/proxy.txt) พร้อมสลับอัตโนมัติ">
+              <input type="checkbox" id="pv-proxy-pool" checked><i></i>
+              <span>ใช้ Proxy Pool (สลับอัตโนมัติเวลาติด 403/429/เน็ต)</span>
             </label>
           </div>
         </div>
 
         <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
-          <button style="flex:2;min-width:165px;margin:0;background:#8b5cf6" onclick="pvStartRun(false)">▶ เริ่มเรื้ยน PvP</button>
+          <button style="flex:2;min-width:165px;margin:0;background:#8b5cf6" onclick="pvStartRun(false)">▶ เริ่มเรื้อน PvP</button>
           <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="pvStopRun()">⏹ หยุด</button>
           <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="pvStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
           <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="pvDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
@@ -1030,10 +1020,10 @@
       <div style="display:flex;flex-direction:column;gap:14px">
         <div class="card">
           <div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#8b5cf6;text-transform:uppercase;margin-bottom:4px">HOW IT WORKS</div>
-          <h2 style="border:none;padding:0;margin:0 0 10px">เรื้ยน PvP ทำอะไรให้</h2>
-          <div class="lg-step"><b class="num">1</b><div><b>login จาก XML ที่โยนลงมา</b> — ใช้ LF_AC / udid จากไฟล์เข้าเกม แล้วอ่าน /pvp/main เพื่อเช็ครูบี้ + ขนนกรุ้งปัจจุบัน</div></div>
-          <div class="lg-step"><b class="num">2</b><div><b>แลกรูบี้→ขนนกรุ้งจาก Exchange Shop</b> — ค้นสินค้าถูกที่สุดที่จ่ายเป็นรูบี้แล้วได้ specialFeather แล้วซื้อซ้ำจนหมดรูบี้ (หรือถึงเพดานที่ตั้ง)</div></div>
-          <div class="lg-step"><b class="num">3</b><div><b>ลุย PvP challenge ทีละนัด</b> — เรียก /pvp/battle/pick/opponent → /pvp/battle/challenge/{sn}/{uid} ส่ง WIN จนขนนกรุ้งเหลือ 0 หรือถึงเพดานนัด</div></div>
+          <h2 style="border:none;padding:0;margin:0 0 10px">เรื้อน PvP ทำอะไรให้</h2>
+          <div class="lg-step"><b class="num">1</b><div><b>login + เช็ก LV 30+</b> — ใช้ LF_AC / udid เข้าเกม ตั้ง <code>pvpteam</code> 5 ตัว และเช็กว่า LV 30+ ก่อน (กันเสียรูบี้ฟรี)</div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>แลกรูบี้→ขนนกรุ้งคุ้มสุด (100 Rb = 160 ขน … 5 Rb = 5 ขน)</b> — ซื้อแพ็กเกจขนนกรุ้งจาก <code>/coin/purchase</code> จนหมดรูบี้</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>ลงสู้ PvP ชนะรวดจนขนหมด</b> — เรียก <code>pick/opponent → battle/enter → battle/save</code> เข้ารหัส log ส่งชนะจนขนนกรุ้งเหลือ 0</div></div>
           <div class="lg-step"><b class="num">4</b><div><b>โหลดกลับเป็น ZIP + report</b> — คง XML เดิม 100% พร้อม trophy ก่อน/หลัง, รูบี้คงเหลือ, จำนวนนัดที่วิ่ง</div></div>
         </div>
 
@@ -1042,7 +1032,7 @@
             <b style="font-size:13px;color:#0f172a">📜 Log การทำงานสด</b>
             <span class="muted" id="pv-log-cnt" style="font-size:11.5px">0 บรรทัด</span>
           </div>
-          <pre id="pv-log" class="log" style="margin:0;height:220px;max-height:220px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#1e1b4b;color:#ddd6fe">ยังไม่มี log — กด "▶ เริ่มเรื้ยน PvP" เพื่อดูสถานะแบบสด ๆ</pre>
+          <pre id="pv-log" class="log" style="margin:0;height:220px;max-height:220px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#1e1b4b;color:#ddd6fe">ยังไม่มี log — กด "▶ เริ่มเรื้อน PvP" เพื่อดูสถานะแบบสด ๆ</pre>
         </div>
       </div>
     </div>
@@ -3607,7 +3597,7 @@ function showTab(name){
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้ยน PvP', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้อน PvP', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
@@ -4671,22 +4661,22 @@ async function pvHandleFiles(files){
   }
   _pvSig = '';
   await loadPvp();
-  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว PvP ${added} ไอดี${failed?` (ไม่ผ่าน ${failed})`:''} — กด "▶ เริ่มเรื้ยน PvP"`;
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิว PvP ${added} ไอดี${failed?` (ไม่ผ่าน ${failed})`:''} — กด "▶ เริ่มเรื้อน PvP"`;
 }
 
 async function pvStartRun(rerunAll){
   const st = document.getElementById('pv-status');
+  const mbRaw = parseInt(document.getElementById('pv-maxb')?.value ?? '0', 10);
+  const msRaw = parseInt(document.getElementById('pv-maxs')?.value ?? '0', 10);
   const payload = {
-    workers:     Math.max(1, Math.min(32, parseInt(document.getElementById('pv-workers')?.value || '3', 10) || 3)),
-    max_battles: Math.max(1, Math.min(2000, parseInt(document.getElementById('pv-maxb')?.value || '200', 10) || 200)),
-    max_swaps:   Math.max(0, Math.min(500,  parseInt(document.getElementById('pv-maxs')?.value || '50', 10) || 50)),
+    workers:     Math.max(1, Math.min(128, parseInt(document.getElementById('pv-workers')?.value || '10', 10) || 10)),
+    max_battles: Number.isFinite(mbRaw) ? Math.max(0, Math.min(5000, mbRaw)) : 0,
+    max_swaps:   Number.isFinite(msRaw) ? Math.max(0, Math.min(1000, msRaw)) : 0,
     stop_ruby:   Math.max(0, parseInt(document.getElementById('pv-stop-rb')?.value || '0', 10) || 0),
-    shop_type:   String(document.getElementById('pv-shop-type')?.value || '').trim(),
-    shop_seq:    String(document.getElementById('pv-shop-seq')?.value || '').trim(),
     use_proxy_pool: !!document.getElementById('pv-proxy-pool')?.checked,
     rerun_all: !!rerunAll,
   };
-  if (st) st.textContent = 'กำลังเริ่มเรื้ยน PvP ...';
+  if (st) st.textContent = 'กำลังเริ่มเรื้อน PvP ...';
   const r = await API.post('/api/pvp/run', payload);
   if (!r.ok){ if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?'); return; }
   if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีไอดีที่ต้องรัน'; return; }
@@ -4799,7 +4789,7 @@ function renderPvp(){
   const logEl = document.getElementById('pv-log');
   const logCnt = document.getElementById('pv-log-cnt');
   if (logEl && PV_LOGS){
-    logEl.textContent = PV_LOGS.length ? PV_LOGS.join('\n') : 'ยังไม่มี log — กด "▶ เริ่มเรื้ยน PvP" เพื่อดูสถานะแบบสด ๆ';
+    logEl.textContent = PV_LOGS.length ? PV_LOGS.join('\n') : 'ยังไม่มี log — กด "▶ เริ่มเรื้อน PvP" เพื่อดูสถานะแบบสด ๆ';
     logEl.scrollTop = logEl.scrollHeight;
     if (logCnt) logCnt.textContent = `${PV_LOGS.length} บรรทัด`;
   }
