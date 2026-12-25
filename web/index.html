@@ -456,10 +456,10 @@
             <option value="0">ข้าม (ไม่ grind, ใช้ ruby/ตั๋วตั้งต้น)</option>
           </select>
         </div>
-        <div><label title="ติ๊กไว้ = เจอ HIT แล้วยังสุ่มต่อจนทรัพย์หมด (หาคู่/หาเทพเพิ่ม)">โหมดหาคู่เทพ</label>
-          <select id="rr-keep">
+        <div><label title="ติ๊กไว้ = เจอ HIT แล้วยังสุ่มต่อจนทรัพย์หมด (ครบทุกรอบ/หาตัวซ้ำ — มีผลเหนือปุ่ม ★ เอาตัว→ไปต่อ)">โหมดหาคู่เทพ</label>
+          <select id="rr-keep" onchange="renderPick()">
             <option value="0" selected>หยุดทันทีเมื่อเจอเป้า</option>
-            <option value="1">สุ่มต่อจนหมด (หาเทพเพิ่ม)</option>
+            <option value="1">สุ่มต่อจนหมด (ครบทุกรอบ / หาเทพเพิ่ม)</option>
           </select>
         </div>
       </div>
@@ -2737,7 +2737,6 @@ function applyPicker(){
   }
   if (TP_MODE === 'banner' && TP_BANNER_IDX >= 0 && PICKED_LIST[TP_BANNER_IDX]){
     PICKED_LIST[TP_BANNER_IDX].targets = vals;
-    PICKED_LIST[TP_BANNER_IDX].star = true;
     syncSave();
     renderPick();
     closeTargetPicker();
@@ -3152,7 +3151,8 @@ function renderPick(){
     row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#f8fafc;width:100%;box-sizing:border-box';
     const roleLbl = i===0 ? 'ตู้หลัก' : (i===1 ? 'ตู้รอง' : `ตู้ ${i+1}`);
     const roleColor = i===0 ? '#2563eb' : (i===1 ? '#9333ea' : '#64748b');
-    const isStar = item.star !== false;
+    const forceAll = (document.getElementById('rr-keep')?.value === '1');
+    const isStar = !forceAll && (item.star !== false);
     const starStyle = isStar
       ? 'background:#fef3c7;color:#b45309;border:1px solid #f59e0b;font-weight:700'
       : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1';

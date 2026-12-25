@@ -2326,13 +2326,16 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                         final_keep = True
                         banner_hit_here = True
                         banner_hits += 1
-                        stop_this_banner = bool(banner["star"]) if ("star" in banner and banner["star"] is not None) else (not keep_rolling)
+                        stop_this_banner = False if keep_rolling else (
+                            bool(banner["star"]) if ("star" in banner and banner["star"] is not None) else True
+                        )
                         if stop_this_banner:
                             if b_idx + 1 < len(guest_chain):
                                 _job_log(jid, f"     ★ ตู้{role} HIT! ติดดาวเก็บตัวไว้แล้ว → ไปต่อตู้ถัดไป")
                             else:
                                 _job_log(jid, f"     ★ ตู้{role} HIT! ติดดาวเก็บตัวไว้เรียบร้อย")
                             break   # advance to next banner on same guest
+                        _job_log(jid, f"     ★ ตู้{role} HIT! (โหมดสุ่มต่อจนหมด — ไปรอบถัดไปเพื่อครบตั๋ว/หาซ้ำ)")
                     if banner_per and banner_round_n >= banner_per:
                         _job_log(jid, f"  หยุดตู้{role}ที่เพดาน {banner_per} รอบ (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
                         if b_idx + 1 >= len(guest_chain):
@@ -3975,10 +3978,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                         all_matched.append(m)
                 if verdict.get("keep"):
                     final_keep = True
-                    stop_this_banner = (
+                    stop_this_banner = False if keep_rolling else (
                         bool(b_cfg["star"])
                         if ("star" in b_cfg and b_cfg["star"] is not None)
-                        else (not keep_rolling)
+                        else True
                     )
                     if stop_this_banner:
                         # Advance to NEXT banner in guest_chain (ตู้หลัก -> ตู้รอง), same as Auto Reroll!
