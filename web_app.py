@@ -109,6 +109,44 @@ def _normalize_proxy_lines(raw_text: str, protocol: str = "http") -> list[str]:
     return out
 
 
+def _find_tuto_classic_banner(overview_rows, chain, targets):
+    """Return the starter 4-Ruby CLASSIC gacha banner (``grp_gacha_tuto_12.4`` idx=1).
+
+    Pulled once per guest (4 Rubies, no tickets) when ``tuto_classic`` is enabled
+    so newly rerolled guests match manual ADB rerolls. Returns ``None`` if the
+    caller's chain already includes that banner.
+    """
+    existing = {(str(b.get("group") or ""), int(b.get("index") or 1)) for b in (chain or [])}
+    picked = None
+    for row in overview_rows or []:
+        grp = str(row.get("group") or "")
+        gid = str(row.get("gacha_id") or "")
+        idx = int(row.get("index") or 1)
+        disp = str(row.get("display") or "").upper()
+        ruby = int(row.get("ruby") or 0)
+        if not grp or not gid or idx != 1:
+            continue
+        if grp == "grp_gacha_tuto_12.4" or ("tuto" in grp.lower() and disp == "CLASSIC" and ruby == 4):
+            picked = (grp, gid, idx, ruby or 4)
+            break
+    if picked is None:
+        picked = ("grp_gacha_tuto_12.4", "gacha_grp_tuto_12.4", 1, 4)
+    grp, gid, idx, ruby = picked
+    if (grp, idx) in existing:
+        return None
+    return {
+        "group": grp,
+        "gacha": gid,
+        "index": idx,
+        "targets": targets,
+        "pay": "ruby",
+        "per_cap": 1,
+        "min_ruby": ruby,
+        "auto": True,
+        "role_label": f"Classic เริ่มต้น ({ruby} ruby)",
+    }
+
+
 UI_STATE_FILE = os.path.join(HERE, "bin", "ui_state.json")
 _UI_STATE_LOCK = threading.Lock()
 
@@ -840,6 +878,44 @@ def _normalize_hero_list(items) -> list[dict]:
     return out
 
 
+def _find_tuto_classic_banner(overview_rows, chain, targets):
+    """Return the starter 4-Ruby CLASSIC gacha banner (``grp_gacha_tuto_12.4`` idx=1).
+
+    Pulled once per guest (4 Rubies, no tickets) when ``tuto_classic`` is enabled
+    so newly rerolled guests match manual ADB rerolls. Returns ``None`` if the
+    caller's chain already includes that banner.
+    """
+    existing = {(str(b.get("group") or ""), int(b.get("index") or 1)) for b in (chain or [])}
+    picked = None
+    for row in overview_rows or []:
+        grp = str(row.get("group") or "")
+        gid = str(row.get("gacha_id") or "")
+        idx = int(row.get("index") or 1)
+        disp = str(row.get("display") or "").upper()
+        ruby = int(row.get("ruby") or 0)
+        if not grp or not gid or idx != 1:
+            continue
+        if grp == "grp_gacha_tuto_12.4" or ("tuto" in grp.lower() and disp == "CLASSIC" and ruby == 4):
+            picked = (grp, gid, idx, ruby or 4)
+            break
+    if picked is None:
+        picked = ("grp_gacha_tuto_12.4", "gacha_grp_tuto_12.4", 1, 4)
+    grp, gid, idx, ruby = picked
+    if (grp, idx) in existing:
+        return None
+    return {
+        "group": grp,
+        "gacha": gid,
+        "index": idx,
+        "targets": targets,
+        "pay": "ruby",
+        "per_cap": 1,
+        "min_ruby": ruby,
+        "auto": True,
+        "role_label": f"Classic เริ่มต้น ({ruby} ruby)",
+    }
+
+
 _UI_GACHA_INFO_CACHE: dict = {"ts": 0.0, "groups": None}
 _UI_GACHA_INFO_LOCK = threading.Lock()
 _ACCOUNTS_SNAP_LOCK = threading.Lock()
@@ -1230,6 +1306,44 @@ def _auto_event_banners(overview_rows, chain, bal_tk_map, pay_mode: str, targets
     return out
 
 
+def _find_tuto_classic_banner(overview_rows, chain, targets):
+    """Return the starter 4-Ruby CLASSIC gacha banner (``grp_gacha_tuto_12.4`` idx=1).
+
+    Pulled once per guest (4 Rubies, no tickets) when ``tuto_classic`` is enabled
+    so newly rerolled guests match manual ADB rerolls. Returns ``None`` if the
+    caller's chain already includes that banner.
+    """
+    existing = {(str(b.get("group") or ""), int(b.get("index") or 1)) for b in (chain or [])}
+    picked = None
+    for row in overview_rows or []:
+        grp = str(row.get("group") or "")
+        gid = str(row.get("gacha_id") or "")
+        idx = int(row.get("index") or 1)
+        disp = str(row.get("display") or "").upper()
+        ruby = int(row.get("ruby") or 0)
+        if not grp or not gid or idx != 1:
+            continue
+        if grp == "grp_gacha_tuto_12.4" or ("tuto" in grp.lower() and disp == "CLASSIC" and ruby == 4):
+            picked = (grp, gid, idx, ruby or 4)
+            break
+    if picked is None:
+        picked = ("grp_gacha_tuto_12.4", "gacha_grp_tuto_12.4", 1, 4)
+    grp, gid, idx, ruby = picked
+    if (grp, idx) in existing:
+        return None
+    return {
+        "group": grp,
+        "gacha": gid,
+        "index": idx,
+        "targets": targets,
+        "pay": "ruby",
+        "per_cap": 1,
+        "min_ruby": ruby,
+        "auto": True,
+        "role_label": f"Classic เริ่มต้น ({ruby} ruby)",
+    }
+
+
 _GACHA_OVERVIEW_LOCK = threading.Lock()
 _GACHA_OVERVIEW_CACHE = {"rows": None, "at": 0.0}
 
@@ -1594,7 +1708,7 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       pay_mode="all", claim_first=True, per_guest=1,
                       keep_rolling=False, banners_list=None, keep_miss=False,
                       use_proxy_pool=False, auto_event_banner=False,
-                      natural_adb=True):
+                      natural_adb=True, tuto_classic=True):
     try:
         license_client.assert_runtime_ok()
     except Exception as exc:
@@ -2048,8 +2162,18 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 auto_ev = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, targets)
                 if auto_ev:
                     guest_chain.extend(auto_ev)
+            if tuto_classic:
+                tuto_cls = _find_tuto_classic_banner(overview_rows, guest_chain, targets)
+                if tuto_cls:
+                    guest_chain.append(tuto_cls)
             for b_idx, banner in enumerate(guest_chain):
                 if stop_guest: break
+                _min_rb = int(banner.get("min_ruby") or 0)
+                if _min_rb and bal_rb is not None and bal_rb < _min_rb:
+                    _job_log(jid, f"  ข้ามตู้ {banner.get('role_label') or banner.get('group')} — ruby เหลือ {bal_rb} (< {_min_rb})")
+                    if b_idx + 1 >= len(guest_chain):
+                        stop_guest = True
+                    continue
                 b_group  = banner["group"]; b_gacha = banner["gacha"]
                 b_index  = int(banner.get("index") or 1)
                 b_tgts   = banner.get("targets") or targets
@@ -2077,7 +2201,9 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 # never cut off with currency still on the table.
                 banner_per = per
                 banner_round_n = 0
-                if b_pay == "all" and per:
+                if banner.get("per_cap"):
+                    banner_per = int(banner["per_cap"])
+                elif b_pay == "all" and per:
                     _job_log(jid, f"     pay=all → ไม่จำกัดรอบ/ไอดี (ข้าม per_guest={per})")
                     banner_per = 0
                 while True:
@@ -2348,7 +2474,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                             break   # advance to next banner on same guest
                         _job_log(jid, f"     ★ ตู้{role} HIT! (โหมดสุ่มต่อจนหมด — ไปรอบถัดไปเพื่อครบตั๋ว/หาซ้ำ)")
                     if banner_per and banner_round_n >= banner_per:
-                        _job_log(jid, f"  หยุดตู้{role}ที่เพดาน {banner_per} รอบ (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
+                        if not banner.get("per_cap"):
+                            _job_log(jid, f"  หยุดตู้{role}ที่เพดาน {banner_per} รอบ (ตั้ง 0 เพื่อสุ่มจนทรัพย์หมด)")
                         if b_idx + 1 >= len(guest_chain):
                             stop_guest = True
                         break
@@ -2884,6 +3011,44 @@ def _login_extract_zip(raw_bytes: bytes) -> list[tuple[str, str]]:
                 continue
             out.append((os.path.basename(fn), text))
     return out
+
+
+def _find_tuto_classic_banner(overview_rows, chain, targets):
+    """Return the starter 4-Ruby CLASSIC gacha banner (``grp_gacha_tuto_12.4`` idx=1).
+
+    Pulled once per guest (4 Rubies, no tickets) when ``tuto_classic`` is enabled
+    so newly rerolled guests match manual ADB rerolls. Returns ``None`` if the
+    caller's chain already includes that banner.
+    """
+    existing = {(str(b.get("group") or ""), int(b.get("index") or 1)) for b in (chain or [])}
+    picked = None
+    for row in overview_rows or []:
+        grp = str(row.get("group") or "")
+        gid = str(row.get("gacha_id") or "")
+        idx = int(row.get("index") or 1)
+        disp = str(row.get("display") or "").upper()
+        ruby = int(row.get("ruby") or 0)
+        if not grp or not gid or idx != 1:
+            continue
+        if grp == "grp_gacha_tuto_12.4" or ("tuto" in grp.lower() and disp == "CLASSIC" and ruby == 4):
+            picked = (grp, gid, idx, ruby or 4)
+            break
+    if picked is None:
+        picked = ("grp_gacha_tuto_12.4", "gacha_grp_tuto_12.4", 1, 4)
+    grp, gid, idx, ruby = picked
+    if (grp, idx) in existing:
+        return None
+    return {
+        "group": grp,
+        "gacha": gid,
+        "index": idx,
+        "targets": targets,
+        "pay": "ruby",
+        "per_cap": 1,
+        "min_ruby": ruby,
+        "auto": True,
+        "role_label": f"Classic เริ่มต้น ({ruby} ruby)",
+    }
 
 
 def _extract_ruby_balance(home_payload: dict | None) -> int | None:
@@ -8317,13 +8482,14 @@ class Handler(BaseHTTPRequestHandler):
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             auto_event_banner = bool(body.get("auto_event_banner", False))
             natural_adb = bool(body.get("natural_adb", True))
+            tuto_classic = bool(body.get("tuto_classic", True))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
                                    min_grade, attempts, prefix, use_ticket, workers,
                                    pay_mode, claim_first, per_guest, keep_rolling,
                                    banners_list, keep_miss, use_proxy_pool,
                                    auto_event_banner),
-                             kwargs={"natural_adb": natural_adb},
+                             kwargs={"natural_adb": natural_adb, "tuto_classic": tuto_classic},
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 
