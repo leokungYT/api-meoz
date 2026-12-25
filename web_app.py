@@ -9124,7 +9124,20 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
         raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
+    nation = parsed.get("nation") or "TH"
     tag = (rec.get("rsn") or rec.get("filename") or pid)[:24]
+
+    def _save_fresh_lf_ac() -> None:
+        try:
+            end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
+            if end_lf and end_lf != lf:
+                from lgrgs_api.client import guest as _guest
+                xml_bytes = _guest.build_pref_xml(udid, end_lf, nation_code=nation).encode("utf-8")
+                with PVP_LOCK:
+                    with open(xml_path, "wb") as _fw:
+                        _fw.write(xml_bytes)
+        except Exception:
+            pass
 
     _pvp_db_update(pid, {"status": "running", "error": ""})
 
@@ -9269,6 +9282,8 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
         return _pvp_db_update(pid, patch, flush=True) or {**rec, **patch}
     except Exception as exc:
         err = str(exc or "unknown error")[:240]
+        if "errorCode=401" in err:
+            err = "401: session ใน .xml หมดอายุ/ถูก login ซ้อน (ต้องดึงไฟล์ .xml ใหม่)"
         _pvp_log(f"[{tag}] ❌ พลาด: {err[:140]}")
         _pvp_db_update(pid, {
             "status": "error",
@@ -9277,6 +9292,7 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
         }, flush=True)
         raise RuntimeError(err)
     finally:
+        _save_fresh_lf_ac()
         if proxy_bal is not None and cur_proxy:
             proxy_bal.release(cur_proxy)
 

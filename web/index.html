@@ -4753,14 +4753,14 @@ async function pvDeleteOne(pid){
 }
 
 const _PV_TIER_META = {
-  BRONZE:   { name:'Bronze',   bg:'#78350f', fg:'#d97706', hi:'#fbbf24', rim:'#fcd34d', shape:'shield' },
-  SILVER:   { name:'Silver',   bg:'#334155', fg:'#94a3b8', hi:'#e2e8f0', rim:'#f8fafc', shape:'shield' },
-  GOLD:     { name:'Gold',     bg:'#854d0e', fg:'#eab308', hi:'#fef08a', rim:'#fde047', shape:'crown' },
-  PLATINUM: { name:'Platinum', bg:'#115e59', fg:'#14b8a6', hi:'#99f6e4', rim:'#5eead4', shape:'gem' },
-  DIAMOND:  { name:'Diamond',  bg:'#1e3a8a', fg:'#3b82f6', hi:'#bfdbfe', rim:'#60a5fa', shape:'gem' },
-  MASTER:   { name:'Master',   bg:'#4c1d95', fg:'#8b5cf6', hi:'#ede9fe', rim:'#c4b5fd', shape:'crown' },
-  CHAMPION: { name:'Champion', bg:'#7f1d1d', fg:'#ef4444', hi:'#fecaca', rim:'#fca5a5', shape:'crown' },
-  LEGEND:   { name:'Legend',   bg:'#831843', fg:'#ec4899', hi:'#fde047', rim:'#f472b6', shape:'legend' },
+  BRONZE:   { name:'Bronze',   bg:'#78350f', fg:'#d97706', hi:'#fbbf24', rim:'#fcd34d', txt:'#9a3412', shape:'shield' },
+  SILVER:   { name:'Silver',   bg:'#334155', fg:'#94a3b8', hi:'#e2e8f0', rim:'#f8fafc', txt:'#475569', shape:'shield' },
+  GOLD:     { name:'Gold',     bg:'#854d0e', fg:'#eab308', hi:'#fef08a', rim:'#fde047', txt:'#b45309', shape:'crown' },
+  PLATINUM: { name:'Platinum', bg:'#115e59', fg:'#14b8a6', hi:'#99f6e4', rim:'#5eead4', txt:'#0f766e', shape:'gem' },
+  DIAMOND:  { name:'Diamond',  bg:'#1e3a8a', fg:'#3b82f6', hi:'#bfdbfe', rim:'#60a5fa', txt:'#1d4ed8', shape:'gem' },
+  MASTER:   { name:'Master',   bg:'#4c1d95', fg:'#8b5cf6', hi:'#ede9fe', rim:'#c4b5fd', txt:'#6d28d9', shape:'crown' },
+  CHAMPION: { name:'Champion', bg:'#7f1d1d', fg:'#ef4444', hi:'#fecaca', rim:'#fca5a5', txt:'#b91c1c', shape:'crown' },
+  LEGEND:   { name:'Legend',   bg:'#831843', fg:'#ec4899', hi:'#fde047', rim:'#f472b6', txt:'#be185d', shape:'legend' },
 };
 
 function _pvInferRank(leagueRaw, trophy){
@@ -4802,7 +4802,7 @@ function pvRenderRank(r){
   const label = roman ? `${m.name} ${roman}` : m.name;
   const rPos = Number(r.rank_pos || 0);
   const posHtml = rPos > 0
-    ? `<span style="color:${m.hi};font-weight:600">#${rPos.toLocaleString()}</span> ในลีก`
+    ? `<span style="color:${m.txt};font-weight:700">#${rPos.toLocaleString()}</span> ในลีก`
     : (info.inferred ? 'ประมาณจากถ้วย' : 'กำลังอัปเดตลีก');
   const crown = (m.shape === 'crown' || m.shape === 'legend')
     ? `<path d="M9 7 L12 3 L16 6.5 L20 3 L23 7 Z" fill="${m.hi}" stroke="${m.bg}" stroke-width="1"/>`
@@ -4822,7 +4822,7 @@ function pvRenderRank(r){
       <text x="16" y="21" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff" stroke="${m.bg}" stroke-width="2.4" paint-order="stroke">${roman || '★'}</text>
     </svg>
     <div>
-      <div class="pv-rank-tier" style="color:${m.hi}">${label}</div>
+      <div class="pv-rank-tier" style="color:${m.txt}">${label}</div>
       <div class="pv-rank-pos">${posHtml}</div>
     </div>
   </div>`;
@@ -4882,7 +4882,7 @@ function renderPvp(){
   if (kpiEl){
     kpiEl.innerHTML = `
       <div class="pv-kpi"><div class="k">ไอดีทั้งหมด</div><div class="v">${rows.length}</div><div class="s">⏳ ${nRunning} · ✔ ${nDone} · ✗ ${nErr}</div></div>
-      <div class="pv-kpi"><div class="k">แรงค์สูงสุดในคิว</div><div class="v" style="color:${bestMeta?bestMeta.hi:'inherit'}">${bestLabel}</div><div class="s">${bestRow && bestRow.rank_pos ? `#${Number(bestRow.rank_pos).toLocaleString()} ในลีก` : (bestRow ? `🏆 ${Number(bestRow.trophy_end??bestRow.trophy_start??0).toLocaleString()}` : '-')}</div></div>
+      <div class="pv-kpi"><div class="k">แรงค์สูงสุดในคิว</div><div class="v" style="color:${bestMeta?bestMeta.txt:'inherit'}">${bestLabel}</div><div class="s">${bestRow && bestRow.rank_pos ? `#${Number(bestRow.rank_pos).toLocaleString()} ในลีก` : (bestRow ? `🏆 ${Number(bestRow.trophy_end??bestRow.trophy_start??0).toLocaleString()}` : '-')}</div></div>
       <div class="pv-kpi"><div class="k">ถ้วยสะสมรวม</div><div class="v" style="color:${totGain>=0?'#10b981':'#ef4444'}">${totGain>=0?'+':''}${totGain.toLocaleString()}</div><div class="s">จาก ${rows.length} ไอดี</div></div>
       <div class="pv-kpi"><div class="k">นัดที่วิ่งรวม</div><div class="v">${totBattles.toLocaleString()}</div><div class="s">✔ ชนะ ${totWins.toLocaleString()} นัด</div></div>
       <div class="pv-kpi"><div class="k">Win Rate</div><div class="v">${totBattles>0 ? Math.round((totWins/totBattles)*100) : 0}%</div><div class="s">${PV_ACTIVE ? 'กำลังอัปเดตสด 1s' : 'พร้อมรัน'}</div></div>

@@ -2191,6 +2191,11 @@ def pvp_grind_session(
     _emit_progress()
     _log(f"⚔️ เริ่ม PvP · LV {level} · รูบี้={ruby} · ขนนกรุ้ง={feather} · ถ้วย={trophy_start}")
 
+    import random
+    abusing_streak = 0
+    force_pick_again = False
+    prev_sim_dur = 0
+
     for _cycle in range(200):
         if stop_ev is not None and stop_ev.is_set():
             break
@@ -2235,7 +2240,8 @@ def pvp_grind_session(
             if stop_ev is not None and stop_ev.is_set():
                 break
             try:
-                opp = api.pvp_pick_opponent(pick_again=False)
+                opp = api.pvp_pick_opponent(pick_again=force_pick_again)
+                force_pick_again = False
             except ApiError as exc:
                 battles.append({"ok": False, "step": "pick", "code": exc.code})
                 notes.append(f"pick err={exc.code}")
@@ -2270,37 +2276,91 @@ def pvp_grind_session(
             f_ent = _extract_feather_count(ent_raw if isinstance(ent_raw, Mapping) else {})
             if saw_enter_feather:
                 feather = f_ent
-            opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or 300000)
-            ent = StageEntry.from_payload(ent_raw, bt)
+            opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or ent_raw.get("enemyTowerHp") or 300000)
+
+            # Wire playerBattleInfo.machine and playerBattleInfo.playerUnitTeams so tower stats + unit levels match the account
+            patched_ent = dict(ent_raw) if isinstance(ent_raw, Mapping) else {}
+            pbi = patched_ent.get("playerBattleInfo") or {}
+            if isinstance(pbi, Mapping):
+                if pbi.get("machine") and not patched_ent.get("machine"):
+                    patched_ent["machine"] = pbi["machine"]
+                pbi_teams = pbi.get("playerUnitTeams")
+                if isinstance(pbi_teams, Mapping):
+                    merged_teams = dict(pbi_teams)
+                    if not merged_teams.get("pvpteam"):
+                        merged_teams["pvpteam"] = merged_teams.get("1") or next(
+                            (v for v in merged_teams.values() if isinstance(v, list) and v), []
+                        )
+                    patched_ent["playerUnitTeams"] = merged_teams
+
+            base_dur = max(18, int(wait_sec or 0))
+            sim_dur = (base_dur if int(wait_sec or 0) >= 18 else random.randint(18, 28))
+            if abusing_streak > 0:
+                sim_dur = max(sim_dur + abusing_streak * 8, prev_sim_dur + 8)
+            prev_sim_dur = sim_dur
+            ent = StageEntry.from_payload(patched_ent, bt)
             blog = build_battle_log(
                 ou, ent.battle_sn, ent,
-                rsn=rsn, uid=uid, win=True, duration_sec=wait_sec,
+                rsn=rsn, uid=uid, win=True, duration_sec=sim_dur,
                 team_type="pvpteam", enemy_tower_hp=opp_hp,
+                battle_mode=2,
             )
             blog["opponentUid"] = ou
+            blog["dun"] = str(random.randint(8, 16))
+            blog["dtn"] = str(random.randint(4, 10))
+            blog["utm"] = f"{sim_dur * random.uniform(1.6, 2.4):.2f}"
+            blog["etm"] = f"{sim_dur * random.uniform(1.1, 1.8):.2f}"
             try:
                 sres = api.call("POST", f"/pvp/battle/save/{ent.battle_sn}/{bt}", json_body=blog)
                 ran += 1
                 ran_this_cycle += 1
-                wins += 1
-                battles.append({"ok": True, "battle_sn": ent.battle_sn, "opponent": ou})
+                br = (sres.get("battleResult") if isinstance(sres, Mapping) else None) or {}
+                is_abusing = bool(isinstance(br, Mapping) and br.get("isSuspectAbusing"))
+                if is_abusing:
+                    losses += 1
+                    abusing_streak += 1
+                    force_pick_again = True
+                    battles.append({"ok": False, "battle_sn": ent.battle_sn, "opponent": ou, "suspect_abusing": True})
+                    notes.append(f"suspect_abusing dur={sim_dur}")
+                    _log(f"⚠️ PvP #{ran} ถูกเซิร์ฟตีกลับ (isSuspectAbusing · pt={sim_dur}s) — ปรับเวลาแล้วสุ่มคู่ใหม่")
+                else:
+                    wins += 1
+                    abusing_streak = 0
+                    force_pick_again = False
+                    battles.append({"ok": True, "battle_sn": ent.battle_sn, "opponent": ou})
+
                 if isinstance(sres, Mapping):
+                    br_map = br if isinstance(br, Mapping) else {}
                     ppi = sres.get("playerPvPInfo") or {}
-                    tr = ppi.get("trophy") if isinstance(ppi, Mapping) else sres.get("trophy")
+                    tr = br_map.get("trophy") if br_map.get("trophy") is not None else (
+                        ppi.get("trophy") if isinstance(ppi, Mapping) else sres.get("trophy")
+                    )
                     if tr is not None:
                         trophy_now = int(tr)
-                    ph = str(ppi.get("pvpLeaguePhase") or "").strip() if isinstance(ppi, Mapping) else ""
+                    ph = str(
+                        br_map.get("pvpLeaguePhase")
+                        or (ppi.get("pvpLeaguePhase") if isinstance(ppi, Mapping) else "")
+                        or ""
+                    ).strip()
                     if ph:
                         pvp_league = ph
-                    if isinstance((sres.get("player") or {}).get("secondaryHearts"), Mapping):
+                        if not pvp_league_start:
+                            pvp_league_start = ph
+                    arp = br_map.get("afterRewardPlayer")
+                    if isinstance(arp, Mapping) and isinstance(arp.get("secondaryHearts"), Mapping):
+                        feather = _extract_feather_count({"player": arp})
+                    elif isinstance((sres.get("player") or {}).get("secondaryHearts"), Mapping):
                         feather = _extract_feather_count(sres)
-                    elif not saw_enter_feather:
+                    elif not saw_enter_feather and not is_abusing:
                         feather = max(0, feather - 1)
                 elif not saw_enter_feather:
                     feather = max(0, feather - 1)
                 if ran == 1 or ran % 3 == 0 or feather == 0:
                     _refresh_pvp_rank()
-                if ran == 1 or ran % 5 == 0 or feather == 0:
+                if is_abusing and abusing_streak >= 3:
+                    notes.append("stopped after 3 suspect_abusing flags")
+                    break
+                if not is_abusing and (ran == 1 or ran % 5 == 0 or feather == 0):
                     rk_txt = f" [{pvp_league} #{rank_pos}]" if pvp_league else ""
                     _log(f"⚔️ PvP #{ran} ✔ vs {ou[:8]} · ถ้วย={trophy_now}{rk_txt} · ขนเหลือ={feather}")
                 _emit_progress()
@@ -2311,6 +2371,8 @@ def pvp_grind_session(
                 if str(exc.code) in ("400", "500"):
                     break
 
+        if abusing_streak >= 3:
+            break
         if buy_blocked_now and ran_this_cycle == 0:
             buy_stopped_permanently = True
 
