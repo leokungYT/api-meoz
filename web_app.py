@@ -3653,43 +3653,75 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
         api = _make_api(px_ref[0])
 
-        # Step 1: Verify session + read ruby & UID (use /home/raw when claim_first
-        # so we auto-discover live rewardable popups in the same round-trip)
+        # Step 1: Verify session + read ruby & UID (auto-refresh LF_AC on 401)
         nation = parsed.get("nation") or "TH"
         home_ep = f"/home/raw?isFirst=true&Timestamp={int(time.time()*1000)}&marketLocale={nation}" if claim_first else "/home"
+        refreshed_lf = ""
+
+        def _try_auto_get_lf_ac():
+            """Auto-fetch fresh LF_AC when expired (401):
+            1) GET /login (rotates LF_AC if session cookie still accepted)
+            2) Trident POST /auth/v3.5/check/GUEST(udid) -> cc -> /login (API-minted XMLs)
+            3) Local accounts/*.json matching udid with refresh_user_token -> /auth/v3.8/refresh -> cc -> /login
+            """
+            from lgrgs_api.client import guest as _guest
+            # 1) Direct /login
+            try:
+                api.login()
+                _c = api.dump_cookies().get("LF_AC") or ""
+                if _c:
+                    return _c, ""
+            except Exception:
+                pass
+            # 2) Trident check/GUEST by udid
+            try:
+                _auth = _guest.guest_check(udid, proxy=px_ref[0])
+                if _auth and _auth.cc:
+                    _lres = _guest.guest_login_cc(_auth.cc, nation_code=nation, proxy=px_ref[0])
+                    _nlf = _lres.get("lf_ac") or ""
+                    if _nlf:
+                        return _nlf, _auth.cc
+            except Exception:
+                pass
+            # 3) Local store lookup by udid for refresh_user_token
+            try:
+                for _acc in store.list_accounts(ACCOUNTS_DIR):
+                    _au = (_acc.cookies or {}).get("udid") or getattr(_acc, "device_id", "") or ""
+                    _rt = getattr(_acc, "refresh_user_token", "") or ""
+                    if _au == udid and _rt:
+                        _r = _guest.guest_refresh(_rt, device_id=udid, country=nation, proxy=px_ref[0])
+                        if _r and _r.cc:
+                            _lres = _guest.guest_login_cc(_r.cc, nation_code=nation, proxy=px_ref[0])
+                            _nlf = _lres.get("lf_ac") or ""
+                            if _nlf:
+                                return _nlf, _r.cc
+                        break
+            except Exception:
+                pass
+            return "", ""
+
         try:
             home = api.call("GET", home_ep)
         except ApiError as exc:
             if str(exc.code) == "401":
-                try:
-                    api.login()
+                _new_lf, _new_cc = _try_auto_get_lf_ac()
+                if _new_lf:
+                    refreshed_lf = _new_lf
+                    _jar = {"LF_AC": _new_lf, "guestCookie": _new_lf, "udid": udid}
+                    if _new_cc:
+                        _jar["cc"] = _new_cc
+                    api.load_cookies(_jar)
                     home = api.call("GET", home_ep)
-                except ApiError as exc2:
-                    if str(exc2.code) == "401":
-                        # Fallback: Trident guest_check(udid) -> fresh cc -> /login (recovers expired API-minted XMLs)
-                        try:
-                            from lgrgs_api.client import guest as _guest
-                            _auth = _guest.guest_check(udid, proxy=px_ref[0])
-                            if _auth and _auth.cc:
-                                _lres = _guest.guest_login_cc(_auth.cc, nation_code=nation, proxy=px_ref[0])
-                                _new_lf = _lres.get("lf_ac") or ""
-                                if _new_lf:
-                                    api.load_cookies({"LF_AC": _new_lf, "guestCookie": _new_lf, "udid": udid, "cc": _auth.cc})
-                                    home = api.call("GET", home_ep)
-                                else:
-                                    raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (เข้าเกมไม่ได้)")
-                            else:
-                                raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (เข้าเกมไม่ได้)")
-                        except RuntimeError:
-                            raise
-                        except Exception:
-                            raise RuntimeError("401: Token ในไฟล์ XML นี้หมดอายุ/ถูกหมุนไปแล้ว (ต้องใช้ไฟล์ .xml ล่าสุดที่ยังไม่ถูกหมุน token)")
-                    else:
-                        raise
+                else:
+                    raise RuntimeError("401: LF_AC หมดอายุและกู้ผ่าน API ไม่ได้ (ไฟล์เก่าจากอีมูฯ ต้องล็อกอินใน MuMu แล้วดึง XML ใหม่)")
             else:
                 raise
         if not isinstance(home, dict):
             raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
+        # If /home or /login rotated LF_AC, capture the newest token to write back into output XML
+        _cur_lf = api.dump_cookies().get("LF_AC") or ""
+        if _cur_lf and _cur_lf != lf:
+            refreshed_lf = _cur_lf
         player = home.get("player") or {}
         rsn = str(player.get("rsn") or "").strip()
         mid = str(player.get("mid") or "").strip()
@@ -4025,8 +4057,24 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             out_dir = XML_GACHA_NORAND_DIR
             bucket = "NORANDOM" if keep_miss else "DISCARDED"
 
+        # Capture any rotated LF_AC from the session so saved XML always carries the freshest token
+        _end_lf = api.dump_cookies().get("LF_AC") or refreshed_lf or ""
+        _xml_updated_bytes = None
+        if _end_lf and _end_lf != lf:
+            try:
+                from lgrgs_api.client import guest as _guest
+                _xml_updated_bytes = _guest.build_pref_xml(udid, _end_lf, nation_code=nation).encode("utf-8")
+            except Exception:
+                _xml_updated_bytes = None
+
         # Clean old output file & place atomically under XML_GACHA_LOCK
         with XML_GACHA_LOCK:
+            if _xml_updated_bytes:
+                try:
+                    with open(xml_path, "wb") as _fw:
+                        _fw.write(_xml_updated_bytes)
+                except OSError:
+                    pass
             old_out = rec.get("out_path") or ""
             if old_out and os.path.isfile(old_out):
                 try:
@@ -4039,7 +4087,11 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     base, ext = os.path.splitext(out_fn)
                     dest_fp = os.path.join(out_dir, f"{base}_{xid[-4:]}{ext}")
                     out_fn = os.path.basename(dest_fp)
-                shutil.copyfile(xml_path, dest_fp)
+                if _xml_updated_bytes:
+                    with open(dest_fp, "wb") as _fw:
+                        _fw.write(_xml_updated_bytes)
+                else:
+                    shutil.copyfile(xml_path, dest_fp)
         if final_keep and dest_fp:
             try:
                 sync_enqueue_hit(dest_fp, hero_slug=hero_slug, bucket="XML_GACHA", source="xml_gacha")
