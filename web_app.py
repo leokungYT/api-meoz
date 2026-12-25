@@ -234,6 +234,14 @@ def _save_proxy_text(raw_text: str, protocol: str = "http", target: str = "chan-
                 os.remove(WEB_PROXY_FILE)
             except OSError:
                 pass
+    bal = _ACTIVE_FARM_BALANCER[0]
+    if bal is not None:
+        try:
+            p_src, p_kind = _resolve_proxy_source()
+            new_pool = runner.load_proxy_pool(p_src) if p_kind != "none" else []
+            bal.reload(new_pool)
+        except Exception:
+            pass
     st = _proxy_status()
     st["ok"] = True
     st["saved_count"] = len(lines)
@@ -1384,6 +1392,19 @@ class _ProxyBalancer:
       3. Enforces per-gateway-host mint concurrency semaphores.
     """
     def __init__(self, proxies, cooldown_sec: float = 10.0, mint_per_gateway: int = 20):
+        self._mint_per_gw = max(1, int(mint_per_gateway))
+        self._inflight = {}
+        self._host_inflight = {}
+        self._host_rr = {}
+        self._cooldown_until = {}
+        self._fail_streak = {}
+        self._mint_sems = {}
+        self._rr = 0
+        self._cooldown_sec = cooldown_sec
+        self._lock = threading.Lock()
+        self._rebuild_locked(proxies)
+
+    def _rebuild_locked(self, proxies) -> None:
         raw = list(dict.fromkeys(p for p in (proxies or []) if p))
         by_host: dict[str, list[str]] = {}
         for p in raw:
@@ -1400,15 +1421,19 @@ class _ProxyBalancer:
         self._by_host = by_host
         self._hosts = hosts
         self._host_of = {p: _proxy_host_key(p) for p in self._proxies}
-        self._inflight = {p: 0 for p in self._proxies}
-        self._host_inflight = {h: 0 for h in hosts}
-        self._host_rr = {h: 0 for h in hosts}
-        self._cooldown_until = {p: 0.0 for p in self._proxies}
-        self._fail_streak = {p: 0 for p in self._proxies}
-        self._mint_sems = {h: threading.Semaphore(max(1, int(mint_per_gateway))) for h in hosts}
-        self._rr = 0
-        self._cooldown_sec = cooldown_sec
-        self._lock = threading.Lock()
+        for p in self._proxies:
+            self._inflight.setdefault(p, 0)
+            self._cooldown_until.setdefault(p, 0.0)
+            self._fail_streak.setdefault(p, 0)
+        for h in hosts:
+            self._host_inflight.setdefault(h, 0)
+            self._host_rr.setdefault(h, 0)
+            self._mint_sems.setdefault(h, threading.Semaphore(self._mint_per_gw))
+
+    def reload(self, proxies) -> None:
+        """Hot-reload proxy list while preserving in-flight counts and cooldowns."""
+        with self._lock:
+            self._rebuild_locked(proxies)
 
     def __len__(self) -> int:
         return len(self._proxies)
@@ -5191,7 +5216,38 @@ def _farm_run_special_quests(
     return {"quests_claimed": total_claimed, "last_stage": last_stage, "level": cur_level, "stopped": stopped}
 
 
-def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
+_ACTIVE_FARM_BALANCER = [None]
+
+
+class _FarmRetryingApi:
+    """Routes helper API calls through ``call_fn`` and tracks swapped underlying ``api``."""
+
+    def __init__(self, getter, call_fn):
+        self._get = getter
+        self._call_fn = call_fn
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._get(), name)
+        if not callable(attr) or name in ("load_cookies",):
+            return attr
+        def _wrapped(*args, **kwargs):
+            return self._call_fn(lambda: getattr(self._get(), name)(*args, **kwargs), name)
+        return _wrapped
+
+    @property
+    def login_result(self):
+        return self._get().login_result
+
+    @login_result.setter
+    def login_result(self, val):
+        self._get().login_result = val
+
+    @property
+    def session(self):
+        return self._get().session
+
+
+def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=None) -> dict:
     """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#30) on one .xml account."""
     from lgrgs_api.client.api import LgrgsApi, ApiError
 
@@ -5226,31 +5282,89 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
     rename_xml = bool(opts.get("rename_xml", True))
     wait_sec = max(0, min(10, int(opts.get("wait_sec") or 0)))
 
-    cur_proxy = proxy_fn() if proxy_fn else None
+    cur_proxy = proxy_bal.acquire() if proxy_bal is not None else (proxy_fn() if proxy_fn else None)
+    short_fid = (rec.get("rsn") or rec.get("filename") or fid)[:18]
 
-    def _make_api(px: str | None) -> LgrgsApi:
-        a = LgrgsApi(proxy=px)
-        a.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+    def _make_api(px: str | None, cookies: dict | None = None, lr=None, res_ts: int = 0) -> LgrgsApi:
+        a = LgrgsApi(proxy=px, resource_timestamp=res_ts)
+        a.load_cookies(cookies or {"LF_AC": lf, "guestCookie": lf, "udid": udid})
+        if lr is not None:
+            a.login_result = lr
         return a
 
+    _raw_api = _make_api(cur_proxy)
+
+    def _proxy_label(px: str | None) -> str:
+        if not px:
+            return "direct"
+        at = px.rfind("@")
+        return px[at + 1:] if at >= 0 else px.split("://", 1)[-1]
+
+    def _swap_api_proxy(reason: str, exc=None) -> bool:
+        nonlocal cur_proxy, _raw_api
+        old_px = cur_proxy
+        if proxy_bal is not None:
+            cur_proxy = proxy_bal.swap(old_px, failed=True)
+        elif proxy_fn is not None:
+            nxt = proxy_fn()
+            if nxt == old_px:
+                nxt = proxy_fn()
+            cur_proxy = nxt
+        elif exc is not None and _is_ipban(exc):
+            return _rotate_ip(f"farm:{fid}:{reason}")
+        else:
+            return False
+        try:
+            old_cookies = {c.name: c.value for c in _raw_api.session.cookies}
+        except Exception:
+            old_cookies = {}
+        old_lr = _raw_api.login_result
+        old_ts = int(getattr(_raw_api, "resource_timestamp", 0) or 0)
+        _raw_api = _make_api(cur_proxy, cookies=old_cookies or None, lr=old_lr, res_ts=old_ts)
+        _farm_log(f"🔄 [{short_fid}] {reason} — สลับ proxy {_proxy_label(old_px)} → {_proxy_label(cur_proxy)}")
+        return True
+
     def _call_with_retry(fn, label: str):
-        nonlocal cur_proxy, api
         last_e = None
-        for attempt in range(4):
+        pool_n = len(proxy_bal) if proxy_bal is not None else 0
+        has_pool = (proxy_bal is not None and pool_n > 0) or (proxy_fn is not None)
+        max_tries = max(6, min(12, pool_n + 3)) if has_pool else 4
+        tried_401_login = False
+        tried_401_swap = False
+        for attempt in range(max_tries):
             try:
-                return fn()
+                res = fn()
+                if proxy_bal is not None and cur_proxy:
+                    proxy_bal.report_ok(cur_proxy)
+                return res
             except Exception as exc:
                 last_e = exc
-                if isinstance(exc, ApiError) and str(exc.code) == "401" and attempt == 0:
-                    try:
-                        api.login()
+                is_last = attempt >= max_tries - 1
+                if isinstance(exc, ApiError) and str(exc.code) == "401" and not is_last:
+                    if not tried_401_login:
+                        tried_401_login = True
+                        try:
+                            _raw_api.login()
+                            continue
+                        except Exception as login_exc:
+                            if has_pool and (_is_ipban(login_exc) or _is_transient(login_exc)):
+                                _swap_api_proxy(f"{label}:401-login", login_exc)
+                                try:
+                                    _raw_api.login()
+                                except Exception:
+                                    pass
+                                continue
+                    if has_pool and not tried_401_swap:
+                        tried_401_swap = True
+                        _swap_api_proxy(f"{label}:401", exc)
+                        try:
+                            _raw_api.login()
+                        except Exception:
+                            pass
                         continue
-                    except Exception:
-                        pass
-                if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
-                    if proxy_fn:
-                        cur_proxy = proxy_fn()
-                        api = _make_api(cur_proxy)
+                if not is_last and (_is_ipban(exc) or _is_transient(exc)):
+                    if has_pool:
+                        _swap_api_proxy(f"{label}:{str(exc)[:36]}", exc)
                     elif _is_ipban(exc):
                         _rotate_ip(f"farm:{fid}:{label}")
                     else:
@@ -5259,9 +5373,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 raise last_e
         raise last_e
 
-    api = _make_api(cur_proxy)
+    api = _FarmRetryingApi(lambda: _raw_api, _call_with_retry)
     try:
-        home = _call_with_retry(lambda: api.call("GET", "/home"), "home")
+        home = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home")
         if not isinstance(home, dict):
             raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
         player = home.get("player") or {}
@@ -5283,7 +5397,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         if fill_team5:
             try:
                 u_res = _call_with_retry(
-                    lambda: api.player_units_equip(inven=True, team=True, deck=True),
+                    lambda: _raw_api.player_units_equip(inven=True, team=True, deck=True),
                     "equip",
                 )
                 owned = list((u_res or {}).get("playerUnits") or [])
@@ -5295,7 +5409,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                 deck_slots, team_codes = _farm_pick_team5(owned, mode=team_mode)
                 if deck_slots:
                     _call_with_retry(
-                        lambda: api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1),
+                        lambda: _raw_api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1),
                         "save_team",
                     )
             except Exception:
@@ -5350,7 +5464,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         else:
             effective_cleared = last_num
         try:
-            sl = _call_with_retry(lambda: api.stage_last(), "stage_last")
+            sl = _call_with_retry(lambda: _raw_api.stage_last(), "stage_last")
             ls = (sl or {}).get("lastStage") if isinstance(sl, dict) else None
             if isinstance(ls, dict):
                 ls_code = str(ls.get("stageCode") or "").strip()
@@ -5412,7 +5526,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             while True:
                 try:
                     out = _call_with_retry(
-                        lambda _sc=sc_code: api.stage_win(
+                        lambda _sc=sc_code: _raw_api.stage_win(
                             _sc, team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid,
                         ),
                         sc_code,
@@ -5424,7 +5538,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
                     if stage_no == 1 and ecode in ("102201", "102001", "102100", "100400"):
                         api.stage_win("st01", tutorial_type="START", wait_sec=0, rsn=rsn, uid=uid)
                         out = _call_with_retry(
-                            lambda: api.stage_win("st01", team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid),
+                            lambda: _raw_api.stage_win("st01", team_type="team1", wait_sec=wait_sec, rsn=rsn, uid=uid),
                             "st01_retry",
                         )
                         break
@@ -5624,7 +5738,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             )
 
         try:
-            h_end = _call_with_retry(lambda: api.call("GET", "/home"), "home_end")
+            h_end = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home_end")
             if isinstance(h_end, dict):
                 pe = h_end.get("player") or {}
                 cur_level = int(pe.get("level") or cur_level or 0)
@@ -5702,6 +5816,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
             "error": err_msg,
         })
         raise RuntimeError(err_msg)
+    finally:
+        if proxy_bal is not None and cur_proxy:
+            proxy_bal.release(cur_proxy)
 
 
 _CATALOG_SYNC_LOCK = threading.Lock()
@@ -8288,15 +8405,8 @@ class Handler(BaseHTTPRequestHandler):
             _FARM_STOP_EV.clear()
             _FARM_ACTIVE[0] = True
             proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
-            px_cur = [0]
-            px_lock = threading.Lock()
-            def _next_px():
-                if not proxy_pool:
-                    return None
-                with px_lock:
-                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
-                    px_cur[0] += 1
-                    return p
+            proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=max(10, workers)) if proxy_pool else None
+            _ACTIVE_FARM_BALANCER[0] = proxy_bal
 
             jid = _job_new("farm_ruby", {"count": len(target_ids), "workers": workers,
                                          "start_stage": start_stage, "end_stage": end_stage})
@@ -8318,7 +8428,7 @@ class Handler(BaseHTTPRequestHandler):
                         try:
                             rec = _farm_run_one(
                                 fid, opts,
-                                proxy_fn=_next_px if proxy_pool else None,
+                                proxy_bal=proxy_bal,
                                 stop_ev=_FARM_STOP_EV,
                             )
                             st = rec.get("status")
@@ -8350,6 +8460,7 @@ class Handler(BaseHTTPRequestHandler):
                     _farm_log(f"🏁 จบงานไก่บี้: ครบด่าน {done['ok']} · หยุด/ค้าง {done['part']} · พลาด {done['fail']}")
                     _job_done(jid, result=done)
                 finally:
+                    _ACTIVE_FARM_BALANCER[0] = None
                     _FARM_ACTIVE[0] = False
             threading.Thread(target=_run_farm_batch, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
