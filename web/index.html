@@ -1267,10 +1267,18 @@
       <div id="tm-slots" class="tm-slots"></div>
 
       <div class="row" style="gap:8px;margin-top:12px;align-items:center">
-        <input id="tm-targets" placeholder="หรือพิมพ์ code / ชื่อตัวละคร คั่นด้วย , (สูงสุด 5 ตัว เช่น u1651e-al,u1794e-iz)" style="flex:1" oninput="tmRenderSlots()">
+        <div style="flex:1;min-width:210px">
+          <select id="tm-mode" title="เลือกวิธีจัดการตัวละครบนทีม 1">
+            <option value="set" selected>✨ จัดทีม 1 ด้วยตัวที่เลือก (1–5 ตัว)</option>
+            <option value="remove">✂️ ถอด/ลบตัวที่เลือก ออกจากทีม 1</option>
+            <option value="keep_best_1">1️⃣ ล้างตัวอื่นออก เหลือเฉพาะตัวเก่งสุด 1 ตัว (ตรงกลาง)</option>
+            <option value="clear_all">🧹 ล้างทีม 1 ออกทั้งหมด (0 ตัว)</option>
+          </select>
+        </div>
+        <input id="tm-targets" placeholder="หรือพิมพ์ code / ชื่อตัวละคร คั่นด้วย , (สูงสุด 5 ตัว เช่น u1651e-al,u1794e-iz)" style="flex:2;min-width:240px" oninput="tmRenderSlots()">
       </div>
       <div class="muted" style="font-size:11.5px;margin-top:6px">
-        * ไอดีไหนไม่มีตัวที่เลือก ระบบจะข้ามตัวนั้นและจัดทีมด้วยตัวที่มี · ถ้าไม่มีสักตัวจะข้ามไอดีนั้นโดยไม่แก้ทีมเดิม
+        * จัดทีม = ใส่เฉพาะตัวที่เลือก · ถอด/ลบ = ถอดตัวที่เลือกออกจากทีม 1 · ล้างเหลือ 1 ตัว = ถอดอีก 4 ช่องออกให้เหลือเฉพาะตัวหลักตรงกลาง
       </div>
     </div>
 
@@ -2945,7 +2953,7 @@ const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
                  'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-extra'];
-const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
+const TM_IDS  = ['tm-mode','tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-presets','xg-grade','xg-index','xg-per','xg-pay','xg-workers',
                  'xg-keep-rolling','xg-claim-first','xg-keep-miss','xg-auto-event','xg-proxy-pool','xg-hit-only'];
 const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode',
@@ -3999,19 +4007,21 @@ async function tmHandleFiles(files){
 }
 
 async function tmStartRun(rerunAll){
+  const mode = document.getElementById('tm-mode')?.value || 'set';
   const targets = tmGetTargets();
-  if (!targets.length){
-    alert('กรุณาเลือกตัวละครโชว์อย่างน้อย 1 ตัวก่อนเริ่มจัดทีม');
+  if (!targets.length && (mode === 'set' || mode === 'remove')){
+    alert('กรุณาเลือกตัวละครอย่างน้อย 1 ตัวก่อน (หรือเปลี่ยนโหมดเป็นล้างทีม 1)');
     return;
   }
   const st = document.getElementById('tm-status');
   const payload = {
+    mode,
     targets,
     workers: Math.max(1, Math.min(128, parseInt(document.getElementById('tm-workers')?.value || '10', 10) || 10)),
     use_proxy_pool: !!document.getElementById('tm-proxy-pool')?.checked,
     rerun_all: !!rerunAll,
   };
-  if (st) st.textContent = 'กำลังเริ่มจัดทีมโชว์...';
+  if (st) st.textContent = mode === 'set' ? 'กำลังเริ่มจัดทีมโชว์...' : 'กำลังเริ่มลบ/ล้างตัวละครทีม 1...';
   const r = await API.post('/api/team_show/run', payload);
   if (!r.ok){
     if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?');

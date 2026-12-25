@@ -581,6 +581,7 @@ class LgrgsApi:
         deck_slots: Mapping[int, Union[int, str]],
         team_type: str = "team1",
         represental_team_no: int = 1,
+        allow_empty: bool = False,
     ) -> Dict[str, Any]:
         """`POST /player/units/save/{teamType}` - update team slots (0..4) and representative team.
 
@@ -594,7 +595,7 @@ class LgrgsApi:
             for slot, inven_id in deck_slots.items()
             if inven_id is not None and str(inven_id).strip()
         }
-        if not deck_map:
+        if not deck_map and not allow_empty:
             raise ValueError("deck_slots must contain at least one unit")
         body = {
             deck_key: deck_map,

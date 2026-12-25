@@ -3371,7 +3371,54 @@ def _team_plan_slots(owned_units: list[dict], targets: list[str],
     return deck_slots, placed, skipped_targets
 
 
-def _team_run_one(tid: str, targets: list[str], proxy_fn=None) -> dict:
+def _team_extract_team1_slots(u_res: dict) -> list[dict]:
+    """Return current Team 1 slot assignments sorted by slot index."""
+    tmap = ((u_res or {}).get("playerUnitTeamGroupMap") or {}).get("team1") or {}
+    rows: list[dict] = []
+    seen_slots: set[int] = set()
+    if isinstance(tmap, dict):
+        for tlist in tmap.values():
+            if not isinstance(tlist, list):
+                continue
+            for idx, u in enumerate(tlist):
+                if not isinstance(u, dict):
+                    continue
+                inv = str(u.get("invenId") or "").strip()
+                uc = str(u.get("unitCode") or u.get("code") or "").strip()
+                if not (inv and uc):
+                    continue
+                try:
+                    slot = int(u.get("slot") if u.get("slot") is not None else idx)
+                except Exception:
+                    slot = idx
+                if slot in seen_slots:
+                    continue
+                seen_slots.add(slot)
+                rows.append({
+                    "slot": slot,
+                    "invenId": inv,
+                    "unitCode": uc,
+                    "unitLevel": int(u.get("unitLevel") or u.get("level") or 0),
+                })
+    rows.sort(key=lambda x: x["slot"])
+    return rows
+
+
+def _team_matches_target(unit_code: str, targets: list[str], name_lookup: dict[str, str]) -> bool:
+    cl = (unit_code or "").lower()
+    nl = name_lookup.get(unit_code, "")
+    nl_alnum = re.sub(r"[^a-z0-9ก-๙]+", "", nl)
+    for tgt in targets:
+        tl = (tgt or "").lower().strip()
+        if not tl:
+            continue
+        t_alnum = re.sub(r"[^a-z0-9ก-๙]+", "", tl)
+        if tl == cl or tl in cl or (nl and tl in nl) or (t_alnum and nl_alnum and t_alnum in nl_alnum):
+            return True
+    return False
+
+
+def _team_run_one(tid: str, targets: list[str], proxy_fn=None, mode: str = "set") -> dict:
     from lgrgs_api.client.api import LgrgsApi, ApiError
     from lgrgs_api.client import catalog as _cat
 
@@ -3416,6 +3463,87 @@ def _team_run_one(tid: str, targets: list[str], proxy_fn=None) -> dict:
             for tlist in tmap.values():
                 if isinstance(tlist, list):
                     owned.extend(tlist)
+
+        mode_clean = str(mode or "set").strip().lower()
+        if mode_clean == "clear_all":
+            try:
+                api.save_unit_team({}, team_type="team1", represental_team_no=1, allow_empty=True)
+            except ApiError as exc:
+                raise RuntimeError(f"เซิร์ฟเวอร์ไม่อนุญาตให้ล้างทีม 1 เป็น 0 ตัว ({exc}) — ใช้โหมด 'เหลือตัวเก่ง 1 ตัว' แทนได้")
+            return {
+                "status": "done", "rsn": rsn, "level": level,
+                "placed": [], "skipped_targets": [],
+                "elapsed_ms": int((time.time() - t0) * 1000), "error": "",
+            }
+
+        if mode_clean == "keep_best_1":
+            # Keep matched target if specified, otherwise pick #1 best unit in slot 2
+            deck_slots, placed, skipped_targets = ({}, [], [])
+            if targets:
+                deck_slots, placed, skipped_targets = _team_plan_slots(
+                    owned, targets[:1], resolve_name_fn=_cat.resolve_name
+                )
+            if not deck_slots:
+                d_high, _ = _farm_pick_team5(owned, mode="high_first")
+                # _farm_pick_team5 puts the #1 highest-tier unit at index 0; place it in center slot 2
+                best_inv = d_high.get(0) or next(iter(d_high.values()), "")
+                best = next((u for u in owned if isinstance(u, dict) and str(u.get("invenId") or "") == str(best_inv)), None)
+                if not best:
+                    return {
+                        "status": "skipped", "rsn": rsn, "level": level,
+                        "placed": [], "skipped_targets": ["(ไม่พบตัวละครในไอดี)"],
+                        "elapsed_ms": int((time.time() - t0) * 1000), "error": "",
+                    }
+                uc = str(best.get("unitCode") or "")
+                rn = (_cat.resolve_name(uc) or {}) if uc else {}
+                disp = str(rn.get("en") or rn.get("th") or uc).strip() or uc
+                deck_slots = {2: str(best["invenId"])}
+                placed = [{"slot": 2, "code": uc, "name": disp, "invenId": str(best["invenId"]), "level": int(best.get("unitLevel") or best.get("level") or 0)}]
+                skipped_targets = []
+            api.save_unit_team(deck_slots, team_type="team1", represental_team_no=1)
+            return {
+                "status": "done", "rsn": rsn, "level": level,
+                "placed": placed, "skipped_targets": skipped_targets,
+                "elapsed_ms": int((time.time() - t0) * 1000), "error": "",
+            }
+
+        if mode_clean == "remove":
+            cur_slots = _team_extract_team1_slots(u_res)
+            name_lookup: dict[str, str] = {}
+            for s in cur_slots:
+                uc = s["unitCode"]
+                if uc not in name_lookup:
+                    try:
+                        rn = _cat.resolve_name(uc) or {}
+                        name_lookup[uc] = " ".join(str(v) for v in (rn.get("en"), rn.get("th")) if v).lower()
+                    except Exception:
+                        name_lookup[uc] = ""
+            kept = [s for s in cur_slots if not _team_matches_target(s["unitCode"], targets, name_lookup)]
+            if len(kept) == len(cur_slots):
+                return {
+                    "status": "skipped", "rsn": rsn, "level": level,
+                    "placed": [{"slot": s["slot"], "code": s["unitCode"], "name": s["unitCode"], "invenId": s["invenId"], "level": s["unitLevel"]} for s in cur_slots],
+                    "skipped_targets": ["(ไม่พบตัวที่ต้องการถอดบนทีม 1)"],
+                    "elapsed_ms": int((time.time() - t0) * 1000), "error": "",
+                }
+            new_deck = {s["slot"]: s["invenId"] for s in kept}
+            try:
+                api.save_unit_team(new_deck, team_type="team1", represental_team_no=1, allow_empty=True)
+            except ApiError as exc:
+                raise RuntimeError(f"ถอดหมด 0 ตัวไม่ผ่าน ({exc}) — ใช้โหมด 'เหลือตัวเก่ง 1 ตัว' แทนได้")
+            placed_kept = []
+            for s in kept:
+                try:
+                    rn = _cat.resolve_name(s["unitCode"]) or {}
+                    disp = str(rn.get("en") or rn.get("th") or s["unitCode"]).strip() or s["unitCode"]
+                except Exception:
+                    disp = s["unitCode"]
+                placed_kept.append({"slot": s["slot"], "code": s["unitCode"], "name": disp, "invenId": s["invenId"], "level": s["unitLevel"]})
+            return {
+                "status": "done", "rsn": rsn, "level": level,
+                "placed": placed_kept, "skipped_targets": [],
+                "elapsed_ms": int((time.time() - t0) * 1000), "error": "",
+            }
 
         deck_slots, placed, skipped_targets = _team_plan_slots(
             owned, targets, resolve_name_fn=_cat.resolve_name
@@ -7221,15 +7349,18 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/team_show/run":
+            mode = str(body.get("mode") or "set").strip().lower()
+            if mode not in ("set", "remove", "keep_best_1", "clear_all"):
+                mode = "set"
             raw_t = body.get("targets") or []
             if isinstance(raw_t, str):
                 targets = [s.strip() for s in raw_t.split(",") if s.strip()][:5]
             elif isinstance(raw_t, list):
-                targets = [str(s).strip() for s in raw_t if str(s).strip()][:5]
+                targets = [str(s.strip()) for s in raw_t if str(s).strip()][:5]
             else:
                 targets = []
-            if not targets:
-                self._send(200, _json({"ok": False, "err": "กรุณาเลือกตัวละครโชว์อย่างน้อย 1 ตัว (สูงสุด 5 ตัว)"})); return
+            if not targets and mode in ("set", "remove"):
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกตัวละครอย่างน้อย 1 ตัว (หรือเปลี่ยนโหมดเป็นล้างทีม)"})); return
             workers = max(1, min(128, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
@@ -7269,7 +7400,7 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             return
                         try:
-                            rec = _team_run_one(tid, list(targets), proxy_fn=_next_px if proxy_pool else None)
+                            rec = _team_run_one(tid, list(targets), proxy_fn=_next_px if proxy_pool else None, mode=mode)
                             st = rec.get("status")
                             with lk:
                                 done["n"] += 1
