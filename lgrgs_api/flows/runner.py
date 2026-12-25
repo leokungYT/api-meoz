@@ -1591,8 +1591,13 @@ def confirm_tutorials_for_session(
     last_stage_num: Optional[int] = None,
     parallel: int = 12,
     include_all: bool = False,
+    skip_confirms: bool = False,
 ) -> Dict[str, Any]:
-    """Confirm nickname + level-appropriate tutorial flags on an already-logged-in session."""
+    """Confirm nickname + optional level-appropriate tutorial flags on a session.
+
+    When ``skip_confirms=True``, ONLY sets nickname cleanly without firing any
+    ``/tutorial/confirm/...`` API skip calls (matches manual ADB rerolling).
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     lr = getattr(api, "login_result", None) or api.login()
@@ -1612,6 +1617,16 @@ def confirm_tutorials_for_session(
             nick_set = True
         except Exception:
             pass
+
+    if skip_confirms:
+        return {
+            "nick_set": nick_set,
+            "nick": nick,
+            "level": cur_lv,
+            "last_stage_num": cur_st,
+            "confirmed": 0,
+            "attempted": 0,
+        }
 
     allowed = (
         list(DEFAULT_TUTORIAL_CONFIRMS)
@@ -1826,13 +1841,15 @@ def finish_tutorial_skip(
     parallel: int = 12,
     showcase_codes: Optional[Sequence[str]] = None,
     include_all: bool = False,
+    natural_adb: bool = True,
 ) -> Dict[str, Any]:
-    """Confirm nickname + level-appropriate tutorial flags on a kept account so
-    opening the XML in MuMu/Android behaves naturally like real ADB play.
+    """Prepare a kept account cleanly like manual ADB rerolling.
 
-    At LV 1-9 (e.g. LV 3 rerolls), keeps LV 10+ features (``AUTO_BATTLE``,
-    ``NRML_STG_AUTO_PLAY``, ``SPCL_STG_AUTO_PLAY``, ``BATTLE_SPEED``) locked so
-    Auto unlocks genuinely when the player reaches LV 10.
+    When ``natural_adb=True`` (default):
+    - Does NOT fire bulk ``/tutorial/confirm/...`` API skip calls (leaving tutorial
+      state and LV-10 Auto locks 100% genuine as if played manually on Android/ADB).
+    - Confirms nickname cleanly, touches ``/attendance/cbu``, and places ONLY the
+      pulled HIT hero(es) center-out on Team 1 when ``showcase_codes`` is provided.
     """
     _SLOT_ORDER = (2, 1, 3, 0, 4)
 
@@ -1843,7 +1860,7 @@ def finish_tutorial_skip(
         except Exception:
             pass
         tut_res = confirm_tutorials_for_session(
-            api, parallel=parallel, include_all=include_all,
+            api, parallel=parallel, include_all=include_all, skip_confirms=bool(natural_adb),
         )
         nick_set = tut_res["nick_set"]
         nick = tut_res["nick"]

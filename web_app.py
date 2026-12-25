@@ -1593,7 +1593,8 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                       min_grade, max_attempts, prefix, use_ticket, workers,
                       pay_mode="all", claim_first=True, per_guest=1,
                       keep_rolling=False, banners_list=None, keep_miss=False,
-                      use_proxy_pool=False, auto_event_banner=False):
+                      use_proxy_pool=False, auto_event_banner=False,
+                      natural_adb=True):
     try:
         license_client.assert_runtime_ok()
     except Exception as exc:
@@ -2376,14 +2377,19 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                 _t_tut = time.time()
                 ok_sk, sk_res = _retry_step(
                     "tutorial_skip",
-                    lambda px: runner.finish_tutorial_skip(name, proxy=px, showcase_codes=_hit_codes or None),
+                    lambda px: runner.finish_tutorial_skip(
+                        name, proxy=px, showcase_codes=_hit_codes or None, natural_adb=bool(natural_adb),
+                    ),
                 )
                 if ok_sk and isinstance(sk_res, dict):
                     _sh = sk_res.get("showcase_placed") or []
                     _sh_note = f" · โชว์ทีม={','.join(_sh)}" if _sh else ""
-                    _job_log(jid, f"  ข้ามสอนเล่น + ตั้งชื่อ ({sk_res.get('confirmed', 0)}/{sk_res.get('attempted', 0)} steps{_sh_note}, {time.time()-_t_tut:.1f}s)")
+                    if natural_adb:
+                        _job_log(jid, f"  ตั้งชื่อ + จัดทีม ({'เนียนเหมือน ADB รีมือ · ไม่ยิงข้าม tutorial'}{_sh_note}, {time.time()-_t_tut:.1f}s)")
+                    else:
+                        _job_log(jid, f"  ข้ามสอนเล่น + ตั้งชื่อ ({sk_res.get('confirmed', 0)}/{sk_res.get('attempted', 0)} steps{_sh_note}, {time.time()-_t_tut:.1f}s)")
                 else:
-                    _job_log(jid, f"  ⚠ ข้ามสอนเล่นไม่ครบ ({time.time()-_t_tut:.1f}s): {str(sk_res)[:100]}")
+                    _job_log(jid, f"  ⚠ จัดทีม/ตั้งชื่อไม่ครบ ({time.time()-_t_tut:.1f}s): {str(sk_res)[:100]}")
             _file_the_account(name, final_keep,
                               {"name": name, "matched": all_matched,
                                "pulled": all_picked,
@@ -5102,12 +5108,12 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None) -> dict:
         except Exception:
             pass
 
-        # Confirm level-appropriate tutorial flags (e.g. AUTO_BATTLE / NRML_STG_AUTO_PLAY
-        # once cur_level >= 10, while keeping starter/locked flags natural like real ADB).
+        # Confirm nickname cleanly without blasting bulk tutorial_confirm skip APIs.
         if stop_reason != "stopped":
             try:
                 runner.confirm_tutorials_for_session(
-                    api, level=cur_level, last_stage_num=effective_cleared, parallel=8,
+                    api, level=cur_level, last_stage_num=effective_cleared,
+                    parallel=8, skip_confirms=bool(opts.get("natural_adb", True)),
                 )
             except Exception:
                 pass
@@ -8161,12 +8167,14 @@ class Handler(BaseHTTPRequestHandler):
             keep_miss = bool(body.get("keep_miss", False))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             auto_event_banner = bool(body.get("auto_event_banner", False))
+            natural_adb = bool(body.get("natural_adb", True))
             threading.Thread(target=_run_reroll_worker,
                              args=(jid, group, gacha, index, targets, presets,
                                    min_grade, attempts, prefix, use_ticket, workers,
                                    pay_mode, claim_first, per_guest, keep_rolling,
                                    banners_list, keep_miss, use_proxy_pool,
                                    auto_event_banner),
+                             kwargs={"natural_adb": natural_adb},
                              daemon=True).start()
             self._send(202, _json({"job_id": jid})); return
 
