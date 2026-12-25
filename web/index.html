@@ -1406,42 +1406,84 @@
         </div>
 
         <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:140px">
+            <label>presets (เว้นว่างได้)</label>
+            <input id="xg-presets" placeholder="daniel,tomura">
+          </div>
           <div style="flex:1;min-width:120px">
-            <label>รอบ/ไอดี (0 = All in)</label>
-            <input id="xg-per" type="number" min="0" max="300" value="0">
+            <label title="ดาวขั้นต่ำของตัวที่ได้ (0=ไม่กรอง, 6=UR)">min grade (ดาว)</label>
+            <input id="xg-grade" type="number" value="0" min="0" max="7">
+          </div>
+          <div style="flex:1;min-width:110px">
+            <label title="ตำแหน่งปุ่มในตู้ (x1=1, x6=2 ฯลฯ)">index (ปุ่มในตู้)</label>
+            <input id="xg-index" type="number" value="1" min="1" max="20">
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+          <div style="flex:1;min-width:120px">
+            <label>พร้อมกัน (workers)</label>
+            <input id="xg-workers" type="number" min="1" max="10000" value="10">
+          </div>
+          <div style="flex:1;min-width:120px">
+            <label title="0 = all in (สุ่มจนทรัพย์หมด หรือ เจอเป้า) · >0 = สุ่มไม่เกินจำนวนรอบนี้">รอบ/ไอดี (0=all in)</label>
+            <input id="xg-per" type="number" min="0" max="500" value="0">
           </div>
           <div style="flex:1;min-width:140px">
             <label>วิธีจ่าย</label>
             <select id="xg-pay">
-              <option value="all">All in (ตั๋ว + รูบี้ + ตั๋วอีเวนต์)</option>
-              <option value="ticket">ตั๋วอย่างเดียว</option>
-              <option value="ruby">รูบี้อย่างเดียว</option>
+              <option value="ticket">ใช้ตั๋ว (ถ้ามี)</option>
+              <option value="ruby">ใช้ ruby</option>
+              <option value="all" selected>All in (ตั๋วก่อน แล้ว ruby)</option>
             </select>
-          </div>
-          <div style="flex:1;min-width:110px">
-            <label>Workers (1–128)</label>
-            <input id="xg-workers" type="number" min="1" max="128" value="10">
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px">
-          <label class="sw" title="เปิด = สุ่มต่อจนทรัพย์หมดแม้เจอ HIT แล้ว (หาตัวซ้ำ/คู่เทพ)">
-            <input type="checkbox" id="xg-keep-rolling"><i></i>
-            <span>สุ่มต่อจนหมดหลัง HIT</span>
-          </label>
-          <label class="sw" title="เปิด = รับ popup + 7day + giftbox ก่อนสุ่ม">
-            <input type="checkbox" id="xg-claim-first"><i></i>
-            <span>รับของก่อนสุ่ม</span>
-          </label>
-          <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN">
-            <input type="checkbox" id="xg-proxy-pool"><i></i>
-            <span>ใช้ Proxy Pool</span>
-          </label>
+        <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+          <div style="flex:1;min-width:160px">
+            <label>ชาร์จของก่อนยิง</label>
+            <select id="xg-claim-first">
+              <option value="0" selected>ข้าม (ใช้ ruby/ตั๋วที่มีในไฟล์ XML)</option>
+              <option value="1">ใช่ (รับ popup + 7day → giftbox ก่อนสุ่ม)</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:160px">
+            <label title="เลือกสุ่มต่อ = เจอ HIT แล้วยังสุ่มต่อจนทรัพย์หมด (หาคู่/หาเทพเพิ่ม)">โหมดหาคู่เทพ</label>
+            <select id="xg-keep-rolling">
+              <option value="0" selected>หยุดทันทีเมื่อเจอเป้า (หรือไปตู้รอง)</option>
+              <option value="1">สุ่มต่อจนหมด (หาเทพเพิ่ม)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);display:flex;flex-direction:column;gap:8px">
+          <div>
+            <label class="sw" style="width:100%;justify-content:space-between">
+              <span>เก็บไอดีที่ไม่เจอด้วย (NORANDOM)</span>
+              <input type="checkbox" id="xg-keep-miss" checked><i></i>
+            </label>
+            <div class="muted" style="font-size:11px;margin-top:2px">ปิด = เก็บเฉพาะตัวที่เจอ (HIT) · เปิด = เก็บทั้ง HIT และ NORANDOM</div>
+          </div>
+          <div style="border-top:1px solid var(--line2);padding-top:8px">
+            <label class="sw" style="width:100%;justify-content:space-between">
+              <span>สุ่มตู้ตั๋วอีเวนต์ฟรีอัตโนมัติ (แจกตั๋ว 10 รอบ)</span>
+              <input type="checkbox" id="xg-auto-event"><i></i>
+            </label>
+            <div class="muted" style="font-size:11px;margin-top:2px">ปิด = สุ่มเฉพาะตู้ที่เลือกไว้ (ประหยัดเวลา &amp; GB) · เปิด = สุ่มตู้ตั๋วอีเวนต์ฟรีเพิ่มอัตโนมัติในโหมด All-in</div>
+          </div>
+          <div style="border-top:1px solid var(--line2);padding-top:8px">
+            <label class="sw" style="width:100%;justify-content:space-between">
+              <span>ใช้ Proxy Pool (<code>bin/proxy.txt</code>) — ยิงเร็วไม่รอ VPN</span>
+              <input type="checkbox" id="xg-proxy-pool"><i></i>
+            </label>
+            <div class="muted" style="font-size:11px;margin-top:2px">ใส่ proxy ใน bin/proxy.txt แล้วเปิดสวิตช์นี้ + ดัน workers 50–150+ เพื่อสลับ IP ทันทีไม่ต้องรอ 45 วิ</div>
+          </div>
         </div>
 
         <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
           <button style="flex:2;min-width:170px;margin:0" onclick="xgStartRun(false)">▶ เริ่มสุ่มจาก XML</button>
-          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="xgStartRun(true)">🔁 สุ่มใหม่ทั้งหมด</button>
+          <button class="small ghost" style="flex:1;min-width:110px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="xgStartRun(true)">🔁 สุ่มใหม่ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="xgStopRun()">⏹ หยุด</button>
           <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="xgClearAll()">🗑 ล้างคิว</button>
         </div>
         <div id="xg-status" class="muted" style="margin-top:8px;font-size:12.5px">เลือกตู้ + เป้าหมาย แล้วโยนไฟล์ .xml หรือ .zip ได้เลย</div>
@@ -2897,8 +2939,8 @@ const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
                  'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-extra'];
 const TM_IDS  = ['tm-targets','tm-workers','tm-proxy-pool'];
-const XG_IDS  = ['xg-targets','xg-per','xg-pay','xg-workers','xg-keep-rolling',
-                 'xg-claim-first','xg-proxy-pool','xg-hit-only'];
+const XG_IDS  = ['xg-targets','xg-presets','xg-grade','xg-index','xg-per','xg-pay','xg-workers',
+                 'xg-keep-rolling','xg-claim-first','xg-keep-miss','xg-auto-event','xg-proxy-pool','xg-hit-only'];
 const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode',
                  'fm-special-quest','fm-upgrade-mineral','fm-buy-exp','fm-fill-team5',
                  'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-repeat-max','fm-proxy-pool'];
@@ -4211,37 +4253,49 @@ async function xgHandleFiles(files){
 async function xgStartRun(rerunAll){
   const list = (window.PICKED_LIST && window.PICKED_LIST.length)
     ? window.PICKED_LIST
-    : (PICKED_G ? [{g: PICKED_G, targets: []}] : []);
+    : (PICKED_G ? [{g: PICKED_G, targets: [], star: true}] : []);
   if (!list.length){
     alert('ยังไม่ได้เลือกตู้กาชา — กดปุ่ม "🎪 เลือก / แก้ตู้กาชา" ก่อนครับ');
     return;
   }
   const targets = xgGetTargets();
+  const presets = (document.getElementById('xg-presets')?.value || '').trim();
+  const minGrade = parseInt(document.getElementById('xg-grade')?.value || '0', 10) || 0;
+  const payMode = document.getElementById('xg-pay')?.value || 'all';
   const banners = list.map(it => ({
     group: it.g.groupId,
     gacha: it.g.gachaId,
-    index: it.g.index || 1,
+    index: it.g.index || parseInt(document.getElementById('xg-index')?.value || '1', 10) || 1,
     targets: (it.targets && it.targets.length) ? it.targets : targets,
-    pay: document.getElementById('xg-pay')?.value || 'all',
+    star: it.star !== false,
+    pay: payMode === 'all' ? 'all'
+         : ((it.g.needTicket || it.g.needEventTicket || it.g.needClassicTicket) ? 'ticket'
+            : (it.g.needRuby ? 'ruby' : payMode)),
   }));
   const hasBannerTargets = banners.some(b => b.targets && b.targets.length);
-  if (!targets.length && !hasBannerTargets){
-    alert('กรุณาเลือกเป้าหมายอย่างน้อย 1 ตัวก่อนเริ่มสุ่ม');
+  if (!targets.length && !presets && !minGrade && !hasBannerTargets){
+    alert('กรุณาเลือกเป้าหมาย (targets / presets / min_grade) อย่างน้อย 1 อย่างก่อนเริ่มสุ่ม');
     return;
   }
   const st = document.getElementById('xg-status');
+  const keepEl = document.getElementById('xg-keep-rolling');
+  const claimEl = document.getElementById('xg-claim-first');
   const payload = {
     group: banners[0].group,
     gacha: banners[0].gacha,
     index: banners[0].index,
     banners,
     targets: targets.join(','),
-    pay: document.getElementById('xg-pay')?.value || 'all',
+    presets,
+    min_grade: minGrade,
+    pay: payMode,
     per_guest: parseInt(document.getElementById('xg-per')?.value || '0', 10) || 0,
-    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('xg-workers')?.value || '10', 10) || 10)),
-    keep_rolling: !!document.getElementById('xg-keep-rolling')?.checked,
-    claim_first: !!document.getElementById('xg-claim-first')?.checked,
-    use_proxy_pool: !!document.getElementById('xg-proxy-pool')?.checked,
+    workers: Math.max(1, Math.min(10000, parseInt(document.getElementById('xg-workers')?.value || '10', 10) || 10)),
+    keep_rolling: keepEl ? (keepEl.type === 'checkbox' ? !!keepEl.checked : keepEl.value === '1') : false,
+    claim_first: claimEl ? (claimEl.type === 'checkbox' ? !!claimEl.checked : claimEl.value === '1') : false,
+    keep_miss: !!(document.getElementById('xg-keep-miss')?.checked),
+    auto_event_banner: !!(document.getElementById('xg-auto-event')?.checked),
+    use_proxy_pool: !!(document.getElementById('xg-proxy-pool')?.checked),
     rerun_all: !!rerunAll,
   };
   if (st) st.textContent = 'กำลังเริ่มสุ่มจากไฟล์ XML...';
@@ -4279,6 +4333,12 @@ async function xgStartRun(rerunAll){
       await loadXmlGacha();
     }
   }, 1200);
+}
+
+async function xgStopRun(){
+  try { await API.post('/api/xml_gacha/stop', {}); } catch(e){}
+  const st = document.getElementById('xg-status');
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — รอ worker จบรอบปัจจุบัน...';
 }
 
 function xgDownloadZip(src){

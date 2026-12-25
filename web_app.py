@@ -3597,9 +3597,13 @@ def _xg_overview_from_api(api, force: bool = False, ttl: float = 300.0) -> list[
     return rows
 
 
-def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
-    """Pull gacha on one uploaded .xml account (no minting) and file the untouched
-    original XML into XML_GACHA/HIT or XML_GACHA/NORANDOM.
+_XG_STOP_EV = threading.Event()
+
+
+def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: threading.Event | None = None) -> dict:
+    """Pull gacha on one uploaded .xml account (no minting) using the exact same
+    pull/chaining/retry/claim/keep_miss/auto_event engine as Auto Reroll, and
+    file the untouched original XML into XML_GACHA/HIT or XML_GACHA/NORANDOM.
     """
     from lgrgs_api.client.api import LgrgsApi, ApiError
     from lgrgs_api.client import catalog as _cat
@@ -3631,13 +3635,23 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
     per_guest = int(opts.get("per_guest") or 0)  # 0 = all-in
     keep_rolling = bool(opts.get("keep_rolling", False))
     claim_first = bool(opts.get("claim_first", False))
+    keep_miss = bool(opts.get("keep_miss", True))
+    auto_event_banner = bool(opts.get("auto_event_banner", False))
 
     def _safe_slug(s: str) -> str:
         return re.sub(r"[^A-Za-z0-9ก-๙_\-]+", "", (s or "")).strip() or "_"
 
-    def _exec_once(px: str | None) -> dict:
-        api = LgrgsApi(proxy=px)
-        api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+    def _log(msg: str):
+        if jid:
+            _job_log(jid, msg)
+
+    def _exec_once(px_ref: list) -> dict:
+        def _make_api(px):
+            a = LgrgsApi(proxy=px)
+            a.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+            return a
+
+        api = _make_api(px_ref[0])
 
         # Step 1: Verify session + read ruby & UID (use /home/raw when claim_first
         # so we auto-discover live rewardable popups in the same round-trip)
@@ -3659,7 +3673,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         level = int(player.get("level") or 0)
         pre_ruby = _extract_ruby_balance(home)
 
-        # Optional pre-pull claim (auto-discovered popup + 7day + giftbox)
+        # Optional pre-pull claim (auto-discovered popup + 7day + giftbox, matching Auto Reroll)
         if claim_first:
             auto_codes, has_pop_field = runner.extract_rewardable_popup_codes(home)
             if auto_codes:
@@ -3716,7 +3730,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
         bal_tk = pre_tk
 
-        # Step 3: Load cached /gacha/info prices & auto-append EVENT_TICKET banners in All-in mode
+        # Step 3: Load cached /gacha/info prices & optionally auto-append EVENT_TICKET banners
         overview_rows = _xg_overview_from_api(api)
         prices = {
             (row.get("group"), int(row.get("index") or 0)): {
@@ -3729,9 +3743,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         }
 
         guest_chain = list(banners_chain)
-        extra_event = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, base_targets)
-        if extra_event:
-            guest_chain.extend(extra_event)
+        if auto_event_banner:
+            extra_event = _auto_event_banners(overview_rows, guest_chain, bal_tk_map, pay_mode, base_targets)
+            if extra_event:
+                guest_chain.extend(extra_event)
 
         all_picked: list = []
         all_matched: list = []
@@ -3741,8 +3756,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         stop_guest = False
         final_error = ""
 
+        # Exact Auto Reroll multi-banner chaining loop (ตู้หลัก -> ตู้รอง -> ...)
         for b_idx, b_cfg in enumerate(guest_chain):
-            if stop_guest:
+            if stop_guest or (stop_ev and stop_ev.is_set()):
                 break
             b_group = b_cfg["group"]
             b_gacha = b_cfg["gacha"]
@@ -3762,78 +3778,125 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
             ticket_exhausted = False
             ticket_strikes = 0
             banner_dead = 0
+            force_no_ticket_flag = is_event_ticket
+            banner_per = 0 if (b_pay == "all" and per_guest) else per_guest
+            banner_round_n = 0
 
             while True:
+                if stop_ev and stop_ev.is_set():
+                    stop_guest = True
+                    break
                 if round_n >= 300:
                     stop_guest = True
                     break
-                if per_guest and round_n >= per_guest:
-                    stop_guest = True
+
+                avail_tk = bal_tk_map.get(tk_kind) if (tk_kind and tk_kind in bal_tk_map) else bal_tk
+                if ticket_exhausted or bal_tk is None or bal_tk <= 0:
+                    can_ticket = False
+                elif avail_tk is not None and avail_tk <= 0:
+                    can_ticket = False
+                elif price_tk:
+                    can_ticket = (avail_tk if avail_tk is not None else bal_tk) >= price_tk
+                else:
+                    can_ticket = True
+                can_ruby = (price_rb == 0 or bal_rb is None or bal_rb >= price_rb)
+                if is_event_ticket:
+                    can_ruby = False
+
+                if b_pay == "ruby":
+                    want_ticket, affordable = False, can_ruby
+                elif b_pay == "ticket":
+                    want_ticket, affordable = True, can_ticket
+                else:
+                    want_ticket = can_ticket
+                    affordable = can_ticket or can_ruby
+
+                if not affordable:
+                    if b_idx + 1 >= len(guest_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                        stop_guest = True
                     break
 
-                kind_bal = bal_tk_map.get(tk_kind) if tk_kind in bal_tk_map else bal_tk
-                can_ticket = (
-                    (b_pay != "ruby")
-                    and (not ticket_exhausted)
-                    and (price_tk > 0 or b_pay == "ticket" or is_event_ticket)
-                    and (kind_bal is None or (kind_bal >= price_tk if price_tk else kind_bal > 0))
-                )
-                if b_pay == "ticket" and not can_ticket:
-                    break
-                if is_event_ticket and not can_ticket:
-                    break
-                if not can_ticket:
-                    if price_rb and bal_rb is not None and bal_rb < price_rb:
-                        break
-                    if price_rb == 0 and bal_rb is not None and bal_rb <= 0:
-                        break
-
-                want_ticket = can_ticket
-                api_use_ticket = False if is_event_ticket else want_ticket
                 round_n += 1
+                banner_round_n += 1
+                pull = None
+                funds_out = False
+                pull_403 = 0
 
-                try:
-                    pull = api.gacha_pull(
-                        b_gacha, b_group, gacha_index=b_index,
-                        use_discount=False, use_ticket=api_use_ticket,
-                    )
-                except Exception as exc:
-                    msg = str(exc)
-                    if _is_ipban(exc) or _is_transient(exc):
-                        raise
-                    if "104207" in msg:
-                        if is_event_ticket or b_pay == "ticket":
-                            break
-                        ticket_strikes += 1
-                        if ticket_strikes >= 2 or not (price_rb and bal_rb is not None and bal_rb >= price_rb):
-                            ticket_exhausted = True
-                            break
-                        ticket_exhausted = True
-                        round_n -= 1
-                        continue
-                    if "104107" in msg:
+                while True:
+                    api_use_ticket = False if force_no_ticket_flag else want_ticket
+                    try:
+                        pull = api.gacha_pull(
+                            b_gacha, b_group, gacha_index=b_index,
+                            use_discount=False, use_ticket=api_use_ticket,
+                        )
                         break
-                    if "104404" in msg:
-                        banner_dead += 1
-                        if banner_dead == 1:
-                            try:
-                                fresh_rows = _xg_overview_from_api(api, force=True)
-                                new_g = _resolve_gacha_id(fresh_rows, b_group, b_index)
-                                if new_g and new_g != b_gacha:
-                                    b_gacha = new_g
-                                    banner_dead = 0
-                                    round_n -= 1
-                                    continue
-                                if want_ticket and b_pay != "ticket" and not is_event_ticket:
-                                    ticket_exhausted = True
-                                    banner_dead = 0
-                                    round_n -= 1
-                                    continue
-                            except Exception:
-                                pass
+                    except Exception as exc:
+                        msg = str(exc)
+                        if _is_ipban(exc) or (proxy_bal and _is_transient(exc)):
+                            pull_403 += 1
+                            if pull_403 > 8:
+                                final_error = msg[:180]
+                                break
+                            if proxy_bal:
+                                px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                                api = _make_api(px_ref[0])
+                                time.sleep(0.1)
+                                continue
+                            rotated = _rotate_ip(f"xml-gacha:{xid}")
+                            if not rotated:
+                                time.sleep(10)
+                            continue
+                        # 104207 = native-ticket banner rejects useTicket=true
+                        if api_use_ticket and "104207" in msg:
+                            force_no_ticket_flag = True
+                            continue
+                        # 104203 / 104107 while paying by ticket -> fall back to ruby (2 strikes)
+                        if want_ticket and ("104203" in msg or "104107" in msg):
+                            ticket_strikes += 1
+                            if ticket_strikes >= 2:
+                                ticket_exhausted = True
+                            if is_event_ticket or b_pay == "ticket":
+                                funds_out = True
+                                break
+                            want_ticket = False
+                            continue
+                        if "104107" in msg:
+                            funds_out = True
+                            break
+                        if "104404" in msg:
+                            banner_dead += 1
+                            if banner_dead == 1:
+                                try:
+                                    fresh_rows = _xg_overview_from_api(api, force=True)
+                                    new_g = _resolve_gacha_id(fresh_rows, b_group, b_index)
+                                    if not new_g:
+                                        banner_dead = 2
+                                        break
+                                    if new_g != b_gacha:
+                                        b_gacha = new_g
+                                        banner_dead = 0
+                                        continue
+                                    if want_ticket and b_pay != "ticket" and not is_event_ticket:
+                                        want_ticket = False
+                                        ticket_exhausted = True
+                                        banner_dead = 0
+                                        continue
+                                except Exception:
+                                    pass
+                                banner_dead = 2
+                            break
+                        final_error = msg[:180]
                         break
-                    final_error = msg[:180]
-                    stop_guest = True
+
+                if pull is None:
+                    if funds_out:
+                        final_error = ""
+                        if b_idx + 1 >= len(guest_chain) or ((bal_tk or 0) <= 0 and (bal_rb or 0) <= 0):
+                            stop_guest = True
+                    elif banner_dead >= 2:
+                        final_error = ""
+                    else:
+                        stop_guest = True
                     break
 
                 pulls_done += 1
@@ -3860,9 +3923,18 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
                         all_matched.append(m)
                 if verdict.get("keep"):
                     final_keep = True
-                    if not keep_rolling:
-                        stop_guest = True
+                    stop_this_banner = (
+                        bool(b_cfg["star"])
+                        if ("star" in b_cfg and b_cfg["star"] is not None)
+                        else (not keep_rolling)
+                    )
+                    if stop_this_banner:
+                        # Advance to NEXT banner in guest_chain (ตู้หลัก -> ตู้รอง), same as Auto Reroll!
                         break
+                if banner_per and banner_round_n >= banner_per:
+                    if b_idx + 1 >= len(guest_chain):
+                        stop_guest = True
+                    break
 
         # Step 3b: On HIT, place ONLY the pulled HIT hero(es) center-out on Team 1
         if final_keep and all_matched:
@@ -3886,9 +3958,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
             except Exception:
                 pass
 
-        # Step 4: Copy untouched original XML into HIT/ or NORANDOM/
+        # Step 4: Copy untouched original XML into HIT/ or NORANDOM/ (respecting keep_miss like Auto Reroll)
         os.makedirs(XML_GACHA_HIT_DIR, exist_ok=True)
-        os.makedirs(XML_GACHA_NORAND_DIR, exist_ok=True)
+        if keep_miss:
+            os.makedirs(XML_GACHA_NORAND_DIR, exist_ok=True)
 
         hero_names: list[str] = []
         matched_clean: list[dict] = []
@@ -3906,6 +3979,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
             matched_clean.append({"code": code, "name": nm or code})
 
         orig_fn = rec.get("filename") or f"{xid}.xml"
+        dest_fp = ""
         if final_keep:
             hero_slug = "+".join(_safe_slug(h) for h in hero_names) or "HIT"
             uid_part = _safe_slug(rsn or mid or xid[-6:])
@@ -3915,7 +3989,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
         else:
             out_fn = orig_fn
             out_dir = XML_GACHA_NORAND_DIR
-            bucket = "NORANDOM"
+            bucket = "NORANDOM" if keep_miss else "DISCARDED"
 
         # Clean old output file & place atomically under XML_GACHA_LOCK
         with XML_GACHA_LOCK:
@@ -3925,13 +3999,14 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
                     os.remove(old_out)
                 except OSError:
                     pass
-            dest_fp = os.path.join(out_dir, out_fn)
-            if os.path.exists(dest_fp):
-                base, ext = os.path.splitext(out_fn)
-                dest_fp = os.path.join(out_dir, f"{base}_{xid[-4:]}{ext}")
-                out_fn = os.path.basename(dest_fp)
-            shutil.copyfile(xml_path, dest_fp)
-        if final_keep:
+            if final_keep or keep_miss:
+                dest_fp = os.path.join(out_dir, out_fn)
+                if os.path.exists(dest_fp):
+                    base, ext = os.path.splitext(out_fn)
+                    dest_fp = os.path.join(out_dir, f"{base}_{xid[-4:]}{ext}")
+                    out_fn = os.path.basename(dest_fp)
+                shutil.copyfile(xml_path, dest_fp)
+        if final_keep and dest_fp:
             try:
                 sync_enqueue_hit(dest_fp, hero_slug=hero_slug, bucket="XML_GACHA", source="xml_gacha")
             except Exception:
@@ -3957,23 +4032,29 @@ def _xg_run_one(xid: str, opts: dict, proxy_fn=None) -> dict:
             "error": final_error if (final_error and not pulls_done) else "",
         }
 
-    cur_proxy = proxy_fn() if proxy_fn else None
+    px_ref = [proxy_bal.acquire() if proxy_bal else None]
     last_exc = None
-    for attempt in range(4):
-        try:
-            patch = _exec_once(cur_proxy)
-            return _xg_db_update(xid, patch) or {**rec, **patch}
-        except Exception as exc:
-            last_exc = exc
-            if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
-                if proxy_fn:
-                    cur_proxy = proxy_fn()
-                elif _is_ipban(exc):
-                    _rotate_ip(f"xml-gacha:{xid}")
-                else:
-                    time.sleep(2)
-                continue
-            break
+    try:
+        for attempt in range(4):
+            if stop_ev and stop_ev.is_set():
+                raise RuntimeError("หยุดงานโดยผู้ใช้")
+            try:
+                patch = _exec_once(px_ref)
+                return _xg_db_update(xid, patch) or {**rec, **patch}
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                    if proxy_bal:
+                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                    elif _is_ipban(exc):
+                        _rotate_ip(f"xml-gacha:{xid}")
+                    else:
+                        time.sleep(2)
+                    continue
+                break
+    finally:
+        if proxy_bal and px_ref[0] is not None:
+            proxy_bal.release(px_ref[0])
 
     err_msg = str(last_exc or "unknown error")[:240]
     _xg_db_update(xid, {
@@ -7229,13 +7310,15 @@ class Handler(BaseHTTPRequestHandler):
             if not (targets or presets or min_grade or has_banner_tgt):
                 self._send(200, _json({"ok": False, "err": "กรุณาเลือกเป้าหมาย (targets / presets / min_grade) อย่างน้อย 1 อย่าง"})); return
 
-            workers = max(1, min(128, int(body.get("workers") or 10)))
+            workers = max(1, min(10000, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
             _pg = body.get("per_guest")
             per_guest = int(_pg) if _pg is not None else 0
             keep_rolling = bool(body.get("keep_rolling", False))
             claim_first = bool(body.get("claim_first", False))
+            keep_miss = bool(body.get("keep_miss", True))
+            auto_event_banner = bool(body.get("auto_event_banner", False))
 
             db = _xg_db_load()
             if rerun_all:
@@ -7256,18 +7339,13 @@ class Handler(BaseHTTPRequestHandler):
                 "per_guest": per_guest,
                 "keep_rolling": keep_rolling,
                 "claim_first": claim_first,
+                "keep_miss": keep_miss,
+                "auto_event_banner": auto_event_banner,
             }
             proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
-            px_cur = [0]
-            px_lock = threading.Lock()
-            def _next_px():
-                if not proxy_pool:
-                    return None
-                with px_lock:
-                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
-                    px_cur[0] += 1
-                    return p
+            proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0) if proxy_pool else None
 
+            _XG_STOP_EV.clear()
             jid = _job_new("xml_gacha", {"count": len(target_ids), "workers": workers, "pay": pay_mode})
             def _run_xg_batch():
                 import queue as _q
@@ -7277,13 +7355,13 @@ class Handler(BaseHTTPRequestHandler):
                 done = {"n": 0, "hit": 0, "miss": 0, "fail": 0}
                 lk = threading.Lock()
                 def _w():
-                    while True:
+                    while not _XG_STOP_EV.is_set():
                         try:
                             xid = q.get_nowait()
                         except Exception:
                             return
                         try:
-                            rec = _xg_run_one(xid, opts, proxy_fn=_next_px if proxy_pool else None)
+                            rec = _xg_run_one(xid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_XG_STOP_EV)
                             with lk:
                                 done["n"] += 1
                                 if rec.get("hit"):
@@ -7308,10 +7386,17 @@ class Handler(BaseHTTPRequestHandler):
                     ts.append(t)
                 for t in ts:
                     t.join()
+                if _XG_STOP_EV.is_set():
+                    _job_log(jid, "⏹ หยุดงานสุ่มจาก XML แล้ว")
                 _job_done(jid, result=done)
             threading.Thread(target=_run_xg_batch, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
                                    "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/xml_gacha/stop":
+            _XG_STOP_EV.set()
+            self._send(200, _json({"ok": True}))
             return
 
         if path == "/api/xml_gacha/delete":
