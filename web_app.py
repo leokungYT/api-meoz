@@ -1917,14 +1917,14 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
             if claim_first:
                 _t0 = time.time()
                 if natural_adb:
-                    _job_step(jid, "grind st01→st03 + quest #0")
+                    _job_step(jid, "grind st01→st02 (quest 2/3)")
                     ok, g = _retry_step("grind→lv3",
                         lambda px: runner.grind_to_level(name, target_level=3,
                                                          stage_code="st01",
-                                                         stage_codes=("st01", "st02", "st03"),
+                                                         stage_codes=("st01", "st02"),
                                                          wait_sec=0, max_runs=20,
-                                                         min_runs=3, init_quest=True,
-                                                         claim_completed_quest=True,
+                                                         min_runs=2, init_quest=True,
+                                                         claim_completed_quest=False,
                                                          proxy=px))
                 else:
                     _job_step(jid, "grind st01→st02 → lv3+")
