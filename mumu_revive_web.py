@@ -145,12 +145,10 @@ def _sync_from_mumu_in() -> None:
     os.makedirs(mumu.MUMU_IN_DIR, exist_ok=True)
     with _LOCK:
         known = {os.path.abspath(r["src_path"]) for r in _ROWS.values() if r.get("src_path")}
-    for fn in sorted(os.listdir(mumu.MUMU_IN_DIR)):
-        fp = os.path.join(mumu.MUMU_IN_DIR, fn)
-        if not os.path.isfile(fp) or not fn.lower().endswith(".xml"):
-            continue
+    for fp in mumu.iter_mumu_in_xmls():
         if os.path.abspath(fp) in known:
             continue
+        fn = os.path.basename(fp)
         try:
             txt = open(fp, "r", encoding="utf-8", errors="replace").read()
             parsed = web_app._parse_pref_xml(txt)
@@ -240,6 +238,10 @@ _HTML = r"""<!doctype html>
         <div class="row" style="margin-top:8px">
           <button class="ghost" onclick="document.getElementById('f-in').click()">📄 เลือกไฟล์ (.xml / .zip)</button>
           <button class="ghost" onclick="document.getElementById('d-in').click()">📁 เลือกทั้งโฟลเดอร์</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <input type="text" id="in-path" placeholder="หรือวาง Path โฟลเดอร์ซ้อน เช่น C:\Users\...\Set 6 12-22" style="flex:1">
+          <button class="ghost" onclick="importFolderPath()">📂 นำเข้าจาก Path</button>
         </div>
       </div>
 
@@ -390,7 +392,37 @@ function readB64(f){ return new Promise((ok,err)=>{ const r = new FileReader(); 
 const dz = document.getElementById('drop');
 ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
 ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
-dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files); });
+dz.addEventListener('drop', async e => {
+  const items = Array.from(e.dataTransfer?.items || []);
+  const entries = items.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+  if (entries.length && entries.some(en => en.isDirectory)){
+    const out = [];
+    async function walkEntry(en){
+      if (en.isFile){
+        await new Promise(ok => en.file(f => { out.push(f); ok(); }, () => ok()));
+      } else if (en.isDirectory){
+        const rd = en.createReader();
+        while (true){
+          const batch = await new Promise(ok => rd.readEntries(ok, () => ok([])));
+          if (!batch || !batch.length) break;
+          for (const sub of batch) await walkEntry(sub);
+        }
+      }
+    }
+    for (const en of entries) await walkEntry(en);
+    if (out.length) handleFiles(out);
+    return;
+  }
+  if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+});
+async function importFolderPath(){
+  const p = (document.getElementById('in-path')?.value || '').trim();
+  if (!p){ document.getElementById('status').textContent = 'กรุณาวาง Path โฟลเดอร์ก่อน'; return; }
+  document.getElementById('status').textContent = '📂 กำลังเจาะสแกนโฟลเดอร์ย่อยและนำเข้าไฟล์...';
+  const r = await API.post('/api/import_path', {path: p});
+  document.getElementById('status').textContent = r.ok ? `✅ นำเข้าแล้ว ${r.added||0} ไฟล์เข้าคิว` : ('❌ ' + (r.err||'นำเข้าไม่สำเร็จ'));
+  loadState(true);
+}
 
 async function handleFiles(files){
   const list = Array.from(files||[]).filter(f => /\.(xml|zip)$/i.test(f.name||''));
@@ -830,6 +862,19 @@ class Handler(BaseHTTPRequestHandler):
                 st = _read_proxy_state()
                 _log(f"[Webshare] ☁ ดึงสำเร็จ {cnt} IP")
                 self._send(200, json.dumps({"ok": True, **st}).encode("utf-8"))
+            except Exception as exc:
+                self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
+            return
+
+        if p == "/api/import_path":
+            fp = str(body.get("path") or "").strip().strip('"')
+            if not fp or not os.path.exists(fp):
+                self._send(200, json.dumps({"ok": False, "err": f"ไม่พบ Path: {fp}"}).encode("utf-8"))
+                return
+            try:
+                added = mumu._stage_into_in_dir([fp])
+                _sync_from_mumu_in()
+                self._send(200, json.dumps({"ok": True, "added": added}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
             return

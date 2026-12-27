@@ -1389,6 +1389,22 @@ def _process_one_on_mumu(
                 pass
 
 
+_SKIP_IN_DIRS = {"_done", "_failed", "_dead_404", "bin", "__pycache__"}
+
+
+def iter_mumu_in_xmls() -> List[str]:
+    """Return sorted absolute paths to all ``.xml`` files inside ``MUMU_IN_DIR`` (including subfolders)."""
+    if not os.path.isdir(MUMU_IN_DIR):
+        return []
+    found: List[str] = []
+    for dp, dns, fns in os.walk(MUMU_IN_DIR):
+        dns[:] = sorted(d for d in dns if d not in _SKIP_IN_DIRS and not d.startswith("."))
+        for fn in sorted(fns):
+            if fn.lower().endswith(".xml"):
+                found.append(os.path.join(dp, fn))
+    return found
+
+
 def _stage_into_in_dir(paths: List[str]) -> int:
     """Copy or extract user-dropped `.xml`/`.zip`/folder items into `mumu-revive-in/` preserving names."""
     os.makedirs(MUMU_IN_DIR, exist_ok=True)
@@ -1399,11 +1415,15 @@ def _stage_into_in_dir(paths: List[str]) -> int:
             continue
         if os.path.isdir(p):
             for dp, dns, fns in os.walk(p):
-                dns[:] = [d for d in dns if d not in ("_done", "_failed")]
+                dns[:] = [d for d in dns if d not in _SKIP_IN_DIRS and not d.startswith(".")]
                 for fn in sorted(fns):
                     fp = os.path.join(dp, fn)
                     if fn.lower().endswith(".xml"):
-                        shutil.copy2(fp, os.path.join(MUMU_IN_DIR, fn))
+                        dst = os.path.join(MUMU_IN_DIR, fn)
+                        if os.path.exists(dst):
+                            stem, ext = os.path.splitext(fn)
+                            dst = os.path.join(MUMU_IN_DIR, f"{stem}_{added}{ext}")
+                        shutil.copy2(fp, dst)
                         added += 1
                     elif fn.lower().endswith(".zip"):
                         added += _extract_zip_to_in(fp)
@@ -1485,10 +1505,7 @@ def run_mumu_watch(
 
     def _scan_queue() -> int:
         n = 0
-        for fn in sorted(os.listdir(MUMU_IN_DIR)):
-            fp = os.path.join(MUMU_IN_DIR, fn)
-            if not os.path.isfile(fp) or not fn.lower().endswith(".xml"):
-                continue
+        for fp in iter_mumu_in_xmls():
             with claim_lock:
                 if fp not in claimed:
                     claimed.add(fp)
