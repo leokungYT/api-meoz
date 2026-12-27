@@ -852,7 +852,7 @@ def _process_one_on_mumu(
     black_since: Optional[float] = None
     seven_day_taps = 0
     idle_stuck_since: Optional[float] = None
-    guest_taps = 0
+    title_checks = 0
 
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -931,15 +931,6 @@ def _process_one_on_mumu(
             if not direct_only and (proxy_pool or _pb_enabled()):
                 _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx, log_fn=log_fn)
             _run_refresh_check_seq(serial, short, _emit)
-            aft = _screencap_bgr(serial)
-            if aft is not None:
-                p_gl = os.path.join(ROOT, "bin", "pic", "Glogin.png")
-                if os.path.isfile(p_gl):
-                    gpos = ImgSearchADB(aft, p_gl, 0.82)
-                    if gpos:
-                        _tap(serial, gpos[0][0], gpos[0][1])
-                        guest_taps += 1
-                        time.sleep(1.0)
             black_since = None
             idle_stuck_since = None
             time.sleep(1.5)
@@ -995,33 +986,13 @@ def _process_one_on_mumu(
         clicked = False
         if _handle_terms_screen(serial, img):
             clicked = True
-        if not clicked:
-            p_gc = os.path.join(ROOT, "bin", "pic", "check-gusetid1.png")
-            gc_pos = ImgSearchADB(img, p_gc, 0.80) if os.path.isfile(p_gc) else []
-            if gc_pos:
-                _emit(f"[{serial}] 🔑 {short}: กด Log in ยืนยัน Guest...")
-                _tap(serial, gc_pos[0][0], gc_pos[0][1])
-                clicked = True
-                time.sleep(1.2)
-        if not clicked and guest_taps < 4:
-            for gfn in ("Glogin.png", "check-gusetid.png"):
-                p_gl = os.path.join(ROOT, "bin", "pic", gfn)
-                gpos = ImgSearchADB(img, p_gl, 0.82) if os.path.isfile(p_gl) else []
-                if gpos:
-                    _emit(f"[{serial}] 🔑 {short}: กด GUEST Login...")
-                    _tap(serial, gpos[0][0], gpos[0][1])
-                    guest_taps += 1
+        if not clicked and title_checks < 3:
+            p_gl = os.path.join(ROOT, "bin", "pic", "Glogin.png")
+            if os.path.isfile(p_gl) and ImgSearchADB(img, p_gl, 0.82):
+                # On Title screen: do NOT click GUEST Login (would create new guest) — run refresh -> check only
+                if _run_refresh_check_seq(serial, short, _emit):
+                    title_checks += 1
                     clicked = True
-                    time.sleep(1.0)
-                    aft_g = _screencap_bgr(serial)
-                    p_gc = os.path.join(ROOT, "bin", "pic", "check-gusetid1.png")
-                    if aft_g is not None and os.path.isfile(p_gc):
-                        gc2 = ImgSearchADB(aft_g, p_gc, 0.80)
-                        if gc2:
-                            _emit(f"[{serial}] 🔑 {short}: กด Log in ยืนยัน Guest...")
-                            _tap(serial, gc2[0][0], gc2[0][1])
-                            time.sleep(1.2)
-                    break
         if not clicked:
             p_a5 = os.path.join(ROOT, "bin", "pic", "apple_th5.png")
             if os.path.isfile(p_a5) and ImgSearchADB(img, p_a5, 0.85):
