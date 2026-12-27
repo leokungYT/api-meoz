@@ -5343,6 +5343,34 @@ def _revive_guest_session(api, udid: str, nation: str = "TH", proxy: str | None 
     return new_lf
 
 
+def _login_or_revive_xml(api, udid: str, orig_lf: str, nation: str = "TH",
+                         proxy: str | None = None, xml_path: str = "", lock=None) -> tuple[dict, str]:
+    """Try existing ``LF_AC`` -> ``/login`` -> Trident ``check/GUEST`` and return ``(home, new_lf)``."""
+    from lgrgs_api.client.api import ApiError
+
+    api.load_cookies({"LF_AC": orig_lf, "guestCookie": orig_lf, "udid": udid})
+    try:
+        home = api.call("GET", "/home")
+        new_lf = api.dump_cookies().get("LF_AC") or orig_lf
+    except ApiError as e_home:
+        if str(e_home.code) != "401":
+            raise
+        try:
+            api.login()
+            home = api.call("GET", "/home")
+            new_lf = api.dump_cookies().get("LF_AC") or orig_lf
+        except ApiError as e_log:
+            if str(e_log.code) != "401":
+                raise
+            new_lf = _revive_guest_session(api, udid, nation=nation, proxy=proxy, xml_path=xml_path, lock=lock)
+            if not new_lf:
+                raise RuntimeError("กู้ไม่ได้: ไฟล์จาก MuMu/อีมูฯ ที่ 401 แล้วไม่มี Trident UUID ใน .xml (AUTH_404)")
+            home = api.call("GET", "/home")
+    if new_lf and new_lf != orig_lf:
+        _write_pref_xml_atomic(xml_path, udid, new_lf, nation=nation, lock=lock)
+    return dict(home or {}), str(new_lf or orig_lf)
+
+
 def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=None) -> dict:
     """Farm normal stages (e.g. st01..st150) and/or Special Quests (#1..#30) on one .xml account."""
     from lgrgs_api.client.api import LgrgsApi, ApiError
@@ -8544,29 +8572,9 @@ class Handler(BaseHTTPRequestHandler):
                             for _att in range(max_try):
                                 try:
                                     api = LgrgsApi(proxy=px, timeout=(12.0 if proxy_pool else 20.0), retries=0 if proxy_pool else 1)
-                                    api.load_cookies({"LF_AC": orig_lf, "guestCookie": orig_lf, "udid": udid})
-                                    # 1) Try existing LF_AC on /home first (works even on fresh MuMu XMLs)
-                                    try:
-                                        home = api.call("GET", "/home")
-                                        new_lf = api.dump_cookies().get("LF_AC") or orig_lf
-                                    except ApiError as e_home:
-                                        if str(e_home.code) != "401":
-                                            raise
-                                        # 2) Try direct /login rotation if guestCookie still valid
-                                        try:
-                                            api.login()
-                                            home = api.call("GET", "/home")
-                                            new_lf = api.dump_cookies().get("LF_AC") or orig_lf
-                                        except ApiError as e_log:
-                                            if str(e_log.code) != "401":
-                                                raise
-                                            # 3) Revive via Trident check/GUEST -> cc -> /login
-                                            new_lf = _revive_guest_session(api, udid, nation=nation, proxy=px, xml_path=xp, lock=db_lock)
-                                            if not new_lf:
-                                                raise RuntimeError("กู้ไม่ได้: ไฟล์จาก MuMu/อีมูฯ ที่ 401 แล้วไม่มี Trident UUID ใน .xml (AUTH_404)")
-                                            home = api.call("GET", "/home")
-                                    if new_lf and new_lf != orig_lf:
-                                        _write_pref_xml_atomic(xp, udid, new_lf, nation=nation, lock=db_lock)
+                                    home, new_lf = _login_or_revive_xml(
+                                        api, udid, orig_lf, nation=nation, proxy=px, xml_path=xp, lock=db_lock
+                                    )
                                     if proxy_bal is not None and px:
                                         proxy_bal.report_ok(px)
                                     break
