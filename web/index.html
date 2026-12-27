@@ -67,6 +67,9 @@
   button.danger{background:linear-gradient(135deg,#ef4444,#dc2626);box-shadow:0 2px 6px rgba(239,68,68,.25)}
   .row{display:flex;gap:8px;align-items:center}
   .row>*{flex:1}
+  .path-bar{display:flex;gap:6px;align-items:center;margin-top:8px}
+  .path-bar input{flex:1 1 auto;min-width:0;font-size:12px}
+  .path-bar button{flex:0 0 auto;width:auto;margin:0;white-space:nowrap}
   table{width:100%;border-collapse:collapse;font-size:13.5px}
   th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line2)}
   th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;
@@ -732,10 +735,11 @@
         </div>
 
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px">
-          <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px">⚡ นำเข้า Path โฟลเดอร์ (เจาะทะลุทุกซับโฟลเดอร์ + .zip ซ้อน)</div>
-          <div style="display:flex;gap:6px">
-            <input id="chk-path-in" placeholder="วาง Path เช่น C:\Users\...\Set 6 12-22 (หลาย Path คั่นด้วย ; )" style="flex:1;min-width:0;font-size:12px">
-            <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="chkImportPath()">📂 นำเข้า Path</button>
+          <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px">⚡ นำเข้า Path โฟลเดอร์ (เจาะทะลุทุกซับโฟลเดอร์ + .zip ซ้อน · รองรับ 100k+)</div>
+          <div class="path-bar" style="margin-top:0">
+            <input id="chk-path-in" list="lgr-recent-paths" placeholder="คลิก 📁 เลือกโฟลเดอร์ หรือวาง Path + Enter" onkeydown="if(event.key==='Enter'){event.preventDefault();chkImportPath();}">
+            <button type="button" class="small ghost" onclick="browseFolderTo('chk-path-in','check','chk-status',chkImportPath)" title="เปิดหน้าต่างเลือกโฟลเดอร์">📁 เลือก...</button>
+            <button type="button" class="small" onclick="chkImportPath()">📂 นำเข้า</button>
           </div>
         </div>
         <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:9px;display:flex;flex-direction:column;gap:7px">
@@ -935,9 +939,10 @@
           <input id="fm-file" type="file" accept=".xml,.zip" multiple style="display:none"
                  onchange="fmHandleFiles(this.files); this.value=''">
         </label>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input id="fm-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('farm','fm-path-in','fm-status',loadFarm)">📂 นำเข้า Path</button>
+        <div class="path-bar">
+          <input id="fm-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('farm','fm-path-in','fm-status',loadFarm);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('fm-path-in','farm','fm-status',loadFarm)">📁 เลือก...</button>
+          <button type="button" class="small" onclick="importPathFor('farm','fm-path-in','fm-status',loadFarm)">📂 นำเข้า Path</button>
         </div>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
@@ -1145,9 +1150,10 @@
           <input id="pv-file" type="file" accept=".xml,.zip" multiple style="display:none"
                  onchange="pvHandleFiles(this.files); this.value=''">
         </label>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input id="pv-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;background:#8b5cf6;white-space:nowrap" onclick="importPathFor('pvp','pv-path-in','pv-status',loadPvp)">📂 นำเข้า Path</button>
+        <div class="path-bar">
+          <input id="pv-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('pvp','pv-path-in','pv-status',loadPvp);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('pv-path-in','pvp','pv-status',loadPvp)">📁 เลือก...</button>
+          <button type="button" class="small" style="background:#8b5cf6" onclick="importPathFor('pvp','pv-path-in','pv-status',loadPvp)">📂 นำเข้า Path</button>
         </div>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
@@ -1298,9 +1304,10 @@
           <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('rv-dir').click()">📁 เลือกทั้งโฟลเดอร์</button>
           <button type="button" class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="openAccountsDir('HELP_XML')">📂 เปิดโฟลเดอร์ help-xml</button>
         </div>
-        <div class="row" style="gap:6px;margin-top:6px">
-          <input id="rv-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;background:#d97706;white-space:nowrap" onclick="importPathFor('revive','rv-path-in','rv-status',loadRevive)">📂 นำเข้า Path</button>
+        <div class="path-bar" style="margin-top:6px">
+          <input id="rv-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('revive','rv-path-in','rv-status',loadRevive);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('rv-path-in','revive','rv-status',loadRevive)">📁 เลือก...</button>
+          <button type="button" class="small" style="background:#d97706" onclick="importPathFor('revive','rv-path-in','rv-status',loadRevive)">📂 นำเข้า Path</button>
         </div>
         <div class="muted" style="font-size:11.5px;margin-top:6px">📁 เก็บไฟล์ที่ชุบแล้วอัตโนมัติใน: <code id="rv-help-dir">help-xml/</code> (คงชื่อไฟล์เดิมทุกไฟล์)</div>
 
@@ -1398,9 +1405,10 @@
           <div id="lg-drop-hint" style="font-size:12px;color:#64748b">รับไฟล์กลับเป็น ZIP พร้อมชื่อที่อัปเดตยอดตั๋ว/รูบี้แล้ว · คงเนื้อหา XML เดิม 100%</div>
           <input id="lg-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input id="lg-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('login_batch','lg-path-in','lg-status',loadLoginBatch)">📂 นำเข้า Path</button>
+        <div class="path-bar">
+          <input id="lg-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('login_batch','lg-path-in','lg-status',loadLoginBatch);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('lg-path-in','login_batch','lg-status',loadLoginBatch)">📁 เลือก...</button>
+          <button type="button" class="small" onclick="importPathFor('login_batch','lg-path-in','lg-status',loadLoginBatch)">📂 นำเข้า Path</button>
         </div>
 
         <div class="row" style="gap:8px;margin-top:12px">
@@ -1609,9 +1617,10 @@
           <div style="font-size:12px;color:#64748b">ระบบจะจัดทีม 1 บนเซิร์ฟเวอร์จริงให้ แล้วโหลดไฟล์ .xml ออกมาได้ครบทุกไอดี</div>
           <input id="tm-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input id="tm-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('team_show','tm-path-in','tm-status',loadTeamShow)">📂 นำเข้า Path</button>
+        <div class="path-bar">
+          <input id="tm-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('team_show','tm-path-in','tm-status',loadTeamShow);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('tm-path-in','team_show','tm-status',loadTeamShow)">📁 เลือก...</button>
+          <button type="button" class="small" onclick="importPathFor('team_show','tm-path-in','tm-status',loadTeamShow)">📂 นำเข้า Path</button>
         </div>
 
         <div class="row" style="gap:10px;margin-top:12px;align-items:center;flex-wrap:wrap">
@@ -1709,10 +1718,12 @@
           <div style="font-size:12px;color:#64748b">ไม่สร้างไอดีใหม่ · ใช้ไฟล์ XML เดิมสุ่มตรง ๆ แล้วคัดแยกเป็น HIT กับ NORANDOM</div>
           <input id="xg-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input id="xg-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
-          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('xml_gacha','xg-path-in','xg-status',loadXmlGacha)">📂 นำเข้า Path</button>
+        <div class="path-bar">
+          <input id="xg-path-in" list="lgr-recent-paths" placeholder="⚡ กด 📁 เลือกโฟลเดอร์ หรือวาง Path + Enter (รองรับ 100k+ ไฟล์)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('xml_gacha','xg-path-in','xg-status',loadXmlGacha);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('xg-path-in','xml_gacha','xg-status',loadXmlGacha)" title="เปิดหน้าต่างเลือกโฟลเดอร์ Windows">📁 เลือกโฟลเดอร์</button>
+          <button type="button" class="small" onclick="importPathFor('xml_gacha','xg-path-in','xg-status',loadXmlGacha)">📂 นำเข้า Path</button>
         </div>
+        <datalist id="lgr-recent-paths"></datalist>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
@@ -1861,10 +1872,20 @@
         <h2 style="border:none;padding:0;margin:0">📋 ผลการสุ่มจาก XML (<span id="xg-tbl-count">0</span>)</h2>
         <div class="flex" style="gap:10px;align-items:center;flex-wrap:wrap">
           <label class="sw" title="เปิดเพื่อแสดงเฉพาะไอดีที่สุ่มเจอเป้า (★ HIT)">
-            <input type="checkbox" id="xg-hit-only" onchange="settingsSave(); renderXmlGacha()"><i></i>
+            <input type="checkbox" id="xg-hit-only" onchange="settingsSave(); _xgPage=1; _xgSig=''; loadXmlGacha()"><i></i>
             <span>แสดงเฉพาะ ★ HIT</span>
           </label>
-          <input id="xg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / ฮีโร่..." style="width:230px" oninput="renderXmlGacha()">
+          <input id="xg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / ฮีโร่..." style="width:230px" oninput="xgOnSearch()">
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:5px 10px;font-size:12px;margin-bottom:8px">
+        <span id="xg-pg-info" class="muted">แสดง 0 รายการ</span>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="xgSetPage(1)">⏮</button>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="xgSetPage(_xgPage-1)">◀</button>
+          <span style="margin:0 4px">หน้า <b id="xg-pg-cur">1</b> / <b id="xg-pg-tot">1</b></span>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="xgSetPage(_xgPage+1)">▶</button>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="xgSetPage(999999)">⏭</button>
         </div>
       </div>
       <div style="overflow-x:auto">
@@ -4855,11 +4876,32 @@ async function xgDeleteOne(xid){
   loadXmlGacha();
 }
 
+let _xgPage = 1, _xgPages = 1, _xgTotal = 0, _xgFilteredTotal = 0, _xgStats = null, _xgSearchTimer = null;
+function xgOnSearch(){
+  if (_xgSearchTimer) clearTimeout(_xgSearchTimer);
+  _xgSearchTimer = setTimeout(()=>{
+    _xgPage = 1; _xgSig = '';
+    loadXmlGacha();
+  }, 180);
+}
+function xgSetPage(p){
+  _xgPage = Math.max(1, Math.min(_xgPages || 1, p | 0));
+  _xgSig = '';
+  loadXmlGacha();
+}
+
 async function loadXmlGacha(){
   try{
-    const d = await API.get('/api/xml_gacha/list');
+    const hitOnly = document.getElementById('xg-hit-only')?.checked ? 1 : 0;
+    const q = (document.getElementById('xg-q')?.value || '').trim();
+    const d = await API.get(`/api/xml_gacha/list?page=${_xgPage}&limit=100&hit_only=${hitOnly}&q=${encodeURIComponent(q)}`);
     const next = d.rows || [];
-    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.rounds}:${(r.matched||[]).length}`).slice(0, 60).join(',');
+    _xgPage = d.page || 1;
+    _xgPages = d.pages || 1;
+    _xgTotal = (d.total != null) ? d.total : next.length;
+    _xgFilteredTotal = (d.filtered_total != null) ? d.filtered_total : next.length;
+    _xgStats = d.stats || null;
+    const sig = `${_xgTotal}|${_xgFilteredTotal}|${_xgPage}|${JSON.stringify(_xgStats||{})}|` + next.map(r => `${r.id}:${r.status}:${r.rounds}:${(r.matched||[]).length}`).slice(0, 60).join(',');
     XG_ROWS = next;
     if (sig !== _xgSig){
       _xgSig = sig;
@@ -4870,44 +4912,43 @@ async function loadXmlGacha(){
 
 function renderXmlGacha(){
   const rows = XG_ROWS || [];
-  const hitN = rows.filter(r => r.status === 'hit' || r.hit).length;
-  const missN = rows.filter(r => r.status === 'miss' && !r.hit).length;
-  const failN = rows.filter(r => r.status === 'error').length;
+  const st = _xgStats;
+  const totalAll = st ? (st.total || 0) : rows.length;
+  const hitN = st ? (st.hit || 0) : rows.filter(r => r.status === 'hit' || r.hit).length;
+  const missN = st ? (st.miss || 0) : rows.filter(r => r.status === 'miss' && !r.hit).length;
+  const failN = st ? (st.error || 0) : rows.filter(r => r.status === 'error').length;
   const doneN = hitN + missN + failN;
 
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  setTxt('xg-queue-badge', `${rows.length} ไอดี`);
-  setTxt('xg-st-total', rows.length);
-  setTxt('xg-st-hit', hitN);
-  setTxt('xg-st-miss', missN);
-  setTxt('xg-st-fail', failN);
-  setTxt('xg-dl-hit-n', hitN);
-  setTxt('xg-dl-miss-n', missN);
-  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
-  setTxt('xg-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
+  setTxt('xg-queue-badge', `${Number(totalAll).toLocaleString()} ไอดี`);
+  setTxt('xg-st-total', Number(totalAll).toLocaleString());
+  setTxt('xg-st-hit', Number(hitN).toLocaleString());
+  setTxt('xg-st-miss', Number(missN).toLocaleString());
+  setTxt('xg-st-fail', Number(failN).toLocaleString());
+  setTxt('xg-dl-hit-n', Number(hitN).toLocaleString());
+  setTxt('xg-dl-miss-n', Number(missN).toLocaleString());
+  const pct = totalAll ? Math.min(100, Math.round(100 * doneN / totalAll)) : 0;
+  setTxt('xg-prog-txt', `${doneN.toLocaleString()} / ${totalAll.toLocaleString()} (${pct}%)`);
   const bar = document.getElementById('xg-prog-bar');
   if (bar) bar.style.width = pct + '%';
 
-  const hitOnly = !!document.getElementById('xg-hit-only')?.checked;
-  const q = (document.getElementById('xg-q')?.value || '').toLowerCase().trim();
-  const filt = rows.filter(r => {
-    if (hitOnly && !(r.status === 'hit' || r.hit)) return false;
-    if (!q) return true;
-    const hay = [r.out_filename, r.filename, r.rsn, r.status, r.error,
-                 ...(r.matched||[]).map(m => (m.name||m.code||''))].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(q);
-  });
-  setTxt('xg-tbl-count', filt.length);
+  const filtTotal = _xgStats ? _xgFilteredTotal : rows.length;
+  setTxt('xg-tbl-count', Number(filtTotal).toLocaleString());
+  setTxt('xg-pg-cur', Number(_xgPage).toLocaleString());
+  setTxt('xg-pg-tot', Number(_xgPages || 1).toLocaleString());
+  const startIdx = (_xgPage - 1) * 100;
+  setTxt('xg-pg-info', filtTotal ? `แสดง ${(startIdx+1).toLocaleString()}–${(startIdx+rows.length).toLocaleString()} จาก ${filtTotal.toLocaleString()} รายการ` : 'แสดง 0 รายการ');
 
+  const hitOnly = !!document.getElementById('xg-hit-only')?.checked;
   const tb = document.getElementById('xg-tbody');
   if (!tb) return;
-  if (!filt.length){
+  if (!rows.length){
     tb.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">${
-      hitOnly && rows.length ? 'ยังไม่มีตัว ★ HIT (ซ่อน NORANDOM อยู่)' : 'ยังไม่มีไฟล์ — โยนไฟล์ .xml หรือ .zip ด้านบนได้เลย'
+      hitOnly && totalAll ? 'ยังไม่มีตัว ★ HIT (ซ่อน NORANDOM อยู่)' : 'ยังไม่มีไฟล์ — กด "📁 เลือกโฟลเดอร์" หรือโยนไฟล์ .xml / .zip ด้านบนได้เลย'
     }</td></tr>`;
     return;
   }
-  const shown = filt.slice(0, 200);
+  const shown = rows;
   const fmtBal = (a, b) => (a == null && b == null) ? '-' : `${a == null ? '?' : a} → <b>${b == null ? '?' : b}</b>`;
   tb.innerHTML = shown.map(r => {
     const isHit = (r.status === 'hit' || !!r.hit);
@@ -4950,9 +4991,7 @@ function renderXmlGacha(){
       <td><a class="pill ${isHit ? 'g' : ''}" href="/api/xml_gacha/xml?id=${encodeURIComponent(r.id)}" title="โหลด .xml">⬇</a></td>
       <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${xidEsc}" onclick="xgDeleteOne(this.dataset.id)">✕</button></td>
     </tr>`;
-  }).join('') + (filt.length > shown.length
-    ? `<tr><td colspan="9" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (ปุ่มโหลด ZIP จะได้ครบทุกไฟล์)</td></tr>`
-    : '');
+  }).join('');
 }
 
 (function wireXmlGachaDrop(){
@@ -5656,11 +5695,56 @@ window._collectDropFiles = async function(dt){
   return Array.from((dt && dt.files) || []).filter(f => /\.(xml|zip)$/i.test(f.name || ''));
 };
 
+const RECENT_PATHS_KEY = 'lgr_recent_paths_v1';
+function _renderRecentPaths(){
+  const dl = document.getElementById('lgr-recent-paths');
+  if (!dl) return;
+  try{
+    const list = JSON.parse(localStorage.getItem(RECENT_PATHS_KEY) || '[]');
+    dl.innerHTML = (Array.isArray(list) ? list : []).slice(0, 12).map(p => `<option value="${String(p).replace(/"/g,'&quot;')}"></option>`).join('');
+  }catch(e){}
+}
+function _rememberRecentPath(p){
+  const v = String(p || '').trim();
+  if (!v) return;
+  try{
+    let list = JSON.parse(localStorage.getItem(RECENT_PATHS_KEY) || '[]');
+    if (!Array.isArray(list)) list = [];
+    list = [v, ...list.filter(x => x !== v)].slice(0, 12);
+    localStorage.setItem(RECENT_PATHS_KEY, JSON.stringify(list));
+    _renderRecentPaths();
+  }catch(e){}
+}
+setTimeout(_renderRecentPaths, 50);
+
+window.browseFolderTo = async function(inputId, kind, statusId, fnOrLoad){
+  const inp = document.getElementById(inputId);
+  const st = document.getElementById(statusId);
+  if (st) st.textContent = 'กำลังเปิดหน้าต่างเลือกโฟลเดอร์...';
+  try{
+    const r = await API.post('/api/browse_folder', {initial: (inp && inp.value) || ''});
+    if (!r || !r.ok){
+      if (st) st.textContent = (r && r.err) ? `เปิดไม่ได้: ${r.err}` : 'ยกเลิกการเลือกโฟลเดอร์';
+      return;
+    }
+    if (inp) inp.value = r.path;
+    _rememberRecentPath(r.path);
+    if (kind === 'check' && typeof chkImportPath === 'function'){
+      await chkImportPath();
+    } else if (kind){
+      await window.importPathFor(kind, inputId, statusId, fnOrLoad);
+    }
+  }catch(e){
+    if (st) st.textContent = `เลือกโฟลเดอร์ไม่สำเร็จ: ${e}`;
+  }
+};
+
 window.importPathFor = async function(kind, inputId, statusId, loadFn){
   const inp = document.getElementById(inputId);
   const st = document.getElementById(statusId);
   const p = (inp ? inp.value : '').trim();
-  if (!p){ if (st) st.textContent = 'กรุณาวาง Path โฟลเดอร์หรือไฟล์ .zip / .xml ก่อน'; return; }
+  if (!p){ if (st) st.textContent = 'กรุณากด "📁 เลือกโฟลเดอร์" หรือวาง Path ก่อน'; return; }
+  _rememberRecentPath(p);
   if (st) st.textContent = `กำลังสแกนเจาะลึกทุกซับโฟลเดอร์ + .zip จาก: ${p} ...`;
   try{
     const r = await API.post(`/api/${kind}/import_path`, {path: p});
@@ -5669,6 +5753,7 @@ window.importPathFor = async function(kind, inputId, statusId, loadFn){
       return;
     }
     if (st) st.textContent = `✅ นำเข้าจาก Path สำเร็จ ${Number(r.added||0).toLocaleString()} ไฟล์ (ข้าม/เสีย ${r.failed||0})`;
+    if (kind === 'xml_gacha'){ _xgPage = 1; _xgSig = ''; }
     if (typeof loadFn === 'function') await loadFn();
   }catch(e){
     if (st) st.textContent = `นำเข้าไม่สำเร็จ: ${e}`;
@@ -6058,7 +6143,8 @@ async function chkImportPath(){
   const inp = document.getElementById('chk-path-in');
   const p = (inp ? inp.value : '').trim();
   const st = document.getElementById('chk-status');
-  if (!p){ st.textContent = 'กรุณาวาง Path โฟลเดอร์หรือไฟล์ .zip / .xml ก่อน'; return; }
+  if (!p){ st.textContent = 'กรุณากด "📁 เลือก..." หรือวาง Path ก่อน'; return; }
+  _rememberRecentPath(p);
   st.textContent = `กำลังสแกน & นำเข้าจาก Path: ${p} ...`;
   try{
     const r = await API.post('/api/check/import_path', {path: p});

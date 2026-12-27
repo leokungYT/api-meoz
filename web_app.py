@@ -3335,8 +3335,8 @@ def _login_extract_zip(raw_bytes: bytes, _depth: int = 0) -> list[tuple[str, str
     return out
 
 
-def _collect_xmls_from_path(raw_path: str) -> list[tuple[str, str, str, bool]]:
-    """Recursively drill through folders (following symlinks) and nested .zip files."""
+def _iter_xmls_from_path(raw_path: str):
+    """Yield ``(xml_text, filename, ext_path, is_external)`` recursively across folders/symlinks/nested zips."""
     from urllib.parse import unquote
     parts = [p.strip().strip('"').strip("'") for p in re.split(r"[\r\n;]+", str(raw_path or "")) if p.strip()]
     resolved: list[str] = []
@@ -3349,7 +3349,6 @@ def _collect_xmls_from_path(raw_path: str) -> list[tuple[str, str, str, bool]]:
     if not resolved:
         raise FileNotFoundError("กรุณาระบุ Path โฟลเดอร์หรือไฟล์ .zip / .xml")
 
-    out: list[tuple[str, str, str, bool]] = []
     seen_dirs: set[str] = set()
     for fp in resolved:
         if os.path.isdir(fp):
@@ -3368,21 +3367,51 @@ def _collect_xmls_from_path(raw_path: str) -> list[tuple[str, str, str, bool]]:
                     if low.endswith(".xml"):
                         try:
                             txt = open(full, "r", encoding="utf-8", errors="replace").read()
-                            out.append((txt, fn, full, True))
+                            yield (txt, fn, full, True)
                         except Exception:
                             pass
                     elif low.endswith(".zip"):
                         try:
                             for zfn, ztxt in _login_extract_zip(open(full, "rb").read()):
-                                out.append((ztxt, zfn, "", False))
+                                yield (ztxt, zfn, "", False)
                         except Exception:
                             pass
         elif fp.lower().endswith(".zip"):
             for zfn, ztxt in _login_extract_zip(open(fp, "rb").read()):
-                out.append((ztxt, zfn, "", False))
+                yield (ztxt, zfn, "", False)
         elif fp.lower().endswith(".xml"):
-            out.append((open(fp, "r", encoding="utf-8", errors="replace").read(), os.path.basename(fp), fp, True))
-    return out
+            yield (open(fp, "r", encoding="utf-8", errors="replace").read(), os.path.basename(fp), fp, True)
+
+
+def _collect_xmls_from_path(raw_path: str) -> list[tuple[str, str, str, bool]]:
+    """Recursively drill through folders (following symlinks) and nested .zip files."""
+    return list(_iter_xmls_from_path(raw_path))
+
+
+def _pick_folder_dialog(initial_dir: str = "") -> str:
+    """Open native OS directory chooser on Windows/desktop and return selected path or ''."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception as exc:
+        raise RuntimeError(f"ไม่รองรับหน้าต่างเลือกโฟลเดอร์ ({exc})")
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        kw = {"title": "เลือกโฟลเดอร์ .xml / .zip (เจาะทะลุทุกโฟลเดอร์ย่อย)"}
+        if initial_dir and os.path.isdir(initial_dir):
+            kw["initialdir"] = initial_dir
+        chosen = filedialog.askdirectory(**kw)
+        return str(chosen or "").replace("/", os.sep).strip()
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 def _stage_json_batch(items: list[tuple[str, str, str, bool]], stage_fn, db_path: str, lock) -> tuple[int, int]:
@@ -3409,16 +3438,35 @@ def _stage_json_batch(items: list[tuple[str, str, str, bool]], stage_fn, db_path
             os.makedirs(os.path.dirname(db_path), exist_ok=True)
             tmp = db_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(db, fh, ensure_ascii=False, indent=2)
+                if len(db) > 2000:
+                    json.dump(db, fh, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    json.dump(db, fh, ensure_ascii=False, indent=2)
             os.replace(tmp, db_path)
     return ok_n, fail_n
 
 
 def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
     """Drill into ``raw_path`` and batch-stage all XMLs for the requested tab queue."""
-    items = _collect_xmls_from_path(raw_path)
     if kind == "check":
-        return _stage_hero_xml_many(items)
+        return _stage_hero_xml_many(_iter_xmls_from_path(raw_path))
+    if kind == "xml_gacha":
+        new_recs: dict[str, dict] = {}
+        ok_n, fail_n = 0, 0
+        for xml_text, filename, ext_path, is_ext in _iter_xmls_from_path(raw_path):
+            try:
+                rec = _xg_stage_xml(xml_text, filename, ext_path=ext_path, external=is_ext, persist=False)
+                new_recs[rec["id"]] = rec
+                ok_n += 1
+            except Exception:
+                fail_n += 1
+        if new_recs:
+            with XML_GACHA_LOCK:
+                db = _xg_load_locked()
+                db.update(new_recs)
+                _xg_write_disk_locked(db)
+        return ok_n, fail_n
+    items = _collect_xmls_from_path(raw_path)
     if kind == "farm":
         new_recs: dict[str, dict] = {}
         ok_n, fail_n = 0, 0
@@ -3438,7 +3486,6 @@ def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
     table = {
         "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
         "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
-        "xml_gacha": (_xg_stage_xml, XML_GACHA_DB, XML_GACHA_LOCK),
         "login_batch": (_login_stage_xml, LOGIN_DB, LOGIN_LOCK),
         "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
     }
@@ -4213,61 +4260,97 @@ def _team_run_one(tid: str, targets: list[str], proxy_fn=None, mode: str = "set"
 
 # ---------- XML Gacha (สุ่มจากไฟล์ .xml/.zip — แยก HIT และ NORANDOM) ----------
 XML_GACHA_LOCK = threading.Lock()
+_XG_CACHE: dict | None = None
+_XG_CACHE_PATH = ""
+_XG_DIRTY = 0
+_XG_LAST_FLUSH = 0.0
+
+
+def _xg_write_disk_locked(db: dict) -> None:
+    global _XG_DIRTY, _XG_LAST_FLUSH
+    os.makedirs(XML_GACHA_DIR, exist_ok=True)
+    tmp = XML_GACHA_DB + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        if len(db) > 2000:
+            json.dump(db, fh, ensure_ascii=False, separators=(",", ":"))
+        else:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, XML_GACHA_DB)
+    _XG_DIRTY = 0
+    _XG_LAST_FLUSH = time.monotonic()
+
+
+def _xg_load_locked() -> dict:
+    global _XG_CACHE, _XG_CACHE_PATH
+    if _XG_CACHE is not None and _XG_CACHE_PATH == XML_GACHA_DB:
+        return _XG_CACHE
+    try:
+        with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        _XG_CACHE = data if isinstance(data, dict) else {}
+    except Exception:
+        _XG_CACHE = {}
+    _XG_CACHE_PATH = XML_GACHA_DB
+    return _XG_CACHE
 
 
 def _xg_db_load() -> dict:
     with XML_GACHA_LOCK:
-        try:
-            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        return dict(_xg_load_locked())
 
 
 def _xg_db_save(db: dict) -> None:
+    global _XG_CACHE, _XG_CACHE_PATH
     with XML_GACHA_LOCK:
-        os.makedirs(XML_GACHA_DIR, exist_ok=True)
-        tmp = XML_GACHA_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, XML_GACHA_DB)
+        _XG_CACHE = dict(db or {})
+        _XG_CACHE_PATH = XML_GACHA_DB
+        _xg_write_disk_locked(_XG_CACHE)
 
 
-def _xg_db_update(xid: str, patch: dict) -> dict | None:
+def _xg_db_update(xid: str, patch: dict, flush: bool = False) -> dict | None:
+    global _XG_DIRTY
     with XML_GACHA_LOCK:
-        try:
-            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _xg_load_locked()
         rec = db.get(xid)
         if not rec:
             return None
         rec.update(patch)
-        db[xid] = rec
-        os.makedirs(XML_GACHA_DIR, exist_ok=True)
-        tmp = XML_GACHA_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, XML_GACHA_DB)
+        _XG_DIRTY += 1
+        now = time.monotonic()
+        if flush or _XG_DIRTY >= 25 or (now - _XG_LAST_FLUSH) >= 1.5:
+            _xg_write_disk_locked(db)
         return dict(rec)
 
 
-def _xg_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
+def _xg_db_flush() -> None:
+    with XML_GACHA_LOCK:
+        if _XG_CACHE is not None and _XG_CACHE_PATH == XML_GACHA_DB and _XG_DIRTY > 0:
+            _xg_write_disk_locked(_XG_CACHE)
+
+
+def _xg_stage_xml(
+    xml_text: str,
+    filename: str,
+    ext_path: str = "",
+    external: bool = False,
+    persist: bool = True,
+) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
-    os.makedirs(XML_GACHA_DIR, exist_ok=True)
     orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
     if not orig.lower().endswith(".xml"):
         orig += ".xml"
     xid = f"xg_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
-    xml_path = os.path.join(XML_GACHA_DIR, f"{xid}.xml")
-    with open(xml_path, "w", encoding="utf-8") as fh:
-        fh.write(xml_text)
+    if external and ext_path and os.path.isfile(ext_path):
+        xml_path = ext_path
+        is_ext = True
+    else:
+        os.makedirs(XML_GACHA_DIR, exist_ok=True)
+        xml_path = os.path.join(XML_GACHA_DIR, f"{xid}.xml")
+        with open(xml_path, "w", encoding="utf-8") as fh:
+            fh.write(xml_text)
+        is_ext = False
     rec = {
         "id": xid,
         "filename": orig,
@@ -4275,6 +4358,7 @@ def _xg_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
         "udid": parsed["udid"],
         "nation": parsed["nation"],
         "xml_path": xml_path,
+        "external": is_ext,
         "out_path": "",
         "bucket": "",
         "saved_at": int(time.time()),
@@ -4296,18 +4380,9 @@ def _xg_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     if not persist:
         return rec
     with XML_GACHA_LOCK:
-        try:
-            with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _xg_load_locked()
         db[xid] = rec
-        tmp = XML_GACHA_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, XML_GACHA_DB)
+        _xg_write_disk_locked(db)
     return rec
 
 
@@ -4811,7 +4886,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
         # Clean old output file & place atomically under XML_GACHA_LOCK
         with XML_GACHA_LOCK:
-            if _xml_updated_bytes:
+            if _xml_updated_bytes and not rec.get("external"):
                 try:
                     with open(xml_path, "wb") as _fw:
                         _fw.write(_xml_updated_bytes)
@@ -4862,8 +4937,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
     px_ref = [proxy_bal.acquire() if proxy_bal else None]
     last_exc = None
+    max_tries = max(16, min(60, len(proxy_bal) + 8)) if proxy_bal else 8
     try:
-        for attempt in range(8):
+        for attempt in range(max_tries):
             if stop_ev and stop_ev.is_set():
                 raise RuntimeError("หยุดงานโดยผู้ใช้")
             try:
@@ -4871,7 +4947,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 return _xg_db_update(xid, patch) or {**rec, **patch}
             except Exception as exc:
                 last_exc = exc
-                if attempt < 7 and (_is_ipban(exc) or _is_transient(exc)):
+                if attempt < (max_tries - 1) and (_is_ipban(exc) or _is_transient(exc)):
                     if proxy_bal:
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
                         time.sleep(0.1)
@@ -8063,8 +8139,56 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/xml_gacha/list":
             db = _xg_db_load()
-            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
-            self._send(200, _json({"rows": rows, "hit_dir": XML_GACHA_HIT_DIR, "norand_dir": XML_GACHA_NORAND_DIR}))
+            vals = list(db.values())
+            tot = len(vals)
+            hit_n = sum(1 for r in vals if r.get("status") == "hit" or r.get("hit"))
+            miss_n = sum(1 for r in vals if r.get("status") == "miss" and not r.get("hit"))
+            fail_n = sum(1 for r in vals if r.get("status") == "error")
+            pend_n = tot - hit_n - miss_n - fail_n
+            hit_only = q("hit_only").strip() in ("1", "true", "yes")
+            q_txt = q("q").strip().lower()
+            if hit_only or q_txt:
+                filtered = []
+                for r in vals:
+                    if hit_only and not (r.get("status") == "hit" or r.get("hit")):
+                        continue
+                    if q_txt:
+                        hay = " ".join([
+                            str(r.get("out_filename") or ""), str(r.get("filename") or ""),
+                            str(r.get("rsn") or ""), str(r.get("status") or ""), str(r.get("error") or ""),
+                            " ".join(str((m.get("name") or m.get("code") or "") if isinstance(m, dict) else m) for m in (r.get("matched") or [])),
+                        ]).lower()
+                        if q_txt not in hay:
+                            continue
+                    filtered.append(r)
+            else:
+                filtered = vals
+            filtered.sort(key=lambda r: (1 if (r.get("status") == "hit" or r.get("hit")) else 0, r.get("saved_at", 0)), reverse=True)
+            f_tot = len(filtered)
+            raw_pg = q("page").strip()
+            raw_lim = q("limit").strip()
+            if raw_pg or raw_lim:
+                limit = max(1, min(500, int(raw_lim or 100)))
+                pages = max(1, (f_tot + limit - 1) // limit)
+                page = max(1, min(pages, int(raw_pg or 1)))
+                start = (page - 1) * limit
+                page_rows = filtered[start:start + limit]
+            else:
+                limit = 2500
+                pages = max(1, (f_tot + limit - 1) // limit)
+                page = 1
+                page_rows = filtered[:limit]
+            self._send(200, _json({
+                "rows": page_rows,
+                "total": tot,
+                "filtered_total": f_tot,
+                "page": page,
+                "pages": pages,
+                "limit": limit,
+                "stats": {"total": tot, "hit": hit_n, "miss": miss_n, "error": fail_n, "pending": pend_n},
+                "hit_dir": XML_GACHA_HIT_DIR,
+                "norand_dir": XML_GACHA_NORAND_DIR,
+            }))
             return
 
         if path == "/api/xml_gacha/xml":
@@ -8870,6 +8994,7 @@ class Handler(BaseHTTPRequestHandler):
                     ts.append(t)
                 for t in ts:
                     t.join()
+                _xg_db_flush()
                 if _XG_STOP_EV.is_set():
                     _job_log(jid, "⏹ หยุดงานสุ่มจาก XML แล้ว")
                 _job_done(jid, result=done)
@@ -8888,7 +9013,10 @@ class Handler(BaseHTTPRequestHandler):
             db = _xg_db_load()
             rec = db.pop(xid, None)
             if rec:
-                for p in (rec.get("xml_path", ""), rec.get("out_path", "")):
+                rm_paths = [rec.get("out_path", "")]
+                if not rec.get("external"):
+                    rm_paths.append(rec.get("xml_path", ""))
+                for p in rm_paths:
                     if p and os.path.isfile(p):
                         try:
                             os.remove(p)
@@ -8901,7 +9029,10 @@ class Handler(BaseHTTPRequestHandler):
             db = _xg_db_load()
             n = 0
             for rec in db.values():
-                for p in (rec.get("xml_path", ""), rec.get("out_path", "")):
+                rm_paths = [rec.get("out_path", "")]
+                if not rec.get("external"):
+                    rm_paths.append(rec.get("xml_path", ""))
+                for p in rm_paths:
                     if p and os.path.isfile(p):
                         try:
                             os.remove(p)
@@ -8910,6 +9041,18 @@ class Handler(BaseHTTPRequestHandler):
                             pass
             _xg_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path == "/api/browse_folder":
+            init_d = str(body.get("initial") or "").strip().strip('"')
+            try:
+                chosen = _pick_folder_dialog(init_d)
+                if chosen:
+                    self._send(200, _json({"ok": True, "path": chosen}))
+                else:
+                    self._send(200, _json({"ok": False, "cancelled": True}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240]}))
+            return
 
         if path == "/api/pvp/stage":
             zip_b64 = body.get("zip_b64")
