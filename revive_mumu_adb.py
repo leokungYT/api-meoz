@@ -59,6 +59,7 @@ PIC_AUTHFAIL = os.path.join(ROOT, "bin", "pic", "authfail.png")
 PIC_APPLE4 = os.path.join(ROOT, "bin", "pic", "apple_th4.png")
 PIC_SALE = os.path.join(ROOT, "bin", "pic", "sale.png")
 PIC_CHECK = os.path.join(ROOT, "bin", "pic", "check.png")
+PIC_REFRESH = os.path.join(ROOT, "bin", "pic", "refresh.png")
 PIC_RETRY = os.path.join(ROOT, "bin", "pic", "retry.png")
 PIC_UNKNOWN = os.path.join(ROOT, "bin", "pic", "unknow_error.png")
 
@@ -494,9 +495,9 @@ def _is_terms_teal(img: np.ndarray, cx: int, cy: int) -> bool:
 
 def _find_unchecked_terms_boxes(img: np.ndarray, allow_fallback: bool = False) -> List[Tuple[int, int]]:
     h, w = img.shape[:2]
-    x_min, y_min, y_max = int(w * 0.85), int(h * 0.17), h - 4
+    x_min, y_min, y_max = int(w * 0.62), int(h * 0.14), h - 4
     cands: List[Tuple[int, int]] = []
-    for fn, thr in (("Terms4.png", 0.75), ("Terms2.png", 0.76), ("Terms.png", 0.76)):
+    for fn, thr in (("check-l1.png", 0.80), ("Terms4.png", 0.75), ("Terms2.png", 0.76), ("Terms.png", 0.76)):
         tp = os.path.join(ROOT, "bin", "pic", fn)
         if not os.path.isfile(tp):
             continue
@@ -519,8 +520,18 @@ def _find_unchecked_terms_boxes(img: np.ndarray, allow_fallback: bool = False) -
     return cands
 
 
+def _find_agree_btn(img: np.ndarray) -> List[Tuple[int, int]]:
+    for fn, thr in (("check-l4.png", 0.78), ("agree.png", 0.80)):
+        tp = os.path.join(ROOT, "bin", "pic", fn)
+        if os.path.isfile(tp):
+            pos = ImgSearchADB(img, tp, thr)
+            if pos:
+                return pos
+    return []
+
+
 def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
-    """Handle LINE GAME Terms of Use modal/checkboxes/Agree (ported from src/automation/bot.py)."""
+    """Step order: refresh/check if popup, then tick all Terms boxes, Agree (`check-l4`/`agree`), then OK."""
     dismissed_fail = False
     cur = img
     for _ in range(2):
@@ -552,11 +563,13 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
 
     p_line = os.path.join(ROOT, "bin", "pic", "Linegame.png")
     p_terms = os.path.join(ROOT, "bin", "pic", "Terms.png")
-    p_agree = os.path.join(ROOT, "bin", "pic", "agree.png")
+    p_l1 = os.path.join(ROOT, "bin", "pic", "check-l1.png")
     on_terms = bool(
         dismissed_fail
         or (os.path.isfile(p_line) and ImgSearchADB(cur, p_line, 0.85))
         or (os.path.isfile(p_terms) and ImgSearchADB(cur, p_terms, 0.80))
+        or (os.path.isfile(p_l1) and ImgSearchADB(cur, p_l1, 0.82))
+        or _find_agree_btn(cur)
     )
     if not on_terms:
         return False
@@ -571,7 +584,7 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
         if nxt is not None:
             cur = nxt
 
-    agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+    agree_pos = _find_agree_btn(cur)
     for _ in range(2):
         boxes = _find_unchecked_terms_boxes(cur, allow_fallback=not bool(agree_pos))
         if not boxes:
@@ -585,7 +598,7 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
         else:
             break
 
-    agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+    agree_pos = _find_agree_btn(cur)
     if not agree_pos:
         _swipe(serial, sx1, sy_bot, sx2, sy_top, 300)
         time.sleep(0.8)
@@ -598,13 +611,25 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
             nxt2 = _screencap_bgr(serial)
             if nxt2 is not None:
                 cur = nxt2
-            agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+            agree_pos = _find_agree_btn(cur)
 
     if agree_pos:
         _tap(serial, agree_pos[0][0], agree_pos[0][1])
     else:
         _tap(serial, int(round(425 * w / 960.0)), int(round(430 * h / 540.0)))
-    time.sleep(0.8)
+    time.sleep(0.9)
+
+    # Confirm post-Agree OK modal (`check-ok1` / `fikcheck` / `ok1`) if it appears
+    nxt3 = _screencap_bgr(serial)
+    if nxt3 is not None:
+        for ok_fn in ("check-ok1.png", "fikcheck.png", "fixokk.png", "ok1.png"):
+            ok_p = os.path.join(ROOT, "bin", "pic", ok_fn)
+            if os.path.isfile(ok_p):
+                ok_pos = ImgSearchADB(nxt3, ok_p, 0.80)
+                if ok_pos:
+                    _tap(serial, ok_pos[0][0], ok_pos[0][1])
+                    time.sleep(0.6)
+                    break
     return True
 
 
@@ -823,11 +848,11 @@ def _process_one_on_mumu(
         is_auth = (os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(img, PIC_AUTHFAIL, 0.85)) or (
             os.path.isfile(PIC_APPLE4) and ImgSearchADB(img, PIC_APPLE4, 0.85)
         )
+        is_refresh = os.path.isfile(PIC_REFRESH) and ImgSearchADB(img, PIC_REFRESH, 0.80)
         is_unknown = os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)
-        is_check = (os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)) or (
-            os.path.isfile(PIC_RETRY) and ImgSearchADB(img, PIC_RETRY, 0.85)
+        is_check = (os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.82)) or (
+            os.path.isfile(PIC_RETRY) and ImgSearchADB(img, PIC_RETRY, 0.82)
         )
-        is_net = bool(is_unknown or is_check)
 
         if is_auth:
             auth_fails += 1
@@ -872,18 +897,58 @@ def _process_one_on_mumu(
             time.sleep(2.0)
             continue
 
-        if is_check:
-            # Never force-stop on CHECK/RETRY/Refresh — swap proxy cleanly and tap button directly
-            if not direct_only and net_swaps < max_swaps and (proxy_pool or _pb_enabled()):
-                net_swaps += 1
-                _emit(f"[{serial}] 🔄 {short}: เจอ ปัญหาเน็ต — สลับ Proxy แล้วกดรีเฟรช ({net_swaps}/{max_swaps})")
-                _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
-            else:
-                _emit(f"[{serial}] ↻ {short}: กด Refresh/Check ลองเชื่อมต่อใหม่")
-            _tap(serial, is_check[0][0], is_check[0][1])
+        if is_refresh:
+            _emit(f"[{serial}] ↻ {short}: กด Refresh -> Check...")
+            _tap(serial, is_refresh[0][0], is_refresh[0][1])
+            time.sleep(1.8)
+            chk_deadline = time.time() + 12.0
+            while time.time() < chk_deadline:
+                sub_img = _screencap_bgr(serial)
+                if sub_img is None:
+                    time.sleep(0.8)
+                    continue
+                chk_pos = (
+                    (ImgSearchADB(sub_img, PIC_CHECK, 0.82) if os.path.isfile(PIC_CHECK) else [])
+                    or (ImgSearchADB(sub_img, PIC_RETRY, 0.82) if os.path.isfile(PIC_RETRY) else [])
+                )
+                if chk_pos:
+                    _emit(f"[{serial}] ✓ {short}: กด Check แล้วรอขั้นตอนถัดไป")
+                    _tap(serial, chk_pos[0][0], chk_pos[0][1])
+                    time.sleep(1.2)
+                    aft = _screencap_bgr(serial)
+                    if aft is not None:
+                        p_fik = os.path.join(ROOT, "bin", "pic", "fikcheck.png")
+                        if os.path.isfile(p_fik):
+                            fpos = ImgSearchADB(aft, p_fik, 0.80)
+                            if fpos:
+                                _tap(serial, fpos[0][0], fpos[0][1])
+                                time.sleep(0.6)
+                    break
+                time.sleep(0.8)
             black_since = None
             idle_stuck_since = None
-            time.sleep(2.0)
+            continue
+
+        if is_check:
+            # Never force-stop on CHECK/RETRY — swap proxy cleanly and tap CHECK directly
+            if not direct_only and net_swaps < max_swaps and (proxy_pool or _pb_enabled()):
+                net_swaps += 1
+                _emit(f"[{serial}] 🔄 {short}: เจอ Check/เน็ต — สลับ Proxy แล้วกด Check ({net_swaps}/{max_swaps})")
+                _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
+            else:
+                _emit(f"[{serial}] ✓ {short}: กด Check ลองเชื่อมต่อใหม่")
+            _tap(serial, is_check[0][0], is_check[0][1])
+            time.sleep(1.2)
+            aft = _screencap_bgr(serial)
+            if aft is not None:
+                p_fik = os.path.join(ROOT, "bin", "pic", "fikcheck.png")
+                if os.path.isfile(p_fik):
+                    fpos = ImgSearchADB(aft, p_fik, 0.80)
+                    if fpos:
+                        _tap(serial, fpos[0][0], fpos[0][1])
+                        time.sleep(0.6)
+            black_since = None
+            idle_stuck_since = None
             continue
 
         # Dismiss LINE GAME Terms of Use (checkboxes + scroll + Agree) + normal popups
