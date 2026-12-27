@@ -796,6 +796,50 @@
           </div>
         </div>
 
+        <!-- กล่อง Log + Live Workers แบบ Auto Reroll -->
+        <div id="chk-log-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:13px;color:#0f172a">📟 Live Log เช็ค Hero</b>
+              <span id="chk-jprog-txt" class="muted" style="font-size:11.5px">พร้อมทำงาน</span>
+            </div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <button type="button" id="chk-btn-lw-mode" class="small ghost" style="margin:0;padding:4px 10px" onclick="toggleChkLwMode()">🧱 Live Workers</button>
+              <label class="sw" title="เปิดเพื่อแสดงแถบสรุปตัว HIT ที่เจอในงาน">
+                <input type="checkbox" id="chk-show-hits" onchange="toggleChkHitDetails(this.checked)"><i></i>
+                <span style="font-size:12px">ดูรายชื่อ HIT</span>
+              </label>
+              <button type="button" id="chk-log-fold-btn" class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="toggleChkLogFold()">▾ ซ่อน</button>
+            </div>
+          </div>
+          <div id="chk-jhitbar" class="hitbar" style="display:none"></div>
+          <div id="chk-log-body">
+            <div id="chk-jworkers" class="lw-wrap" style="margin-bottom:0">
+              <div class="lw-top">
+                <span class="lw-title">Live Workers</span>
+                <div class="flex" style="gap:10px;align-items:center">
+                  <span id="chk-lw-speed" class="lw-meta"></span>
+                  <div class="lw-pager">
+                    <button type="button" id="chk-lw-prev" onclick="chkLwPageMove(-1)">◀</button>
+                    <span id="chk-lw-page-lbl" class="lw-meta">1/1</span>
+                    <button type="button" id="chk-lw-next" onclick="chkLwPageMove(1)">▶</button>
+                  </div>
+                </div>
+              </div>
+              <div class="lw-stats">
+                <div class="lw-stat hit"><div class="v" id="chk-lw-hit">0</div><div class="k">★ HIT</div></div>
+                <div class="lw-stat ok"><div class="v" id="chk-lw-ok">0</div><div class="k">สำเร็จ</div></div>
+                <div class="lw-stat time"><div class="v" id="chk-lw-time">00:00</div><div class="k">เวลา</div></div>
+                <div class="lw-stat wrk"><div class="v" id="chk-lw-cnt">0</div><div class="k">workers</div></div>
+              </div>
+              <div id="chk-lw-grid" class="lw-grid">
+                <div class="muted" style="grid-column:1/-1;font-size:12px;padding:6px 2px">กด "▶ เช็คที่รอ" หรือโยนไฟล์เพื่อดูการทำงานของแต่ละ Worker สดๆ</div>
+              </div>
+            </div>
+            <pre id="chk-jlog" class="log" style="display:none;margin:0;max-height:240px">(ยังไม่มี log การเช็ค — กด "▶ เช็คที่รอ" เพื่อเริ่ม)</pre>
+          </div>
+        </div>
+
         <!-- ตัวกรอง + ค้นหา + แบ่งหน้า -->
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
           <div class="row" style="gap:5px;flex-wrap:wrap" id="chk-flt-tabs">
@@ -5800,6 +5844,165 @@ setTimeout(function(){
 }, 50);
 
 let _chkPollTimer = null;
+let _chkJobId = '';
+let _chkLwMode = true;
+let _chkShowHitDetails = false;
+let _chkLwPage = 0;
+let _chkLwTotalPages = 1;
+let _chkLogFolded = false;
+let _chkActiveJobChecked = false;
+
+function toggleChkLogFold(){
+  _chkLogFolded = !_chkLogFolded;
+  const body = document.getElementById('chk-log-body');
+  const btn = document.getElementById('chk-log-fold-btn');
+  if (body) body.style.display = _chkLogFolded ? 'none' : '';
+  if (btn) btn.textContent = _chkLogFolded ? '▸ แสดง' : '▾ ซ่อน';
+}
+
+function toggleChkLwMode(){
+  _chkLwMode = !_chkLwMode;
+  const btn = document.getElementById('chk-btn-lw-mode');
+  if (btn) btn.textContent = _chkLwMode ? '🧱 Live Workers' : '📜 Log รวม';
+  if (_chkJobId) _chkRefreshJobOnce(_chkJobId);
+  else {
+    const w = document.getElementById('chk-jworkers');
+    const l = document.getElementById('chk-jlog');
+    if (w) w.style.display = _chkLwMode ? '' : 'none';
+    if (l) l.style.display = _chkLwMode ? 'none' : '';
+  }
+}
+
+function toggleChkHitDetails(on){
+  _chkShowHitDetails = !!on;
+  renderChkHitSummaryBar();
+}
+
+function chkLwPageMove(delta){
+  _chkLwPage = Math.max(0, Math.min(_chkLwTotalPages - 1, _chkLwPage + delta));
+  if (_chkJobId) _chkRefreshJobOnce(_chkJobId);
+}
+
+function renderChkHitSummaryBar(){
+  const bar = document.getElementById('chk-jhitbar');
+  if (!bar) return;
+  if (!_chkShowHitDetails){ bar.style.display = 'none'; return; }
+  const combos = _chkHitCombos || [];
+  if (!combos.length){
+    const hitRows = (_chkRows || []).filter(r => (r.hits||[]).length > 0);
+    if (!hitRows.length){ bar.style.display = 'none'; return; }
+  }
+  const byHero = {};
+  let totalHits = 0;
+  for (const r of (_chkRows || [])){
+    const hs = r.hits || [];
+    if (!hs.length) continue;
+    totalHits++;
+    const seen = new Set();
+    for (const h of hs){
+      const c = String(h.code || '').trim().toLowerCase();
+      if (!c || seen.has(c)) continue;
+      seen.add(c);
+      byHero[c] = (byHero[c] || 0) + 1;
+    }
+  }
+  if (!totalHits){ bar.style.display = 'none'; return; }
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const chips = Object.entries(byHero).sort((a,b)=>b[1]-a[1]).map(([c, cnt])=>{
+    const im = imgFor(c);
+    const nm = nameFor(c) || c;
+    return `<span class="hitbar-chip" style="cursor:pointer" onclick="toggleChkStockHero('${c.replace(/'/g,"\\'")}')" title="คลิกดูไอดีที่มี ${esc(nm)}">${im?`<img src="${im}">`:''}<span>${esc(nm)}</span><span class="hitbar-cnt">×${cnt}</span></span>`;
+  }).join('');
+  bar.style.display = 'flex';
+  bar.innerHTML = `<span class="pill g" style="font-weight:700">★ HIT ${totalHits.toLocaleString()}</span>${chips}`;
+}
+
+function renderChkLiveWorkers(d){
+  const wrap = document.getElementById('chk-jworkers');
+  const jlog = document.getElementById('chk-jlog');
+  if (!wrap) return;
+  const wlist = d.workers || [];
+  const wtotal = d.worker_total || 0;
+  if (!_chkLwMode || !wtotal){
+    wrap.style.display = 'none';
+    if (jlog){
+      jlog.style.display = '';
+      jlog.textContent = (d.log || []).slice(-250).join('\n') || '(ยังไม่มี log)';
+      jlog.scrollTop = jlog.scrollHeight;
+    }
+    return;
+  }
+  wrap.style.display = '';
+  if (jlog) jlog.style.display = 'none';
+  const okN = d.worker_ok || 0;
+  const hitN = Math.max(Number(d.worker_hit || 0), Number((d.progress && d.progress.hits) || 0), Number((d.result && d.result.hit) || 0));
+  const started = d.started_at || 0;
+  const endTs = d.finished_at || Math.floor(Date.now()/1000);
+  const elapsed = started ? Math.max(1, endTs - started) : 1;
+  const perSec = okN / elapsed;
+  const perDay = Math.round(perSec * 86400);
+  const elH = document.getElementById('chk-lw-hit'); if (elH) elH.textContent = hitN.toLocaleString();
+  const elO = document.getElementById('chk-lw-ok'); if (elO) elO.textContent = okN.toLocaleString();
+  const elT = document.getElementById('chk-lw-time'); if (elT) elT.textContent = _fmtMMSS(elapsed);
+  const elC = document.getElementById('chk-lw-cnt'); if (elC) elC.textContent = wtotal.toLocaleString();
+  const elS = document.getElementById('chk-lw-speed');
+  if (elS) elS.textContent = `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน`;
+  _chkLwTotalPages = Math.max(1, Math.ceil(wtotal / _LW_PER_PAGE));
+  if (_chkLwPage >= _chkLwTotalPages) _chkLwPage = _chkLwTotalPages - 1;
+  const elP = document.getElementById('chk-lw-page-lbl'); if (elP) elP.textContent = `${_chkLwPage + 1}/${_chkLwTotalPages}`;
+  const bPrev = document.getElementById('chk-lw-prev'); if (bPrev) bPrev.disabled = (_chkLwPage <= 0);
+  const bNext = document.getElementById('chk-lw-next'); if (bNext) bNext.disabled = (_chkLwPage >= _chkLwTotalPages - 1);
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const grid = document.getElementById('chk-lw-grid');
+  if (!grid) return;
+  grid.innerHTML = wlist.map(w=>{
+    const lns = (w.lines||[]).map(ln=>{
+      const cls = ln.includes('★ HIT') ? 'hit'
+                : (ln.startsWith('OK ')) ? 'ok'
+                : (ln.includes('FAIL')) ? 'err' : '';
+      return `<div class="lw-ln ${cls}" title="${esc(ln)}">${esc(ln)}</div>`;
+    }).join('');
+    return `<div class="lw-card">
+      <div class="lw-head"><span class="lw-wid">Worker #${w.id}</span><span class="lw-ok">ok ${w.ok||0}${w.hit?` · ★${w.hit}`:''}</span></div>
+      <div class="lw-lines">${lns || '<div class="lw-ln">...</div>'}</div>
+    </div>`;
+  }).join('');
+}
+
+async function _chkRefreshJobOnce(jid){
+  const j = await API.get(`/api/job?id=${encodeURIComponent(jid)}&woffset=${_chkLwPage*_LW_PER_PAGE}&wlimit=${_LW_PER_PAGE}`).catch(()=>null);
+  if (!j || j.err) return null;
+  const p = j.progress || {};
+  const tot = p.total || (j.payload && j.payload.count) || 0;
+  const jt = document.getElementById('chk-jprog-txt');
+  if (jt) jt.textContent = tot ? `${(p.done||0).toLocaleString()}/${tot.toLocaleString()} · ★ HIT ${p.hits||0} · state=${j.state}` : j.state;
+  renderChkLiveWorkers(j);
+  renderChkHitSummaryBar();
+  return j;
+}
+
+function _chkStartPoll(jid, workers, proxyCount){
+  _chkJobId = jid;
+  _chkLwPage = 0;
+  const st = document.getElementById('chk-status');
+  const pxTxt = proxyCount ? ` · Proxy ${proxyCount} IP (สลับเมื่อติด limit)` : '';
+  if (_chkPollTimer) clearInterval(_chkPollTimer);
+  _chkRefreshJobOnce(jid);
+  _chkPollTimer = setInterval(async ()=>{
+    const j = await _chkRefreshJobOnce(jid);
+    loadChecked();
+    if (!j) return;
+    const p = j.progress || {};
+    const tot = p.total || (j.payload && j.payload.count) || 0;
+    if (st) st.textContent = `รัน ${p.done||0}/${tot} (${workers||j.worker_total||0}w${pxTxt}) · hit=${p.hits||0} · miss=${p.misses||0}`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_chkPollTimer); _chkPollTimer = null;
+      if (st) st.textContent = `เสร็จ · hit=${(j.result||{}).hit||0} · ok=${(j.result||{}).ok||0} · fail=${(j.result||{}).fail||0}`;
+      loadChecked();
+    }
+  }, 1200);
+}
+
 async function chkStopRun(){
   await API.post('/api/check/stop', {}).catch(()=>null);
   const st = document.getElementById('chk-status');
@@ -5815,21 +6018,7 @@ async function _chkRunAllPending(){
   const r = await API.post('/api/check/run_all', {targets, workers});
   if (!r.ok){ st.textContent = `ล้มเหลว: ${r.err||'?'}`; return; }
   if (r.started === 0){ st.textContent = r.msg || 'ไม่มีรายการ'; return; }
-  const jid = r.job_id;
-  const pxTxt = r.proxy_count ? ` · Proxy ${r.proxy_count} IP (สลับเมื่อติด limit)` : '';
-  if (_chkPollTimer) clearInterval(_chkPollTimer);
-  _chkPollTimer = setInterval(async ()=>{
-    const j = await API.get('/api/job?id='+jid).catch(()=>null);
-    loadChecked();
-    if (!j) return;
-    const p = j.progress || {};
-    st.textContent = `รัน ${p.done||0}/${p.total||r.started} (${workers}w${pxTxt}) · hit=${p.hits||0} · miss=${p.misses||0}`;
-    if (j.state === 'done' || j.state === 'error'){
-      clearInterval(_chkPollTimer); _chkPollTimer = null;
-      st.textContent = `เสร็จ · hit=${(j.result||{}).hit||0} · ok=${(j.result||{}).ok||0} · fail=${(j.result||{}).fail||0}`;
-      loadChecked();
-    }
-  }, 1500);
+  _chkStartPoll(r.job_id, workers, r.proxy_count || 0);
 }
 
 function _fileToB64(file){
@@ -6502,6 +6691,18 @@ async function loadChecked(){
   _chkHitCombos = d.hit_combos || [];
   renderChkStock();
   renderCheckedRows();
+  renderChkHitSummaryBar();
+  if (!_chkActiveJobChecked){
+    _chkActiveJobChecked = true;
+    API.get('/api/check/active_job').then(aj=>{
+      if (aj && aj.job_id && !_chkPollTimer){
+        _chkJobId = aj.job_id;
+        _chkRefreshJobOnce(aj.job_id).then(j=>{
+          if (j && j.state === 'running') _chkStartPoll(aj.job_id, j.worker_total || 0, 0);
+        });
+      }
+    }).catch(()=>{});
+  }
 }
 
 let _chkModalRec = null;

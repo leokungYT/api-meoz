@@ -2733,6 +2733,7 @@ def _parse_pref_xml(text: str):
     return {"udid": udid, "LF_AC": lf, "nation": nation}
 
 _CHECK_STOP_EV = threading.Event()
+_ACTIVE_CHECK_JID = [""]
 _CHECKED_CACHE: dict | None = None
 _CHECKED_DIRTY = 0
 _CHECKED_LAST_FLUSH = 0.0
@@ -2965,10 +2966,13 @@ def _stage_hero_xml(xml_text: str, filename: str):
     db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
     return rec
 
-def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None):
+def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None, wid: int = 0, jid: str = ""):
     """Process one pending db row: login/revive + enumerate + match. Updates db."""
     db = _checked_db_load(); rec = db.get(cid)
     if not rec: raise ValueError("no such id")
+    fn_short = os.path.basename(rec.get("filename") or rec.get("name") or cid)[:22]
+    if jid and wid:
+        _job_wlog(jid, wid, f"RUN {fn_short}")
     # build & save Account (only if not already present)
     from lgrgs_api.flows.session import Account
     name = rec["name"]
@@ -3019,14 +3023,22 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None):
                 if attempt < (max_attempts - 1) and (is_limit or is_net):
                     if proxy_bal is not None and pool_size > 0:
                         px = proxy_bal.swap(px, failed=True)
+                        if jid and wid:
+                            kind_tag = "LIMIT" if is_limit else "NET"
+                            _job_wlog(jid, wid, f"🔄 {kind_tag} swap #{attempt+1} ({fn_short[:14]})")
+                            _job_log(jid, f"  [W{wid}] 🔄 {fn_short}: ติด {kind_tag} สลับ proxy #{attempt+1}")
                         if is_limit and attempt >= 6:
                             time.sleep(min(2.0, 0.25 * (attempt - 5)))
                         continue
                     if is_limit:
+                        if jid and wid:
+                            _job_wlog(jid, wid, f"🔄 VPN rotate #{attempt+1}")
                         _rotate_ip(f"hero-check:{name}")
                         time.sleep(1.5)
                         continue
                     if is_net:
+                        if jid and wid:
+                            _job_wlog(jid, wid, f"🔄 net retry #{attempt+1}")
                         time.sleep(1.0)
                         continue
                 _checked_db_update(cid, {
@@ -3034,6 +3046,8 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None):
                     "err": str(exc)[:300],
                     "snapshot": {"err": str(exc)[:120]},
                 })
+                if jid and wid:
+                    _job_wlog(jid, wid, f"FAIL {fn_short[:14]}: {str(exc)[:28]}", fail_inc=1)
                 raise
     finally:
         if proxy_bal is not None and px:
@@ -3045,6 +3059,12 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None):
          "targets": list(targets or []), "hits": hits, "status": "done"},
         remove_keys=("err",),
     )
+    if jid and wid:
+        if hits:
+            hc = ",".join(h.get("code") or "" for h in hits[:3])
+            _job_wlog(jid, wid, f"★ HIT {fn_short[:15]} [{hc}]", ok_inc=1, hit_inc=1)
+        else:
+            _job_wlog(jid, wid, f"OK {fn_short[:18]} ({len(codes)}u)", ok_inc=1)
     return updated or rec
 
 def _run_hero_check(xml_text: str, filename: str, targets):
@@ -7807,6 +7827,9 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
 
+        if path == "/api/check/active_job":
+            self._send(200, _json({"ok": True, "job_id": _ACTIVE_CHECK_JID[0]})); return
+
         if path == "/api/check/list":
             db = _checked_db_load()
             vals = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
@@ -9490,6 +9513,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องเช็ค"})); return
             _CHECK_STOP_EV.clear()
             jid = _job_new("hero_check", {"count": len(pending_ids), "workers": workers})
+            _ACTIVE_CHECK_JID[0] = jid
             _chk_pool = []
             try:
                 _ps, _pk = _resolve_proxy_source()
@@ -9498,6 +9522,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 _chk_pool = []
             _chk_bal = _ProxyBalancer(_chk_pool, cooldown_sec=8.0, mint_per_gateway=max(16, workers)) if _chk_pool else None
+            n_w = min(workers, len(pending_ids))
+            _job_log(jid, f"🚀 เริ่มเช็ค {len(pending_ids)} ไอดี · {n_w} workers · Proxy {len(_chk_pool)} IP")
+            for _wi in range(1, n_w + 1):
+                _job_wlog(jid, _wi, "พร้อมเริ่ม...")
 
             def _run_all():
                 import queue as _q
@@ -9505,20 +9533,25 @@ class Handler(BaseHTTPRequestHandler):
                 for cid in pending_ids: q.put(cid)
                 done = {"n": 0, "ok": 0, "fail": 0, "hit": 0}
                 lk = threading.Lock()
-                def _w():
+                def _w(wid: int):
                     while not _CHECK_STOP_EV.is_set():
                         try: cid = q.get_nowait()
                         except Exception: return
                         try:
-                            rec = _run_pending_check(cid, list(raw_t), proxy_bal=_chk_bal, stop_ev=_CHECK_STOP_EV)
+                            rec = _run_pending_check(cid, list(raw_t), proxy_bal=_chk_bal, stop_ev=_CHECK_STOP_EV, wid=wid, jid=jid)
+                            hits_r = rec.get("hits") or []
                             with lk:
                                 done["n"] += 1; done["ok"] += 1
-                                if rec.get("hits"): done["hit"] += 1
-                            _job_log(jid, f"  ✓ {rec.get('filename','?')} · hits={len(rec.get('hits') or [])}")
+                                if hits_r: done["hit"] += 1
+                            if hits_r:
+                                hcodes = ",".join(h.get("code") or "" for h in hits_r[:4])
+                                _job_log(jid, f"  [W{wid}] ★ HIT {rec.get('filename','?')} · {hcodes}")
+                            else:
+                                _job_log(jid, f"  [W{wid}] ✓ {rec.get('filename','?')} · {len(rec.get('codes') or [])} ตัว")
                         except Exception as exc:
                             with lk:
                                 done["n"] += 1; done["fail"] += 1
-                            _job_log(jid, f"  ✗ {cid}: {str(exc)[:120]}")
+                            _job_log(jid, f"  [W{wid}] ✗ {cid}: {str(exc)[:120]}")
                         with JOBS_LOCK:
                             j = JOBS.get(jid)
                             if j:
@@ -9526,10 +9559,11 @@ class Handler(BaseHTTPRequestHandler):
                                                  "done": done["n"], "hits": done["hit"],
                                                  "misses": done["n"] - done["hit"]}
                 ts = []
-                for _ in range(min(workers, len(pending_ids))):
-                    t = threading.Thread(target=_w, daemon=True); t.start(); ts.append(t)
+                for wi in range(1, n_w + 1):
+                    t = threading.Thread(target=_w, args=(wi,), daemon=True); t.start(); ts.append(t)
                 for t in ts: t.join()
                 _checked_db_flush()
+                _job_log(jid, f"🏁 เสร็จสิ้น: ตรวจแล้ว {done['n']}/{len(pending_ids)} · ★ HIT {done['hit']} · พลาด {done['fail']}")
                 _job_done(jid, result=done)
             threading.Thread(target=_run_all, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(pending_ids), "workers": workers, "proxy_count": len(_chk_pool)}))
