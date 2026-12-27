@@ -4504,9 +4504,10 @@ def _xg_overview_from_api(api, force: bool = False, ttl: float = 300.0) -> list[
 
 
 _XG_STOP_EV = threading.Event()
+_ACTIVE_XG_JID = [""]
 
 
-def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: threading.Event | None = None) -> dict:
+def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: threading.Event | None = None, wid: int = 0) -> dict:
     """Pull gacha on one uploaded .xml account (no minting) using the exact same
     pull/chaining/retry/claim/keep_miss/auto_event engine as Auto Reroll, and
     file the untouched original XML into XML_GACHA/HIT or XML_GACHA/NORANDOM.
@@ -4551,6 +4552,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
     def _log(msg: str):
         if jid:
             _job_log(jid, msg)
+
+    def _wline(line: str, ok_inc: int = 0, fail_inc: int = 0, hit_inc: int = 0):
+        if jid and wid:
+            _job_wlog(jid, wid, line, ok_inc=ok_inc, fail_inc=fail_inc, hit_inc=hit_inc)
 
     def _exec_once(px_ref: list) -> dict:
         def _make_api(px):
@@ -4708,6 +4713,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
         bal_rb = pre_ruby if isinstance(pre_ruby, int) else None
         bal_tk = pre_tk
+        _wline(f"▶ {rsn or xid[-8:]} · 💎{bal_rb if bal_rb is not None else '?'} 🎫{bal_tk}")
 
         # Step 3: Load cached /gacha/info prices & optionally auto-append EVENT_TICKET banners
         overview_rows = _xg_overview_from_api(api)
@@ -4765,6 +4771,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                         pass
                 if prices and (b_group, b_index) not in prices:
                     dead_banners.append(b_group)
+                    _wline(f"⏭ ข้ามตู้หมดอายุ {b_group}")
                     continue
 
             pinfo = prices.get((b_group, b_index)) or {}
@@ -4899,6 +4906,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     elif banner_dead >= 2:
                         final_error = ""
                         dead_banners.append(b_group)
+                        _wline(f"⏭ ตู้ {b_group} ปิด/104206 ข้ามไปตู้ถัดไป")
                     else:
                         stop_guest = True
                     break
@@ -4922,6 +4930,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 picked = verdict.get("checked") or []
                 matched = verdict.get("matched") or []
                 all_picked.extend(picked)
+                if matched:
+                    _wline(f"r{round_n} {b_group} ★ HIT ({','.join(str(m.get('code') or m) if isinstance(m,dict) else str(m) for m in matched[:2])})")
+                elif round_n == 1 or round_n % 5 == 0:
+                    _wline(f"r{round_n} {b_group} · 💎{bal_rb if bal_rb is not None else '?'} 🎫{bal_tk}")
                 for m in matched:
                     if m not in all_matched:
                         all_matched.append(m)
@@ -5045,6 +5057,13 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 sync_enqueue_hit(dest_fp, hero_slug=hero_slug, bucket="XML_GACHA", source="xml_gacha")
             except Exception:
                 pass
+
+        if final_keep:
+            _wline(f"★ HIT {rsn or orig_fn[:16]} r={pulls_done} ({','.join(hero_names[:2])})")
+        elif is_err:
+            _wline(f"FAIL {rsn or orig_fn[:16]}: {final_error[:32]}")
+        else:
+            _wline(f"OK miss {rsn or orig_fn[:16]} r={pulls_done}")
 
         return {
             "status": "hit" if final_keep else ("error" if is_err else "miss"),
@@ -8316,6 +8335,7 @@ class Handler(BaseHTTPRequestHandler):
                 "pages": pages,
                 "limit": limit,
                 "stats": {"total": tot, "hit": hit_n, "miss": miss_n, "error": fail_n, "pending": pend_n},
+                "active_job_id": _ACTIVE_XG_JID[0],
                 "hit_dir": XML_GACHA_HIT_DIR,
                 "norand_dir": XML_GACHA_NORAND_DIR,
             }))
@@ -9085,6 +9105,8 @@ class Handler(BaseHTTPRequestHandler):
 
             _XG_STOP_EV.clear()
             jid = _job_new("xml_gacha", {"count": len(target_ids), "workers": workers, "pay": pay_mode})
+            _ACTIVE_XG_JID[0] = jid
+            _job_log(jid, f"▶ เริ่มสุ่มจาก XML: {len(target_ids):,} ไอดี · {min(workers, len(target_ids))} workers · pay={pay_mode} · proxy={len(proxy_pool)}")
             def _run_xg_batch():
                 import queue as _q
                 q = _q.Queue()
@@ -9092,39 +9114,46 @@ class Handler(BaseHTTPRequestHandler):
                     q.put(xid)
                 done = {"n": 0, "hit": 0, "miss": 0, "fail": 0}
                 lk = threading.Lock()
-                def _w():
+                def _w(wid: int):
                     while not _XG_STOP_EV.is_set():
                         try:
                             xid = q.get_nowait()
                         except Exception:
                             return
                         try:
-                            rec = _xg_run_one(xid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_XG_STOP_EV)
+                            rec = _xg_run_one(xid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_XG_STOP_EV, wid=wid)
+                            is_h = bool(rec.get("hit"))
+                            is_e = (rec.get("status") == "error")
+                            _job_wlog(jid, wid, ok_inc=(0 if is_e else 1), fail_inc=(1 if is_e else 0), hit_inc=(1 if is_h else 0))
                             with lk:
                                 done["n"] += 1
-                                if rec.get("hit"):
+                                if is_h:
                                     done["hit"] += 1
-                                elif rec.get("status") == "error":
+                                elif is_e:
                                     done["fail"] += 1
                                 else:
                                     done["miss"] += 1
-                            if rec.get("status") == "error":
-                                _job_log(jid, f"  ✗ {rec.get('out_filename','?')}: {(rec.get('error') or 'error')[:120]}")
+                            if is_e:
+                                _job_log(jid, f"  ✗ [W{wid}] {rec.get('out_filename','?')}: {(rec.get('error') or 'error')[:120]}")
+                            elif is_h:
+                                hnames = ",".join(str(m.get("name") or m.get("code") or "") for m in (rec.get("matched") or [])[:3])
+                                _job_log(jid, f"  ★ [W{wid}] HIT {rec.get('out_filename','?')} | r={rec.get('rounds',0)} | {hnames}")
                             else:
-                                _job_log(jid, f"  {'★ HIT' if rec.get('hit') else '· miss'} {rec.get('out_filename','?')} · r={rec.get('rounds',0)}")
+                                _job_log(jid, f"  · [W{wid}] miss {rec.get('out_filename','?')} | r={rec.get('rounds',0)} | 💎{rec.get('pre_ruby')}->{rec.get('ruby')} 🎫{rec.get('pre_tickets')}->{rec.get('tickets')}")
                         except Exception as exc:
+                            _job_wlog(jid, wid, line=f"FAIL {xid[-12:]}: {str(exc)[:30]}", fail_inc=1)
                             with lk:
                                 done["n"] += 1
                                 done["fail"] += 1
-                            _job_log(jid, f"  ✗ {xid}: {str(exc)[:120]}")
+                            _job_log(jid, f"  ✗ [W{wid}] {xid}: {str(exc)[:120]}")
                         with JOBS_LOCK:
                             j = JOBS.get(jid)
                             if j:
                                 j["progress"] = {"total": len(target_ids), "done": done["n"],
                                                  "hits": done["hit"], "misses": done["miss"] + done["fail"]}
                 ts = []
-                for _ in range(min(workers, len(target_ids))):
-                    t = threading.Thread(target=_w, daemon=True)
+                for wi in range(1, min(workers, len(target_ids)) + 1):
+                    t = threading.Thread(target=_w, args=(wi,), daemon=True)
                     t.start()
                     ts.append(t)
                 for t in ts:
@@ -9132,6 +9161,10 @@ class Handler(BaseHTTPRequestHandler):
                 _xg_db_flush()
                 if _XG_STOP_EV.is_set():
                     _job_log(jid, "⏹ หยุดงานสุ่มจาก XML แล้ว")
+                else:
+                    _job_log(jid, f"✅ จบงานสุ่มจาก XML: HIT {done['hit']} · NORANDOM {done['miss']} · ล้มเหลว {done['fail']}")
+                if _ACTIVE_XG_JID[0] == jid:
+                    _ACTIVE_XG_JID[0] = ""
                 _job_done(jid, result=done)
             threading.Thread(target=_run_xg_batch, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),

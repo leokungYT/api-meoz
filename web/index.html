@@ -1880,6 +1880,45 @@
             <div class="stat"><div class="n" id="xg-st-fail" style="color:#dc2626">0</div><div class="l">ล้มเหลว</div></div>
           </div>
         </div>
+
+        <!-- กล่อง Log + Live Workers แบบ Auto Reroll -->
+        <div id="xg-log-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:13px;color:#0f172a">📟 Live Log สุ่มจาก XML</b>
+              <span id="xg-jprog-txt" class="muted" style="font-size:11.5px">พร้อมทำงาน</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" id="xg-btn-lw-mode" class="small ghost" style="margin:0;padding:4px 10px" onclick="toggleXgLwMode()">🧱 Live Workers</button>
+              <button type="button" id="xg-log-fold-btn" class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="toggleXgLogFold()">▾ ซ่อน</button>
+            </div>
+          </div>
+          <div id="xg-log-body">
+            <div id="xg-jworkers" class="lw-wrap" style="margin-bottom:0">
+              <div class="lw-top">
+                <span class="lw-title">Live Workers</span>
+                <div class="flex" style="gap:10px;align-items:center">
+                  <span id="xg-lw-speed" class="lw-meta"></span>
+                  <div class="lw-pager">
+                    <button type="button" id="xg-lw-prev" onclick="xgLwPageMove(-1)">◀</button>
+                    <span id="xg-lw-page-lbl" class="lw-meta">1/1</span>
+                    <button type="button" id="xg-lw-next" onclick="xgLwPageMove(1)">▶</button>
+                  </div>
+                </div>
+              </div>
+              <div class="lw-stats">
+                <div class="lw-stat hit"><div class="v" id="xg-lw-hit">0</div><div class="k">★ HIT</div></div>
+                <div class="lw-stat ok"><div class="v" id="xg-lw-ok">0</div><div class="k">สำเร็จ</div></div>
+                <div class="lw-stat time"><div class="v" id="xg-lw-time">00:00</div><div class="k">เวลา</div></div>
+                <div class="lw-stat wrk"><div class="v" id="xg-lw-cnt">0</div><div class="k">workers</div></div>
+              </div>
+              <div id="xg-lw-grid" class="lw-grid">
+                <div class="muted" style="grid-column:1/-1;font-size:12px;padding:6px 2px">กด "▶ เริ่มสุ่มจาก XML" เพื่อดูการทำงานของแต่ละ Worker และ Log สดๆ</div>
+              </div>
+            </div>
+            <pre id="xg-jlog" class="log" style="display:none;margin:0;max-height:240px">(ยังไม่มี log การสุ่ม — กด "▶ เริ่มสุ่มจาก XML" เพื่อเริ่ม)</pre>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -4865,16 +4904,110 @@ async function xgStartRun(rerunAll){
     return;
   }
   const jid = r.job_id;
+  _xgJobId = jid;
   const startedAt = Date.now();
   const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
   if (st) st.textContent = `กำลังสุ่ม ${r.started} ไอดี (${payload.workers} workers${netNote})...`;
+  _xgStartPoll(jid, r.started, startedAt);
+}
+
+let _xgJobId = '', _xgLwMode = true, _xgLogFolded = false, _xgLwPage = 0, _xgLwTotalPages = 1;
+function toggleXgLogFold(){
+  _xgLogFolded = !_xgLogFolded;
+  const body = document.getElementById('xg-log-body');
+  const btn = document.getElementById('xg-log-fold-btn');
+  if (body) body.style.display = _xgLogFolded ? 'none' : '';
+  if (btn) btn.textContent = _xgLogFolded ? '▸ แสดง' : '▾ ซ่อน';
+}
+function toggleXgLwMode(){
+  _xgLwMode = !_xgLwMode;
+  const btn = document.getElementById('xg-btn-lw-mode');
+  if (btn) btn.textContent = _xgLwMode ? '🧱 Live Workers' : '📜 Log รวม';
+  if (_xgJobId) _xgRefreshJobOnce(_xgJobId);
+  else {
+    const w = document.getElementById('xg-jworkers');
+    const l = document.getElementById('xg-jlog');
+    if (w) w.style.display = _xgLwMode ? '' : 'none';
+    if (l) l.style.display = _xgLwMode ? 'none' : '';
+  }
+}
+function xgLwPageMove(delta){
+  _xgLwPage = Math.max(0, Math.min(_xgLwTotalPages - 1, _xgLwPage + delta));
+  if (_xgJobId) _xgRefreshJobOnce(_xgJobId);
+}
+function renderXgLiveWorkers(d){
+  const wrap = document.getElementById('xg-jworkers');
+  const jlog = document.getElementById('xg-jlog');
+  if (!wrap) return;
+  const wlist = d.workers || [];
+  const wtotal = d.worker_total || 0;
+  if (!_xgLwMode || !wtotal){
+    wrap.style.display = 'none';
+    if (jlog){
+      jlog.style.display = '';
+      jlog.textContent = (d.log || []).slice(-250).join('\n') || '(ยังไม่มี log)';
+      jlog.scrollTop = jlog.scrollHeight;
+    }
+    return;
+  }
+  wrap.style.display = '';
+  if (jlog) jlog.style.display = 'none';
+  const okN = d.worker_ok || 0;
+  const hitN = Math.max(Number(d.worker_hit || 0), Number((d.progress && d.progress.hits) || 0), Number((d.result && d.result.hit) || 0));
+  const started = d.started_at || 0;
+  const endTs = d.finished_at || Math.floor(Date.now()/1000);
+  const elapsed = started ? Math.max(1, endTs - started) : 1;
+  const perSec = okN / elapsed;
+  const perDay = Math.round(perSec * 86400);
+  const elH = document.getElementById('xg-lw-hit'); if (elH) elH.textContent = hitN.toLocaleString();
+  const elO = document.getElementById('xg-lw-ok'); if (elO) elO.textContent = okN.toLocaleString();
+  const elT = document.getElementById('xg-lw-time'); if (elT) elT.textContent = _fmtMMSS(elapsed);
+  const elC = document.getElementById('xg-lw-cnt'); if (elC) elC.textContent = wtotal.toLocaleString();
+  const elS = document.getElementById('xg-lw-speed');
+  if (elS) elS.textContent = `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน`;
+  _xgLwTotalPages = Math.max(1, Math.ceil(wtotal / _LW_PER_PAGE));
+  if (_xgLwPage >= _xgLwTotalPages) _xgLwPage = _xgLwTotalPages - 1;
+  const elP = document.getElementById('xg-lw-page-lbl'); if (elP) elP.textContent = `${_xgLwPage + 1}/${_xgLwTotalPages}`;
+  const bPrev = document.getElementById('xg-lw-prev'); if (bPrev) bPrev.disabled = (_xgLwPage <= 0);
+  const bNext = document.getElementById('xg-lw-next'); if (bNext) bNext.disabled = (_xgLwPage >= _xgLwTotalPages - 1);
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const grid = document.getElementById('xg-lw-grid');
+  if (!grid) return;
+  grid.innerHTML = wlist.map(w=>{
+    const lns = (w.lines||[]).map(ln=>{
+      const cls = ln.includes('★ HIT') ? 'hit'
+                : (ln.startsWith('OK ')) ? 'ok'
+                : (ln.includes('FAIL')) ? 'err' : '';
+      return `<div class="lw-ln ${cls}" title="${esc(ln)}">${esc(ln)}</div>`;
+    }).join('');
+    return `<div class="lw-card">
+      <div class="lw-head"><span class="lw-wid">Worker #${w.id}</span><span class="lw-ok">ok ${w.ok||0}${w.hit?` · ★${w.hit}`:''}</span></div>
+      <div class="lw-lines">${lns || '<div class="lw-ln">...</div>'}</div>
+    </div>`;
+  }).join('');
+}
+async function _xgRefreshJobOnce(jid){
+  if (!jid) return null;
+  const woff = _xgLwPage * _LW_PER_PAGE;
+  const j = await API.get(`/api/job?id=${encodeURIComponent(jid)}&woffset=${woff}&wlimit=${_LW_PER_PAGE}`).catch(() => null);
+  if (!j) return null;
+  const p = j.progress || {};
+  const jpt = document.getElementById('xg-jprog-txt');
+  if (jpt){
+    const done = p.done || 0, tot = p.total || 0;
+    jpt.textContent = tot ? `${done.toLocaleString()}/${tot.toLocaleString()} · ★ HIT ${p.hits||0} · ${j.state||'running'}` : (j.state || 'running');
+  }
+  renderXgLiveWorkers(j);
+  return j;
+}
+function _xgStartPoll(jid, fallbackTotal, startedAt){
   if (_xgPollTimer) clearInterval(_xgPollTimer);
+  const st = document.getElementById('xg-status');
   _xgPollTimer = setInterval(async () => {
-    const j = await API.get('/api/job?id=' + jid).catch(() => null);
-    await loadXmlGacha();
+    const [j] = await Promise.all([_xgRefreshJobOnce(jid), loadXmlGacha()]);
     if (!j) return;
     const p = j.progress || {};
-    const done = p.done || 0, tot = p.total || r.started;
+    const done = p.done || 0, tot = p.total || fallbackTotal || 0;
     const sec = Math.max(1, (Date.now() - startedAt) / 1000);
     const rate = (done / sec * 60).toFixed(1);
     const pr = document.getElementById('xg-prog-rate');
@@ -4941,6 +5074,11 @@ async function loadXmlGacha(){
     _xgStats = d.stats || null;
     const sig = `${_xgTotal}|${_xgFilteredTotal}|${_xgPage}|${JSON.stringify(_xgStats||{})}|` + next.map(r => `${r.id}:${r.status}:${r.rounds}:${(r.matched||[]).length}`).slice(0, 60).join(',');
     XG_ROWS = next;
+    if (d.active_job_id && d.active_job_id !== _xgJobId){
+      _xgJobId = d.active_job_id;
+      _xgRefreshJobOnce(_xgJobId);
+      if (!_xgPollTimer) _xgStartPoll(_xgJobId, _xgTotal, Date.now());
+    }
     if (sig !== _xgSig){
       _xgSig = sig;
       renderXmlGacha();
