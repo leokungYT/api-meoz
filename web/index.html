@@ -1802,10 +1802,10 @@
             </select>
           </div>
           <div style="flex:1;min-width:160px">
-            <label title="เลือกสุ่มต่อ = เจอ HIT แล้วยังสุ่มต่อจนทรัพย์หมด (หาคู่/หาเทพเพิ่ม)">โหมดหาคู่เทพ</label>
-            <select id="xg-keep-rolling">
-              <option value="0" selected>หยุดทันทีเมื่อเจอเป้า (หรือไปตู้รอง)</option>
-              <option value="1">สุ่มต่อจนหมด (หาเทพเพิ่ม)</option>
+            <label title="เลือกไปตู้ถัดไป = เจอเป้าตู้หลักแล้วไปสุ่มตู้รองต่อ | สุ่มซ้ำตู้แรก = สุ่มตู้หลักจนทรัพย์หมด">โหมดหาคู่เทพ</label>
+            <select id="xg-keep-rolling" onchange="xgRenderPickedBanners()">
+              <option value="0" selected>เอาตัวแล้วไปตู้ถัดไป (ตามดาว ★ แต่ละตู้)</option>
+              <option value="1">สุ่มซ้ำตู้แรกจนทรัพย์หมด (ไม่ข้ามไปตู้รอง)</option>
             </select>
           </div>
         </div>
@@ -3459,6 +3459,7 @@ function settingsHydrate(){
       else el.value = dump[id];
     });
   }catch(e){}
+  if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
 }
 function settingsWire(){
   RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS, PV_IDS).forEach(id=>{
@@ -4795,17 +4796,30 @@ function xgRenderPickedBanners(){
     box.innerHTML = '<span class="muted">(ยังไม่ได้เลือกตู้ — กดปุ่ม "เลือก / แก้ตู้กาชา" ด้านขวา เพื่อเลือกตู้ที่จะสุ่ม)</span>';
     return;
   }
-  box.innerHTML = list.map((it, i) => {
+  const keepEl = document.getElementById('xg-keep-rolling');
+  const forceAll = keepEl && keepEl.value === '1';
+  const warnHtml = (forceAll && list.length > 1)
+    ? '<div style="margin-bottom:6px;padding:6px 8px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;font-size:11.5px">⚠ โหมดหาคู่เทพถูกตั้งเป็น <b>"สุ่มซ้ำตู้แรกจนทรัพย์หมด"</b> — ถ้าอยากให้เจอเป้าแล้วไปตู้รอง ให้เปลี่ยนเป็น <b>"เอาตัวแล้วไปตู้ถัดไป"</b></div>'
+    : '';
+  box.innerHTML = warnHtml + list.map((it, i) => {
     const g = it.g || {};
     const role = i === 0 ? 'ตู้หลัก' : `ตู้รอง ${i}`;
     const dead = _isBannerExpired(g);
     const bg = dead ? '#dc2626' : (i === 0 ? '#2563eb' : '#64748b');
     const cost = g.ticket ? `🎫 ${g.ticket}` : (g.ruby ? `💎 ${g.ruby}` : '');
     const deadBadge = dead ? ' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ หมดอายุ/ปิดแล้ว (ข้ามอัตโนมัติ)</span>' : '';
-    return `<div style="display:flex;align-items:center;gap:6px;margin:4px 0">
+    const isStar = !forceAll && (it.star !== false);
+    const starBadge = `<span class="pill" style="font-size:10px;padding:1px 6px;${isStar ? 'background:#fef3c7;color:#b45309' : 'background:#f1f5f9;color:#475569'}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</span>`;
+    const bt = Array.isArray(it.targets) ? it.targets.filter(Boolean) : [];
+    const feat = Array.isArray(g.featured) ? g.featured.map(x => String(x || '').toLowerCase()) : [];
+    const swapWarn = (bt.length && feat.length && !bt.some(c => feat.some(f => f.includes(String(c).toLowerCase()) || String(c).toLowerCase().includes(f))))
+      ? ' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ เป้าประจำตู้นี้ไม่อยู่ในหน้าตู้ (เช็คว่าสลับตู้ไหม)</span>'
+      : '';
+    const btHtml = bt.length ? ` <span class="muted" style="font-size:11px">· 🎯 ${_escHtml(bt.join(','))}</span>` : '';
+    return `<div style="display:flex;align-items:center;gap:6px;margin:4px 0;flex-wrap:wrap">
       <span class="pill" style="background:${bg};color:#fff;font-size:11px">${role}</span>
-      <b>${_escHtml(g.name || g.groupId || '?')}</b>${deadBadge}
-      <span class="muted" style="font-size:11px">${_escHtml(g.groupId || '')} / ${_escHtml(g.gachaId || '')} · x${g.count || 1} · ${cost}</span>
+      <b>${_escHtml(g.name || g.groupId || '?')}</b>${deadBadge}${starBadge}${swapWarn}
+      <span class="muted" style="font-size:11px">${_escHtml(g.groupId || '')} / ${_escHtml(g.gachaId || '')} · x${g.count || 1} · ${cost}</span>${btHtml}
     </div>`;
   }).join('');
 }
