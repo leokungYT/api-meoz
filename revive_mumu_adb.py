@@ -59,6 +59,7 @@ PIC_AUTHFAIL = os.path.join(ROOT, "bin", "pic", "authfail.png")
 PIC_APPLE4 = os.path.join(ROOT, "bin", "pic", "apple_th4.png")
 PIC_SALE = os.path.join(ROOT, "bin", "pic", "sale.png")
 PIC_CHECK = os.path.join(ROOT, "bin", "pic", "check.png")
+PIC_RETRY = os.path.join(ROOT, "bin", "pic", "retry.png")
 PIC_UNKNOWN = os.path.join(ROOT, "bin", "pic", "unknow_error.png")
 
 _DISMISS_PICS = (
@@ -782,7 +783,7 @@ def _process_one_on_mumu(
             continue
 
         # Black-screen watchdog (LGR/login.py black_screen_timeout)
-        if int(black_screen_timeout or 0) > 0 and float(np.mean(img)) < 8.0:
+        if int(black_screen_timeout or 0) > 0 and float(np.mean(img)) < 5.0:
             if black_since is None:
                 black_since = time.monotonic()
             elif time.monotonic() - black_since >= int(black_screen_timeout):
@@ -823,7 +824,9 @@ def _process_one_on_mumu(
             os.path.isfile(PIC_APPLE4) and ImgSearchADB(img, PIC_APPLE4, 0.85)
         )
         is_unknown = os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)
-        is_check = os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)
+        is_check = (os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)) or (
+            os.path.isfile(PIC_RETRY) and ImgSearchADB(img, PIC_RETRY, 0.85)
+        )
         is_net = bool(is_unknown or is_check)
 
         if is_auth:
@@ -846,41 +849,42 @@ def _process_one_on_mumu(
             if auth_fails >= 3:
                 return False, "MuMu แจ้ง authfail (session 401 บนเครื่อง)"
 
-        if is_net and net_swaps < max_swaps:
+        if is_unknown:
+            if net_swaps >= max_swaps:
+                return False, f"เกมขึ้น Unknown error เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
             net_swaps += 1
-            err_tag = "Unknown error" if is_unknown else "ปัญหาเน็ต"
             if not direct_only and (proxy_pool or _pb_enabled()):
-                _emit(f"[{serial}] 🔄 {short}: เจอ {err_tag} — สลับ Proxy แล้วลองใหม่ ({net_swaps}/{max_swaps})")
+                _emit(f"[{serial}] 🔄 {short}: เจอ Unknown error — สลับ Proxy แล้วรีเกม ({net_swaps}/{max_swaps})")
                 _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
             else:
-                _emit(f"[{serial}] ⚠️ {short}: เจอ {err_tag} — กดตกลง/รีเกม ({net_swaps}/{max_swaps})")
-            if is_unknown:
-                ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
-                if ok_pos:
-                    _tap(serial, ok_pos[0][0], ok_pos[0][1])
-                else:
-                    _tap(serial, 476, 356)
-                time.sleep(0.8)
-                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
-                time.sleep(0.6)
-                _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+                _emit(f"[{serial}] ⚠️ {short}: เจอ Unknown error — กด OK แล้วรีเกม ({net_swaps}/{max_swaps})")
+            ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
+            if ok_pos:
+                _tap(serial, ok_pos[0][0], ok_pos[0][1])
             else:
-                ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
-                if ok_pos:
-                    _tap(serial, ok_pos[0][0], ok_pos[0][1])
-                else:
-                    _tap(serial, is_check[0][0], is_check[0][1])
-                # Force-stop on repeated check/fixnet so native libgame.so drops dead TCP sockets onto new proxy
-                if not direct_only and net_swaps >= 2:
-                    time.sleep(0.6)
-                    _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
-                    time.sleep(0.6)
-                    _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+                _tap(serial, 476, 356)
+            time.sleep(0.8)
+            _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+            time.sleep(0.6)
+            _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+            black_since = None
             idle_stuck_since = None
             time.sleep(2.0)
             continue
-        elif is_net and net_swaps >= max_swaps:
-            return False, f"เกมติดเน็ต/{'Unknown error' if is_unknown else 'check'} เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
+
+        if is_check:
+            # Never force-stop on CHECK/RETRY/Refresh — swap proxy cleanly and tap button directly
+            if not direct_only and net_swaps < max_swaps and (proxy_pool or _pb_enabled()):
+                net_swaps += 1
+                _emit(f"[{serial}] 🔄 {short}: เจอ ปัญหาเน็ต — สลับ Proxy แล้วกดรีเฟรช ({net_swaps}/{max_swaps})")
+                _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
+            else:
+                _emit(f"[{serial}] ↻ {short}: กด Refresh/Check ลองเชื่อมต่อใหม่")
+            _tap(serial, is_check[0][0], is_check[0][1])
+            black_since = None
+            idle_stuck_since = None
+            time.sleep(2.0)
+            continue
 
         # Dismiss LINE GAME Terms of Use (checkboxes + scroll + Agree) + normal popups
         clicked = False
