@@ -1713,9 +1713,42 @@
       <button class="small ghost" style="margin:0" onclick="closeProxyModal()">✕</button>
     </div>
     <div class="mbody">
+      <div style="border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;background:#f8fafc;margin-bottom:10px">
+        <div style="font-weight:700;font-size:13px;margin-bottom:6px">⚡ Webshare Backbone (กรอก Username + Password สร้าง Proxy 1..1000 อัตโนมัติ)</div>
+        <div class="row" style="margin-bottom:6px;gap:8px">
+          <div style="flex:1;min-width:140px">
+            <label style="font-size:11px">Username (ตัด -1/-rotate ให้อัตโนมัติ)</label>
+            <input type="text" id="px-ws-user" placeholder="เช่น leonardxz" style="width:100%">
+          </div>
+          <div style="flex:1;min-width:150px">
+            <label style="font-size:11px">Password</label>
+            <div style="display:flex;gap:4px">
+              <input type="password" id="px-ws-pass" placeholder="password" style="flex:1">
+              <button type="button" class="small ghost" style="margin:0;padding:4px 8px" onclick="var i=document.getElementById('px-ws-pass');i.type=i.type==='password'?'text':'password'">👁</button>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="gap:8px;align-items:flex-end">
+          <div style="width:82px"><label style="font-size:11px">IP เริ่ม</label><input type="number" id="px-ws-start" value="1" min="1" max="99999" style="width:100%"></div>
+          <div style="width:90px"><label style="font-size:11px">จำนวน IP</label><input type="number" id="px-ws-count" value="1000" min="1" max="5000" style="width:100%"></div>
+          <div style="flex:1;min-width:140px">
+            <label style="font-size:11px">พอร์ต</label>
+            <select id="px-ws-port" style="width:100%">
+              <option value="0" selected>Auto (3128 / 9999 / 80)</option>
+              <option value="3128">3128 (Backbone แนะนำ)</option>
+              <option value="9999">9999 (Rotating)</option>
+              <option value="80">80 (HTTP Standard)</option>
+              <option value="443">443 (HTTPS Tunnel)</option>
+            </select>
+          </div>
+          <button type="button" class="small ghost" style="margin:0" onclick="testWebshareModal()">🔍 ทดสอบ Webshare</button>
+          <button type="button" class="small ok" style="margin:0;background:#16a34a;color:#fff" onclick="applyWebshareModal()">⚡ ใช้ Webshare 1..1000</button>
+        </div>
+      </div>
+
       <div class="row" style="margin-bottom:8px">
         <div>
-          <label>Protocol (สำหรับบรรทัดที่ไม่มี http:// หรือ socks5://)</label>
+          <label>Protocol (สำหรับรายการที่วางเอง)</label>
           <select id="px-proto">
             <option value="http" selected>HTTP</option>
             <option value="socks5">SOCKS5</option>
@@ -1729,8 +1762,8 @@
           </select>
         </div>
       </div>
-      <label>วางรายการ Proxy (1 บรรทัดต่อ 1 proxy)</label>
-      <textarea id="px-text" rows="10" style="width:100%;font-family:monospace;font-size:12px"
+      <label>รายการ Proxy (1 บรรทัดต่อ 1 proxy — กด "⚡ ใช้ Webshare 1..1000" หรือวางเอง)</label>
+      <textarea id="px-text" rows="7" style="width:100%;font-family:monospace;font-size:12px"
         placeholder="รองรับทุกรูปแบบ เช่น:&#10;user:pass@ip:port (เช่น nmxyfxclydrjw:267Vn5mZv46qN5Pb@eu.nettify.xyz:8080)&#10;ip:port:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port&#10;ip:port"></textarea>
       <div id="px-status" class="muted" style="font-size:12px;margin-top:6px"></div>
     </div>
@@ -3495,10 +3528,60 @@ async function loadProxyModal(){
     if (ta) ta.value = r.text || '';
     const tgt = document.getElementById('px-target');
     if (tgt && r.target) tgt.value = r.target;
+    if (document.getElementById('px-ws-user')) document.getElementById('px-ws-user').value = r.username || '';
+    if (document.getElementById('px-ws-pass')) document.getElementById('px-ws-pass').value = r.password || '';
+    if (document.getElementById('px-ws-start')) document.getElementById('px-ws-start').value = r.ip_start || 1;
+    if (document.getElementById('px-ws-count')) document.getElementById('px-ws-count').value = r.ip_count || 1000;
+    if (document.getElementById('px-ws-port')) document.getElementById('px-ws-port').value = String(r.ws_port || 0);
     if (badge) badge.textContent = `${r.kind || 'none'} · ${r.entries || 0} รายการ`;
     if (st) st.textContent = r.entries ? `กำลังใช้งาน ${r.entries} รายการ จาก ${r.source}` : 'ยังไม่มี proxy ในรายการ';
   }catch(e){
     if (st) st.textContent = 'โหลดไม่สำเร็จ: ' + (e.message || e);
+  }
+}
+function _wsModalPayload(){
+  return {
+    username: document.getElementById('px-ws-user')?.value || '',
+    password: document.getElementById('px-ws-pass')?.value || '',
+    ip_start: parseInt(document.getElementById('px-ws-start')?.value || '1', 10) || 1,
+    ip_count: parseInt(document.getElementById('px-ws-count')?.value || '1000', 10) || 1000,
+    ws_port: parseInt(document.getElementById('px-ws-port')?.value || '0', 10) || 0,
+  };
+}
+async function testWebshareModal(){
+  const st = document.getElementById('px-status');
+  if (st) st.textContent = '⏳ กำลังทดสอบ Webshare Backbone (3128 / 9999 / 80)...';
+  try{
+    const r = await API.post('/api/proxy/test', {mode:'webshare', ..._wsModalPayload()});
+    if (!r || !r.ok){
+      if (st) st.textContent = '❌ ' + ((r && r.err) || 'ทดสอบไม่สำเร็จ');
+      return;
+    }
+    const alive = r.alive || 0, total = r.total || 0;
+    if (st) st.textContent = alive > 0
+      ? `✅ Webshare พร้อมใช้งาน! IP: ${(r.ips||[]).join(', ')} (${r.best_ms||0}ms · พอร์ต ${r.best_port||'-'})`
+      : (r.hint || `❌ ทดสอบไม่ผ่าน (0/${total}) — ตรวจสอบ Username/Password`);
+  }catch(e){
+    if (st) st.textContent = '❌ ' + (e.message || e);
+  }
+}
+async function applyWebshareModal(){
+  const st = document.getElementById('px-status');
+  const target = document.getElementById('px-target')?.value || 'chan-proxy';
+  if (st) st.textContent = '⚡ กำลังสร้างรายการ Webshare IP และบันทึก...';
+  try{
+    const r = await API.post('/api/proxy', {mode:'webshare', target, ..._wsModalPayload()});
+    if (r && r.ok){
+      if (r.text && document.getElementById('px-text')) document.getElementById('px-text').value = r.text;
+      await refreshProxyPill();
+      const badge = document.getElementById('px-modal-badge');
+      if (badge) badge.textContent = `${r.kind || 'none'} · ${r.entries || 0} รายการ`;
+      if (st) st.textContent = `✅ ใช้ Webshare สำเร็จ ${r.saved_count || 0} IP (${r.source}) — พร้อมใช้งานทันที`;
+    } else if (st){
+      st.textContent = '❌ ' + ((r && r.err) || 'สร้าง Webshare ไม่สำเร็จ');
+    }
+  }catch(e){
+    if (st) st.textContent = '❌ ' + (e.message || e);
   }
 }
 async function saveProxyModal(){
@@ -3508,7 +3591,7 @@ async function saveProxyModal(){
   const target = document.getElementById('px-target')?.value || 'chan-proxy';
   if (st) st.textContent = 'กำลังบันทึก...';
   try{
-    const r = await API.post('/api/proxy', {text, protocol, target});
+    const r = await API.post('/api/proxy', {text, protocol, target, ..._wsModalPayload()});
     if (r && r.ok){
       await refreshProxyPill();
       const badge = document.getElementById('px-modal-badge');

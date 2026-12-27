@@ -250,6 +250,93 @@ def _save_proxy_text(raw_text: str, protocol: str = "http", target: str = "chan-
     return st
 
 
+def _read_webshare_cfg() -> dict:
+    try:
+        import revive_mumu_adb as _mumu
+        lc = _mumu.load_mumu_login_config()
+        return {
+            "username": str(lc.get("username") or ""),
+            "password": str(lc.get("password") or ""),
+            "ip_start": int(lc.get("ip_start") or 1),
+            "ip_count": int(lc.get("ip_count") or 1000),
+            "ws_port": int(lc.get("ws_port") or 0),
+        }
+    except Exception:
+        return {"username": "", "password": "", "ip_start": 1, "ip_count": 1000, "ws_port": 0}
+
+
+def _handle_proxy_post(body: dict) -> dict:
+    import revive_mumu_adb as _mumu
+    mode = str(body.get("mode") or "").strip().lower()
+    raw_text = str(body.get("text") or "")
+    protocol = str(body.get("protocol") or "http")
+    target = str(body.get("target") or "chan-proxy")
+    if mode == "webshare" or any(k in body for k in ("username", "password")):
+        u = _mumu.clean_webshare_base_user(str(body.get("username") or ""))
+        pw = str(body.get("password") or "").strip()
+        ip_start = max(1, int(body.get("ip_start") or 1))
+        ip_count = max(1, min(5000, int(body.get("ip_count") or 1000)))
+        ws_port = int(body.get("ws_port") or 0)
+        _mumu.save_mumu_login_config({
+            "username": u,
+            "password": pw,
+            "ip_start": ip_start,
+            "ip_count": ip_count,
+            "ws_port": ws_port,
+        })
+        if mode == "webshare":
+            if not u or not pw:
+                return {"ok": False, "err": "กรุณากรอก Username และ Password ของ Webshare ก่อน"}
+            norm_text, nu, npw, cnt = _mumu.build_proxy_pool_text("", u, pw, ip_start, ip_count, ws_port)
+            if not cnt:
+                return {"ok": False, "err": "สร้างรายการ Webshare IP ไม่สำเร็จ (ตรวจสอบ Username/Password หรืออินเทอร์เน็ต)"}
+            raw_text = norm_text
+            protocol = "http"
+    out = _save_proxy_text(raw_text, protocol=protocol, target=target)
+    out.update(_read_webshare_cfg())
+    out["text"] = raw_text if mode == "webshare" else None
+    return out
+
+
+def _handle_proxy_test_post(body: dict) -> dict:
+    import revive_mumu_adb as _mumu
+    from src.automation import proxy_bridge as _pb
+    u = _mumu.clean_webshare_base_user(str(body.get("username") or ""))
+    pw = str(body.get("password") or "").strip()
+    ip_start = max(1, int(body.get("ip_start") or 1))
+    ws_port = int(body.get("ws_port") or 0)
+    custom_text = str(body.get("text") or "")
+    valid_custom = [
+        ln.strip() for ln in custom_text.splitlines()
+        if ln.strip() and _pb.parse_proxy_line(ln.strip()) is not None
+    ] if str(body.get("mode") or "") != "webshare" else []
+    best_port = ws_port
+    if u and pw and (str(body.get("mode") or "") == "webshare" or not valid_custom):
+        best_port = ws_port if ws_port > 0 else _mumu.pick_best_webshare_port(u, pw, ip_index=ip_start)
+        sample_lines = _mumu.build_webshare_backbone_lines(u, pw, ip_start=ip_start, ip_count=1, port=best_port)
+        specs = _pb.parse_proxy_list("\n".join(sample_lines))
+    elif valid_custom:
+        specs = _pb.parse_proxy_list("\n".join(valid_custom[:5]))[:5]
+    else:
+        return {"ok": False, "err": "กรุณากรอก Username และ Password หรือวางรายการ Proxy ก่อน"}
+    results = _pb.test_proxy_list(specs, max_workers=min(5, len(specs)))
+    ok_res = [r for r in results if r.get("ok")]
+    ips = [str(r.get("ip") or "") for r in ok_res[:3] if r.get("ip")]
+    best_ms = min([int(r.get("latency_ms") or 0) for r in ok_res], default=0)
+    if not best_port and ok_res and specs:
+        best_port = specs[0].port
+    hint = ""
+    if not ok_res:
+        for r in results:
+            if "407" in str(r.get("error") or ""):
+                hint = "❌ Webshare ปฏิเสธ (407): ตรวจสอบ Username/Password หรือช่วง IP (-1..1000)"
+                break
+    return {
+        "ok": True, "alive": len(ok_res), "total": len(results),
+        "ips": ips, "best_ms": best_ms, "best_port": best_port, "hint": hint,
+    }
+
+
 def _proxy_status():
     """Snapshot of the active proxy source for the UI badge."""
     path, kind = _resolve_proxy_source()
@@ -7313,6 +7400,7 @@ class Handler(BaseHTTPRequestHandler):
             st["ok"] = True
             st["text"] = txt
             st["target"] = tgt
+            st.update(_read_webshare_cfg())
             self._send(200, _json(st)); return
 
         if path == "/api/jobs":
@@ -7845,12 +7933,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/proxy":
             try:
-                out = _save_proxy_text(
-                    str(body.get("text") or ""),
-                    protocol=str(body.get("protocol") or "http"),
-                    target=str(body.get("target") or "chan-proxy"),
-                )
-                self._send(200, _json(out))
+                self._send(200, _json(_handle_proxy_post(body)))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/proxy/test":
+            try:
+                self._send(200, _json(_handle_proxy_test_post(body)))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             return
@@ -9304,12 +9394,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/proxy":
             try:
-                out = _save_proxy_text(
-                    str(body.get("text") or ""),
-                    protocol=str(body.get("protocol") or "http"),
-                    target=str(body.get("target") or "chan-proxy"),
-                )
-                self._send(200, _json(out))
+                self._send(200, _json(_handle_proxy_post(body)))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
+            return
+
+        if path == "/api/proxy/test":
+            try:
+                self._send(200, _json(_handle_proxy_test_post(body)))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             return
