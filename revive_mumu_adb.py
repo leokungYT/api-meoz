@@ -81,8 +81,20 @@ def _adb(serial: Optional[str], args: List[str], timeout: float = 20.0) -> subpr
     return subprocess.run(cmd, capture_output=True, timeout=timeout, startupinfo=_nowin())
 
 
+def _serial_sort_key(serial: str) -> tuple:
+    m = re.match(r"^127\.0\.0\.1:(\d+)$", serial)
+    if m:
+        p = int(m.group(1))
+        if p >= 16384 and (p - 16384) % 32 == 0:
+            return (0, p)
+        return (1, p)
+    if serial.startswith("127.0.0.1:"):
+        return (2, 0)
+    return (3, 0)
+
+
 def discover_mumu_devices() -> List[str]:
-    """Find and connect running MuMu 12 ADB devices (`127.0.0.1:16384+`)."""
+    """Find and connect running MuMu 12 ADB devices (`127.0.0.1:16384+`), deduplicated by boot_id."""
     ports: List[int] = []
     try:
         out = subprocess.check_output("netstat -an -p tcp", shell=True, text=True, timeout=5, startupinfo=_nowin())
@@ -98,16 +110,34 @@ def discover_mumu_devices() -> List[str]:
         except Exception:
             pass
 
-    online: List[str] = []
+    candidates: List[str] = []
     try:
         res = _adb(None, ["devices"], timeout=5.0)
         txt = res.stdout.decode("utf-8", "replace")
         for line in txt.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device" and "7555" not in parts[0]:
-                online.append(parts[0])
+            if len(parts) >= 2 and parts[1] == "device" and "7555" not in parts[0] and ":5555" not in parts[0]:
+                candidates.append(parts[0])
     except Exception:
         pass
+
+    # MuMu exposes aliases like 127.0.0.1:16416 + 127.0.0.1:5557 + emulator-5556 for one VM.
+    # Keep one canonical serial per Android boot_id, preferring 127.0.0.1:16384+ ports.
+    seen_boots: set = set()
+    online: List[str] = []
+    for serial in sorted(set(candidates), key=_serial_sort_key):
+        boot_id = ""
+        try:
+            br = _adb(serial, ["shell", "cat /proc/sys/kernel/random/boot_id"], timeout=4.0)
+            if br.returncode == 0:
+                boot_id = br.stdout.decode("utf-8", "replace").strip()
+        except Exception:
+            boot_id = ""
+        if boot_id:
+            if boot_id in seen_boots:
+                continue
+            seen_boots.add(boot_id)
+        online.append(serial)
     return online
 
 
@@ -155,13 +185,31 @@ def _pull_xml(serial: str, local_dest: str) -> bool:
         return False
 
 
-def _rotate_mumu_proxy(serial: str, reason: str, proxy_pool: List[str], idx_ref: List[int]) -> None:
-    """Rotate MuMu proxy via proxy_bridge (if enabled), ExpressVPN, or plain HTTP proxy fallback."""
+def _clear_mumu_proxy(serial: str) -> None:
+    """Remove any stale Android http_proxy setting so direct connections work when proxy is off."""
+    try:
+        _adb(
+            serial,
+            ["shell", "settings put global http_proxy :0; settings delete global http_proxy; settings delete global global_http_proxy_host; settings delete global global_http_proxy_port"],
+            timeout=5.0,
+        )
+    except Exception:
+        pass
+
+
+def _rotate_mumu_proxy(serial: str, reason: str, proxy_pool: List[str], idx_ref: List[int], log_fn=None) -> None:
+    """Rotate MuMu proxy via proxy_bridge (if enabled), ExpressVPN, plain HTTP proxy, or clear when disabled."""
+    def _emit(m: str) -> None:
+        if log_fn is not None:
+            log_fn(m)
+        else:
+            print(m, flush=True)
+
     if _pb_enabled():
         try:
             chosen = _pb_rotate(serial, reason=reason, force=True)
             if chosen:
-                print(f"[{serial}] 🌐 ProxyBridge -> {chosen}", flush=True)
+                _emit(f"[{serial}] 🌐 ProxyBridge -> {chosen}")
                 return
         except Exception:
             pass
@@ -173,12 +221,15 @@ def _rotate_mumu_proxy(serial: str, reason: str, proxy_pool: List[str], idx_ref:
         hp = pick.split("://", 1)[-1].strip("/")
         try:
             _adb(serial, ["shell", "settings", "put", "global", "http_proxy", hp], timeout=5.0)
-            print(f"[{serial}] 🌐 ADB http_proxy -> {hp}", flush=True)
+            _emit(f"[{serial}] 🌐 ADB http_proxy -> {hp}")
             return
         except Exception:
             pass
     if web_app.VPN_CLI:
         web_app._rotate_ip(f"mumu_revive:{serial}:{reason}")
+        return
+    if not _pb_enabled():
+        _clear_mumu_proxy(serial)
 
 
 def _verify_api_snapshot(xml_path: str, proxy_bal) -> Tuple[str, int, int]:
@@ -248,7 +299,7 @@ def _process_one_on_mumu(
     short = orig_name[:34]
     _emit(f"[{serial}] ▶ เข้าเกม: {short}")
     _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
-    _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx)
+    _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx, log_fn=log_fn)
 
     if not _push_xml(serial, item_path):
         return False, "adb push/su shared_prefs ไม่สำเร็จ"
@@ -283,9 +334,9 @@ def _process_one_on_mumu(
         is_auth = (os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(img, PIC_AUTHFAIL, 0.85)) or (
             os.path.isfile(PIC_APPLE4) and ImgSearchADB(img, PIC_APPLE4, 0.85)
         )
-        is_net = (os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)) or (
-            os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)
-        )
+        is_unknown = os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)
+        is_check = os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)
+        is_net = bool(is_unknown or is_check)
 
         if is_auth:
             auth_fails += 1
@@ -296,7 +347,7 @@ def _process_one_on_mumu(
                 continue
             if net_swaps < 1 and proxy_pool:
                 net_swaps += 1
-                _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx)
+                _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx, log_fn=log_fn)
                 pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.85)
                 if pos:
                     _tap(serial, pos[0][0], pos[0][1])
@@ -309,15 +360,32 @@ def _process_one_on_mumu(
 
         if is_net and net_swaps < 3:
             net_swaps += 1
-            _emit(f"[{serial}] 🔄 {short}: เจอปัญหาเน็ต — สลับ Proxy แล้วกดลองใหม่ ({net_swaps}/3)")
-            _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx)
-            for p_net in (PIC_CHECK, PIC_UNKNOWN):
-                pos = ImgSearchADB(img, p_net, 0.85) if os.path.isfile(p_net) else []
-                if pos:
-                    _tap(serial, pos[0][0], pos[0][1])
-                    break
+            err_tag = "Unknown error" if is_unknown else "ปัญหาเน็ต"
+            if proxy_pool or _pb_enabled():
+                _emit(f"[{serial}] 🔄 {short}: เจอ {err_tag} — สลับ Proxy แล้วลองใหม่ ({net_swaps}/3)")
+                _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
+            else:
+                _emit(f"[{serial}] ⚠️ {short}: เจอ {err_tag} — กดตกลง/รีเกม ({net_swaps}/3)")
+            if is_unknown:
+                ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
+                if ok_pos:
+                    _tap(serial, ok_pos[0][0], ok_pos[0][1])
+                else:
+                    _tap(serial, 476, 356)
+                time.sleep(1.0)
+                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+                time.sleep(0.8)
+                _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+            else:
+                ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
+                if ok_pos:
+                    _tap(serial, ok_pos[0][0], ok_pos[0][1])
+                else:
+                    _tap(serial, is_check[0][0], is_check[0][1])
             time.sleep(2.0)
             continue
+        elif is_unknown and net_swaps >= 3:
+            return False, "เกมขึ้น Unknown error เกิน 3 ครั้ง (เช็กเน็ต/Proxy)"
 
         # Dismiss normal popups / TOS / download dialog
         clicked = False

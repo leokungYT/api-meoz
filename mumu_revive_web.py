@@ -49,6 +49,10 @@ def _log(msg: str) -> None:
         _LOGS.append(line)
         if len(_LOGS) > 400:
             del _LOGS[: len(_LOGS) - 400]
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
 
 
 def _read_proxy_state() -> dict:
@@ -205,7 +209,10 @@ _HTML = r"""<!doctype html>
         <textarea id="px-txt" rows="4" placeholder="วาง Proxy 1 บรรทัดต่อ 1 ตัว เช่น:&#10;123.45.67.89:8080&#10;123.45.67.89:8080:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port"></textarea>
         <div class="row" style="margin-top:8px;justify-content:space-between">
           <span class="muted" id="px-msg">รองรับ http / https / socks5 (มี user:pass ก็ใช้ได้)</span>
-          <button class="ghost" onclick="saveProxy()">💾 บันทึก Proxy</button>
+          <div class="row" style="gap:6px">
+            <button class="ghost" onclick="testProxy()">🧪 ทดสอบ Proxy</button>
+            <button class="ghost" onclick="saveProxy()">💾 บันทึก Proxy</button>
+          </div>
         </div>
       </div>
 
@@ -302,8 +309,18 @@ async function loadProxy(){
 }
 async function saveProxy(){
   const r = await API.post('/api/proxy', {text: document.getElementById('px-txt').value, enabled: document.getElementById('px-on').checked});
-  document.getElementById('px-msg').textContent = r.ok ? `💾 บันทึกแล้ว (${r.count||0} IP)` : ('❌ ' + r.err);
+  document.getElementById('px-msg').textContent = r.ok ? `💾 บันทึกแล้ว (${r.count||0} IP · ${r.enabled?'เปิด':'ปิด'})` : ('❌ ' + r.err);
   loadProxy();
+}
+async function testProxy(){
+  document.getElementById('px-msg').textContent = '⏳ กำลังทดสอบ Proxy...';
+  const r = await API.post('/api/proxy/test', {text: document.getElementById('px-txt').value});
+  if (!r.ok){ document.getElementById('px-msg').textContent = '❌ ' + (r.err||'ทดสอบไม่สำเร็จ'); return; }
+  const alive = r.alive||0, total = r.total||0;
+  document.getElementById('px-msg').textContent = alive > 0
+    ? `✅ ใช้งานได้ ${alive}/${total} IP (${(r.ips||[]).join(', ')})`
+    : `❌ Proxy ตาย/หมดโควต้าทั้งหมด (0/${total}) — กรุณาเปลี่ยน Proxy หรือปิดสวิตช์ Proxy`;
+  document.getElementById('px-msg').style.color = alive > 0 ? '#16a34a' : '#dc2626';
 }
 async function refreshDevices(){
   const d = await API.get('/api/devices');
@@ -482,8 +499,29 @@ class Handler(BaseHTTPRequestHandler):
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=text)
                 if enabled:
                     proxy_bridge.start_proxy_watchdog(interval=15)
+                else:
+                    for s in mumu.discover_mumu_devices():
+                        mumu._clear_mumu_proxy(s)
                 st = _read_proxy_state()
                 self._send(200, json.dumps({"ok": True, **st}).encode("utf-8"))
+            except Exception as exc:
+                self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
+            return
+
+        if p == "/api/proxy/test":
+            text = str(body.get("text") or "")
+            try:
+                specs = proxy_bridge.parse_proxy_list(text)
+                if not specs:
+                    self._send(200, json.dumps({"ok": False, "err": "ยังไม่มี Proxy ในช่อง"}).encode("utf-8"))
+                    return
+                results = proxy_bridge.test_proxy_list(specs, max_workers=min(8, len(specs)))
+                ok_res = [r for r in results if r.get("ok")]
+                ips = [str(r.get("ip") or "") for r in ok_res[:3] if r.get("ip")]
+                for r in results:
+                    st_lbl = f"✅ {r.get('ip')} ({r.get('latency_ms')}ms)" if r.get("ok") else f"❌ {r.get('error') or 'fail'}"
+                    _log(f"[ProxyTest] {r.get('proxy')}: {st_lbl}")
+                self._send(200, json.dumps({"ok": True, "alive": len(ok_res), "total": len(results), "ips": ips, "results": results}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
             return
@@ -563,10 +601,27 @@ class Handler(BaseHTTPRequestHandler):
                 src_p, _ = web_app._resolve_proxy_source()
                 if src_p and os.path.isfile(src_p):
                     px_pool = runner.load_proxy_pool(src_p)
+                if not px_pool:
+                    _log("⚠️ เปิดใช้ Proxy อยู่แต่ยังไม่มี Proxy ในรายการ — จะล้าง Proxy บน MuMu แล้วเข้าตรง")
+            else:
+                for s in devs:
+                    mumu._clear_mumu_proxy(s)
             px_bal = web_app._ProxyBalancer(px_pool, cooldown_sec=10.0) if px_pool else None
             _log(f"🚀 เริ่มเข้าเกม MuMu {len(targets)} ไฟล์ บน {len(devs)} จอ ({', '.join(devs)})")
 
             def _batch():
+                if px_state["enabled"] and px_pool:
+                    try:
+                        specs = proxy_bridge.parse_proxy_list(px_state.get("text") or "")
+                        if specs:
+                            chk = proxy_bridge.test_proxy_list(specs[:6], max_workers=min(6, len(specs)))
+                            alive = sum(1 for r in chk if r.get("ok"))
+                            if alive == 0:
+                                _log("❌ คำเตือน: Proxy ทุกตัวในช่องทดสอบไม่ผ่าน (อาจหมดโควต้า/ตาย) — เกมอาจขึ้น Unknown error (ปิด Proxy หรือเปลี่ยน IP ใหม่)")
+                            else:
+                                _log(f"🌐 ทดสอบ Proxy ผ่าน {alive}/{len(chk)} ตัว")
+                    except Exception:
+                        pass
                 q_ids: queue.Queue[str] = queue.Queue()
                 for rid in targets:
                     q_ids.put(rid)
