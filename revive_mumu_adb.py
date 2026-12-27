@@ -38,6 +38,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import web_app
+from lgrgs_api.client import guest as _guest
 from lgrgs_api.client.api import LgrgsApi
 from lgrgs_api.flows import runner
 from src import config as src_cfg
@@ -238,6 +239,7 @@ def default_login_cfg() -> dict:
         "claim_7day": False,
         "wait_manual": False,
         "fast_pull_on_refresh": True,
+        "skip_auth404": True,
     }
     lgr_cfg = os.path.join(os.path.dirname(ROOT), "LGR", "configmain.json")
     if os.path.isfile(lgr_cfg):
@@ -804,6 +806,74 @@ def _verify_api_snapshot(xml_path: str, proxy_bal) -> Tuple[str, int, int]:
     return "", 0, 0
 
 
+def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
+    """Return ``(True, reason)`` iff ``/home`` answers 401 AND Trident ``guest_check`` answers 404/AUTH_404.
+
+    Conservative by design: never marks an account dead on transient/proxy errors or missing UDID.
+    """
+    try:
+        with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+            parsed = web_app._parse_pref_xml(fh.read())
+    except OSError:
+        return False, ""
+    if not parsed or not parsed.get("udid"):
+        return False, ""
+
+    udid = str(parsed["udid"])
+    lf_ac = str(parsed.get("LF_AC") or "")
+    px = proxy_bal.acquire() if proxy_bal is not None else None
+    try:
+        max_try = 4 if proxy_bal is not None else 1
+        got_401 = False
+        for att in range(max_try):
+            try:
+                api = LgrgsApi(proxy=px, timeout=10.0, retries=0 if proxy_bal else 1)
+                api.load_cookies({"LF_AC": lf_ac, "guestCookie": lf_ac, "udid": udid})
+                api.call("GET", "/home")
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                return False, ""
+            except Exception as exc:
+                es = str(exc)
+                if "401" in es:
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    got_401 = True
+                    break
+                if proxy_bal is not None and att < max_try - 1 and (web_app._is_ipban(exc) or web_app._is_transient(exc)):
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return False, ""
+        if not got_401:
+            return False, ""
+
+        for att in range(max_try):
+            try:
+                _guest.guest_check(udid, timeout=12.0, proxy=px)
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                return False, ""
+            except _guest.GuestError as gexc:
+                gs = str(gexc)
+                if "AUTH_404" in gs or "404" in gs or "Not exists user" in gs:
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    return True, "AUTH_404: ไม่พบบัญชี Guest บนเซิร์ฟเวอร์ (ถูกขาย/ลบแล้ว)"
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return False, ""
+            except Exception:
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return False, ""
+    finally:
+        if proxy_bal is not None and px:
+            proxy_bal.release(px)
+    return False, ""
+
+
 def _move_unique(src: str, dest_dir: str) -> None:
     os.makedirs(dest_dir, exist_ok=True)
     base = os.path.basename(src)
@@ -836,6 +906,7 @@ def _process_one_on_mumu(
     claim_7day: bool = False,
     direct_only: bool = False,
     fast_pull_on_refresh: bool = True,
+    skip_auth404: bool = False,
 ) -> Tuple[bool, str]:
     """Push one XML to MuMu, enter game (or fast-pull once LF_AC rotates & passes `/home`), save to `help-xml/`."""
     def _emit(m: str) -> None:
@@ -855,6 +926,11 @@ def _process_one_on_mumu(
     fast_pull = bool(fast_pull_on_refresh) and not bool(claim_7day)
 
     short = orig_name[:34]
+    if skip_auth404:
+        dead, dead_msg = check_xml_auth404(item_path, proxy_bal)
+        if dead:
+            _emit(f"[{serial}] 🧹 {short}: ข้ามก่อนเข้า MuMu — {dead_msg}")
+            return False, dead_msg
     _emit(f"[{serial}] ▶ เข้าเกม: {short}")
     _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
     if direct_only:
@@ -1212,6 +1288,7 @@ def run_mumu_watch(
     max_swaps = max(1, int(lc.get("max_net_swaps") or 5))
     claim_7day = bool(lc.get("claim_7day", False))
     fast_pull = bool(lc.get("fast_pull_on_refresh", True)) and not claim_7day
+    skip_auth404 = bool(lc.get("skip_auth404", True))
     direct_only = (not use_proxy) or bool(lc.get("direct_game_only", False))
 
     proxy_pool: List[str] = []
@@ -1272,7 +1349,7 @@ def run_mumu_watch(
                 save_lock=save_lock,
                 black_screen_timeout=black_timeout, max_net_swaps=max_swaps,
                 claim_7day=claim_7day, direct_only=direct_only,
-                fast_pull_on_refresh=fast_pull,
+                fast_pull_on_refresh=fast_pull, skip_auth404=skip_auth404,
             )
             with save_lock:
                 if ok:
@@ -1280,6 +1357,11 @@ def run_mumu_watch(
                     _move_unique(fp, os.path.join(MUMU_IN_DIR, "_done"))
                     report_lines.append(f"[OK] {orig_name} | {msg}")
                     print(f"[{serial}] ✅ {orig_name}: {msg}", flush=True)
+                elif "AUTH_404" in msg:
+                    stats["fail"] += 1
+                    _move_unique(fp, os.path.join(MUMU_IN_DIR, "_dead_404"))
+                    report_lines.append(f"[DEAD_404] {orig_name} | {msg}")
+                    print(f"[{serial}] 🧹 {orig_name}: {msg}", flush=True)
                 else:
                     stats["fail"] += 1
                     _move_unique(fp, os.path.join(MUMU_IN_DIR, "_failed"))

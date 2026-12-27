@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import io
 import json
 import os
@@ -101,6 +102,7 @@ def _read_proxy_state() -> dict:
         "claim_7day": bool(lc.get("claim_7day", False)),
         "wait_manual": bool(lc.get("wait_manual", False)),
         "fast_pull_on_refresh": bool(lc.get("fast_pull_on_refresh", True)),
+        "skip_auth404": bool(lc.get("skip_auth404", True)),
     }
 
 
@@ -290,12 +292,14 @@ _HTML = r"""<!doctype html>
         </div>
         <div class="row" style="margin-bottom:10px;gap:14px">
           <label class="sw"><input type="checkbox" id="cfg-fast" checked><span>⚡ ดึงไฟล์ทันทีเมื่อได้ LF_AC ใหม่ (ไม่ต้องรอโหลด/เข้าหน้าหลัก)</span></label>
+          <label class="sw"><input type="checkbox" id="cfg-skip404" checked><span>🧹 ข้ามไฟล์ตาย 401+AUTH_404 ก่อนเข้า MuMu (เก็บเข้า _dead_404/)</span></label>
           <label class="sw"><input type="checkbox" id="cfg-7day"><span>7-Day (กดรับ 7 วัน)</span></label>
           <label class="sw"><input type="checkbox" id="wait-manual"><span>เจอ 401/authfail หยุดรอเรากดล็อกอินเองบนจอ MuMu</span></label>
         </div>
         <div class="row">
           <button style="flex:2" onclick="startRun(false)">▶ เริ่มชุบเข้าเกม MuMu</button>
           <button class="warn" onclick="stopRun()">⏹ หยุด</button>
+          <button class="ghost" onclick="prefilter404()">🧹 คัดกรอง AUTH_404 ทั้งคิว</button>
           <button class="ghost" onclick="startRun(true)">🔁 รันใหม่ทั้งหมด</button>
           <button class="ok" onclick="window.location='/api/zip'">⬇ โหลด ZIP</button>
           <button class="danger" onclick="clearAll()">🗑 ล้างคิว</button>
@@ -397,6 +401,7 @@ async function loadProxy(){
   if (document.getElementById('cfg-7day')) document.getElementById('cfg-7day').checked = !!p.claim_7day;
   if (document.getElementById('wait-manual')) document.getElementById('wait-manual').checked = !!p.wait_manual;
   if (document.getElementById('cfg-fast')) document.getElementById('cfg-fast').checked = p.fast_pull_on_refresh !== false;
+  if (document.getElementById('cfg-skip404')) document.getElementById('cfg-skip404').checked = p.skip_auth404 !== false;
   const b = document.getElementById('px-badge');
   b.textContent = dir ? 'Direct IP (ไม่ใช้ Proxy)' : `Webshare: ${p.count||0} IP`;
   b.className = 'pill ' + (!dir && p.count ? 'g' : 'b');
@@ -418,6 +423,7 @@ function _pxPayload(){
     claim_7day: !!document.getElementById('cfg-7day').checked,
     wait_manual: !!document.getElementById('wait-manual').checked,
     fast_pull_on_refresh: !!(document.getElementById('cfg-fast')?.checked ?? true),
+    skip_auth404: !!(document.getElementById('cfg-skip404')?.checked ?? true),
   };
 }
 async function saveProxy(){
@@ -474,8 +480,17 @@ async function startRun(all){
     max_net_swaps: parseInt(document.getElementById('cfg-swaps').value||'5',10)||5,
     claim_7day: !!document.getElementById('cfg-7day').checked,
     fast_pull_on_refresh: !!(document.getElementById('cfg-fast')?.checked ?? true),
+    skip_auth404: !!(document.getElementById('cfg-skip404')?.checked ?? true),
   });
   document.getElementById('status').textContent = r.ok ? `🚀 กำลังรัน ${r.started} ไฟล์บน ${r.devices} จอ...` : ('❌ ' + (r.err||r.msg));
+  loadState();
+}
+async function prefilter404(){
+  await saveProxy();
+  const r = await API.post('/api/prefilter_404', {});
+  document.getElementById('status').textContent = r.ok
+    ? `🧹 กำลังคัดกรอง ${r.total||0} ไฟล์ (เช็ก 401 + AUTH_404 แยกไฟล์ตายเข้า _dead_404/)...`
+    : ('❌ ' + (r.err||r.msg));
   loadState();
 }
 async function stopRun(){ await API.post('/api/stop',{}); document.getElementById('status').textContent='⏹ ส่งคำสั่งหยุดแล้ว'; }
@@ -656,6 +671,7 @@ class Handler(BaseHTTPRequestHandler):
                     "claim_7day": bool(body.get("claim_7day", False)),
                     "wait_manual": bool(body.get("wait_manual", False)),
                     "fast_pull_on_refresh": bool(body.get("fast_pull_on_refresh", True)),
+                    "skip_auth404": bool(body.get("skip_auth404", True)),
                 })
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
                 if enabled and norm_text.strip():
@@ -783,6 +799,78 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b'{"ok":true}')
             return
 
+        if p == "/api/prefilter_404":
+            if _ACTIVE[0]:
+                self._send(200, json.dumps({"ok": False, "err": "กำลังทำงานอยู่แล้ว"}).encode("utf-8"))
+                return
+            _sync_from_mumu_in()
+            with _LOCK:
+                targets = [
+                    r["id"] for r in _ROWS.values()
+                    if r.get("status") in ("pending", "error") and os.path.isfile(r.get("src_path") or "")
+                ]
+            if not targets:
+                self._send(200, json.dumps({"ok": False, "err": "ไม่มีไฟล์ .xml ในคิว"}).encode("utf-8"))
+                return
+            _STOP_EV.clear()
+            _ACTIVE[0] = True
+            px_state = _read_proxy_state()
+            px_pool = []
+            if px_state["enabled"] and os.path.isfile(src_cfg.PROXY_LIST_PATH):
+                px_pool = runner.load_proxy_pool(src_cfg.PROXY_LIST_PATH)
+            px_bal = web_app._ProxyBalancer(px_pool, cooldown_sec=10.0) if px_pool else None
+            _log(f"🧹 เริ่มคัดกรอง 401 + AUTH_404 ทั้งหมด {len(targets)} ไฟล์ (Proxy={len(px_pool)} IP · 24 workers)...")
+
+            def _scan_batch():
+                dead_cnt = 0
+                alive_cnt = 0
+                done_cnt = 0
+                cnt_lock = threading.Lock()
+                dead_dir = os.path.join(mumu.MUMU_IN_DIR, "_dead_404")
+
+                def _check_one(rid: str):
+                    nonlocal dead_cnt, alive_cnt, done_cnt
+                    if _STOP_EV.is_set():
+                        return
+                    with _LOCK:
+                        rec = dict(_ROWS.get(rid) or {})
+                    sp = rec.get("src_path") or ""
+                    if not sp or not os.path.isfile(sp):
+                        return
+                    dead, msg = mumu.check_xml_auth404(sp, px_bal)
+                    if dead:
+                        mumu._move_unique(sp, dead_dir)
+                        with _LOCK:
+                            if rid in _ROWS:
+                                _ROWS[rid]["status"] = "error"
+                                _ROWS[rid]["error"] = msg
+                    else:
+                        with _LOCK:
+                            if rid in _ROWS:
+                                _ROWS[rid]["status"] = "pending"
+                                _ROWS[rid]["error"] = ""
+                    with cnt_lock:
+                        done_cnt += 1
+                        if dead:
+                            dead_cnt += 1
+                        else:
+                            alive_cnt += 1
+                        if done_cnt % 100 == 0 or done_cnt == len(targets):
+                            _log(f"🧹 คัดกรอง: {done_cnt}/{len(targets)} (ตาย AUTH_404: {dead_cnt} · เหลือเข้า MuMu: {alive_cnt})")
+
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+                        futs = [pool.submit(_check_one, rid) for rid in targets]
+                        for f in futs:
+                            f.result()
+                    _log(f"✅ คัดกรองเสร็จ: ตาย AUTH_404 {dead_cnt} ไฟล์ (ย้ายเข้า _dead_404/) · เหลือพร้อมเข้า MuMu {alive_cnt} ไฟล์")
+                finally:
+                    _ACTIVE[0] = False
+
+            threading.Thread(target=_scan_batch, daemon=True).start()
+            self._send(200, json.dumps({"ok": True, "total": len(targets)}).encode("utf-8"))
+            return
+
         if p == "/api/start":
             if _ACTIVE[0]:
                 self._send(200, json.dumps({"ok": False, "err": "กำลังทำงานอยู่แล้ว"}).encode("utf-8"))
@@ -805,6 +893,7 @@ class Handler(BaseHTTPRequestHandler):
             max_net_swaps = max(1, min(20, int(body.get("max_net_swaps") or 5)))
             claim_7day = bool(body.get("claim_7day", False))
             fast_pull = bool(body.get("fast_pull_on_refresh", True)) and not claim_7day
+            skip_auth404 = bool(body.get("skip_auth404", True))
             direct_only = bool(body.get("direct_game_only", False))
             _sync_from_mumu_in()
             with _LOCK:
@@ -872,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
                             save_lock=_SAVE_LOCK, log_fn=_log, stop_ev=_STOP_EV, detail_out=detail,
                             black_screen_timeout=black_timeout, max_net_swaps=max_net_swaps,
                             claim_7day=claim_7day, direct_only=direct_only,
-                            fast_pull_on_refresh=fast_pull,
+                            fast_pull_on_refresh=fast_pull, skip_auth404=skip_auth404,
                         )
                         with _LOCK:
                             if rid in _ROWS:
@@ -886,6 +975,9 @@ class Handler(BaseHTTPRequestHandler):
                         if ok:
                             mumu._move_unique(rec["src_path"], os.path.join(mumu.MUMU_IN_DIR, "_done"))
                             _log(f"[{serial}] ✅ {rec['filename']}: {msg}")
+                        elif "AUTH_404" in msg:
+                            mumu._move_unique(rec["src_path"], os.path.join(mumu.MUMU_IN_DIR, "_dead_404"))
+                            _log(f"[{serial}] 🧹 {rec['filename']}: {msg}")
                         else:
                             _log(f"[{serial}] ❌ {rec['filename']}: {msg}")
 
