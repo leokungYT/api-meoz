@@ -613,7 +613,7 @@ def _sum_amount(items: Any) -> int:
     return total
 
 
-def _ticket_totals(item: Any) -> Dict[str, int]:
+def _ticket_totals(item: Any, active_event_codes: Optional[Iterable[str]] = None) -> Dict[str, int]:
     """Sum gacha tickets by itemType so the key name the server uses does not matter.
 
     Live /player/item hides premiumGachaTicketItems unless ``pGacha=true`` and
@@ -624,6 +624,7 @@ def _ticket_totals(item: Any) -> Dict[str, int]:
     totals: Dict[str, int] = {"premium": 0, "classic": 0, "event": 0}
     if not isinstance(item, dict):
         return totals
+    ev_allow = {str(c).strip() for c in (active_event_codes or []) if str(c).strip()}
     for bucket in item.values():
         if not isinstance(bucket, list):
             continue
@@ -640,6 +641,10 @@ def _ticket_totals(item: Any) -> Dict[str, int]:
             elif item_type == "CLS_GACHA":
                 totals["classic"] += amount
             elif item_type == "ET_GACHA":
+                if ev_allow:
+                    ic = str(it.get("itemCode") or "").strip()
+                    if ic and ic not in ev_allow:
+                        continue
                 totals["event"] += amount
     return totals
 

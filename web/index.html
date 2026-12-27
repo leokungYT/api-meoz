@@ -5981,7 +5981,12 @@ function renderCheckedRows(){
   tb.innerHTML = filtered.map(r=>{
     const s = r.snapshot||{};
     const t = s.tickets||{};
-    const tkTxt = t.total ? `🎫 ${t.total} <span class="muted" style="font-size:11px">(P${t.premium||0}/C${t.classic||0}/E${t.event||0})</span>` : '<span class="muted">-</span>';
+    const pCnt = t.premium || 0, eCnt = t.event || 0, cCnt = t.classic || 0;
+    const tkParts = [];
+    if (pCnt) tkParts.push(`<span class="pill b" style="padding:1px 7px;font-size:11px" title="ตั๋ว G (Premium)">🎫 G ${pCnt}</span>`);
+    if (eCnt) tkParts.push(`<span class="pill y" style="padding:1px 7px;font-size:11px" title="ตั๋ว Event ปัจจุบัน">🎟 Ev ${eCnt}</span>`);
+    if (cCnt) tkParts.push(`<span class="pill" style="padding:1px 7px;font-size:11px;background:#f1f5f9;color:#475569" title="ตั๋ว Classic">Classic ${cCnt}</span>`);
+    const tkTxt = tkParts.length ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:3px">${tkParts.join('')}</div>` : '<span class="muted">-</span>';
     const _pill = (code, extra)=>{
       const im = imgFor(code);
       const nm = nameFor(code) || code;

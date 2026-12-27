@@ -2757,6 +2757,38 @@ def _match_hits(codes, targets):
                 break
     return hits
 
+_ACTIVE_EV_TIX_LOCK = threading.Lock()
+_ACTIVE_EV_TIX_CACHE = {"codes": set(), "ts": 0.0}
+
+
+def _get_active_event_ticket_codes(api) -> set[str]:
+    """Return active ``needEventTicketItemCode`` set from ``/gacha/info`` (cached 10m)."""
+    now = time.monotonic()
+    with _ACTIVE_EV_TIX_LOCK:
+        if _ACTIVE_EV_TIX_CACHE["codes"] and (now - float(_ACTIVE_EV_TIX_CACHE["ts"])) < 600.0:
+            return set(_ACTIVE_EV_TIX_CACHE["codes"])
+    try:
+        g = api.gacha_info()
+        found: set[str] = set()
+        for entry in (g.get("gachaGroupResponseList") or []):
+            gg = (entry.get("gachaGroup") or {}) if isinstance(entry, dict) else {}
+            for gi in (gg.get("gachaGroupInfos") or []):
+                if not isinstance(gi, dict):
+                    continue
+                code = str(gi.get("needEventTicketItemCode") or gi.get("needTicketCode") or "").strip()
+                if code:
+                    found.add(code)
+        if found:
+            with _ACTIVE_EV_TIX_LOCK:
+                _ACTIVE_EV_TIX_CACHE["codes"] = found
+                _ACTIVE_EV_TIX_CACHE["ts"] = time.monotonic()
+            return found
+    except Exception:
+        pass
+    with _ACTIVE_EV_TIX_LOCK:
+        return set(_ACTIVE_EV_TIX_CACHE["codes"])
+
+
 def _account_units(
     name: str,
     directory: str = None,
@@ -2811,15 +2843,11 @@ def _account_units(
     tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
     try:
         item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
-        def _sum(lst):
-            n = 0
-            for it in (lst or []):
-                try: n += int(it.get("amount") or 0)
-                except Exception: pass
-            return n
-        prem = _sum(item.get("premiumGachaTicketItems"))
-        clc  = _sum(item.get("classicGachaTicketItems"))
-        evt  = _sum(item.get("eventGachaTicketItems"))
+        ev_codes = _get_active_event_ticket_codes(api)
+        tot = runner._ticket_totals(item, active_event_codes=ev_codes or None)
+        prem = int(tot.get("premium") or 0)
+        clc = int(tot.get("classic") or 0)
+        evt = int(tot.get("event") or 0)
         tickets = {"premium": prem, "classic": clc, "event": evt,
                    "total": prem + clc + evt}
     except Exception: pass
@@ -4240,7 +4268,8 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
         pre_tk = 0
         try:
             item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
-            tk_info = runner._ticket_totals(item) or {}
+            ev_codes = _get_active_event_ticket_codes(api)
+            tk_info = runner._ticket_totals(item, active_event_codes=ev_codes or None) or {}
             for k in ("premium", "classic", "event"):
                 bal_tk_map[k] = int(tk_info.get(k) or 0)
             pre_tk = sum(bal_tk_map.values())
