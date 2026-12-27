@@ -727,28 +727,66 @@
         });
       })();
     </script>
-    <div class="row" style="margin-top:8px">
-      <div style="flex:3">
-        <label>เป้า (เลือกจากรูป หรือพิมพ์เอง — code เช่น u1649e)</label>
-        <div style="display:flex;gap:6px">
-          <input id="chk-targets" placeholder="deku,bakugo,todoroki" style="flex:1" oninput="renderChkChips()">
-          <button class="small" style="margin:0;background:#28406a" onclick="openCheckPicker()">🎯 เลือกจากรูป</button>
+    <div class="row" style="margin-top:10px;align-items:flex-end;gap:10px">
+      <div style="flex:3;min-width:260px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <label style="margin:0">🎯 เป้าหมายที่ตรวจ (<span id="chk-target-cnt">0</span> ตัว)</label>
+          <span class="muted" style="font-size:11px">บันทึกชุดตัวไว้ใช้ซ้ำได้ ไม่ต้องเลือกใหม่บ่อยๆ</span>
         </div>
-        <div id="chk-chips" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px"></div>
+        <div style="display:flex;gap:6px">
+          <input id="chk-targets" placeholder="u1649e-mi,u1649u-mi,u1521e-po..." style="flex:1" oninput="renderChkChips()">
+          <button type="button" class="small" style="margin:0;background:#28406a" onclick="openCheckPicker()">🎯 เลือกจากรูป</button>
+          <button type="button" class="small ghost" style="margin:0" onclick="chkClearTargets()">ล้างเป้า</button>
+        </div>
       </div>
-      <div><label>คิว</label><input id="chk-workers" type="number" min="1" max="12" value="4" title="จำนวนไฟล์ที่เช็คพร้อมกัน"></div>
+      <div style="width:92px"><label>Workers</label><input id="chk-workers" type="number" min="1" max="16" value="4" title="จำนวนไฟล์ที่เช็คพร้อมกัน"></div>
     </div>
-    <div class="row" style="margin-top:8px">
-      <button class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่</button>
-      <button class="small ghost" style="margin:0;flex:1;background:#1f4d2a;color:#b9ffb9" onclick="chkZipHits()">📦 zip HIT</button>
-      <button class="small ghost" style="margin:0;flex:1;background:#4d1f1f;color:#ffb9b9" onclick="chkClearAll()">🗑 ล้าง db</button>
+
+    <div class="row" style="margin-top:8px;gap:6px;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:7px 10px">
+      <span style="font-size:12px;font-weight:700;color:#334155">💾 ชุดตัวที่บันทึกไว้:</span>
+      <select id="chk-preset-sel" style="flex:1;min-width:170px;max-width:280px" onchange="applyHeroPreset('chk', this.value)">
+        <option value="">-- เลือกชุดตัวที่บันทึกไว้ --</option>
+      </select>
+      <button type="button" class="small" style="margin:0;background:#16a34a" onclick="saveHeroPreset('chk')">💾 บันทึกชุดตัวนี้</button>
+      <button type="button" class="small ghost" style="margin:0;color:#b91c1c" onclick="deleteHeroPreset('chk')">🗑 ลบชุด</button>
     </div>
+
+    <div id="chk-chips" style="margin-top:8px;max-height:96px;overflow:auto;display:flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc"></div>
+
+    <div class="row" style="margin-top:10px;gap:8px;align-items:center">
+      <button type="button" class="small ghost" style="margin:0" onclick="chkRematchAll()">🔁 match ใหม่</button>
+      <button type="button" class="small" style="margin:0;background:#16a34a" onclick="chkZipHits()">📦 โหลด ZIP (เฉพาะที่ HIT)</button>
+      <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
+      <span style="flex:1"></span>
+      <span class="pill" id="chk-sum-all" style="font-size:12px">ทั้งหมด 0</span>
+      <span class="pill g" id="chk-sum-hit" style="font-size:12px">⭐ HIT 0</span>
+      <span class="pill y" id="chk-sum-pend" style="font-size:12px">⏸ รอ 0</span>
+    </div>
+
+    <div class="row" style="margin-top:10px;justify-content:space-between;gap:8px;align-items:center">
+      <div class="row" style="gap:6px" id="chk-flt-tabs">
+        <button type="button" class="small" style="margin:0" onclick="setChkFilter('all',this)">ทั้งหมด</button>
+        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('hit',this)">⭐ เฉพาะที่ HIT</button>
+        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('pending',this)">⏸ รอเช็ค</button>
+        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('error',this)">✗ ผิดพลาด</button>
+      </div>
+      <div class="row" style="gap:6px;flex:1;justify-content:flex-end;min-width:210px">
+        <input type="text" id="chk-search" placeholder="🔍 ค้นหาไฟล์ / RSN / ชื่อตัว..." oninput="renderCheckedRows()" style="max-width:230px">
+      </div>
+    </div>
+
     <div id="chk-queue-n" style="display:none">0</div>
-    <div style="margin-top:10px;overflow:auto">
+    <div style="margin-top:8px;max-height:520px;overflow:auto;border:1px solid #e2e8f0;border-radius:12px;background:#fff">
       <table id="chk-tbl" style="width:100%;border-collapse:collapse;font-size:13px">
-        <thead><tr style="text-align:left;color:#9ab;background:#0d1419">
-          <th style="padding:8px">ไฟล์</th><th>rsn</th><th>LV</th><th>ruby</th><th>🎫 ตั๋ว</th>
-          <th>ทีม</th><th>ตัวทั้งหมด</th><th>HIT</th><th>.xml</th><th></th>
+        <thead><tr style="text-align:left;color:#475569;background:#f8fafc;border-bottom:1px solid #e2e8f0">
+          <th style="position:sticky;top:0;z-index:2;background:#f8fafc;padding:9px 10px">ไฟล์</th>
+          <th style="position:sticky;top:0;z-index:2;background:#f8fafc;padding:9px 8px">RSN / LV</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">💎 / 🎫 ตั๋ว</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">ทีมหลัก</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">ทั้งหมด</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">⭐ ตัวที่ HIT</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">.xml</th>
+          <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px"></th>
         </tr></thead>
         <tbody id="chk-tbody"></tbody>
       </table>
@@ -1884,11 +1922,15 @@
       <h3>🎯 เลือก hero เป้าหมาย</h3>
       <input id="tp-q" placeholder="ค้นหาชื่อ (ไทย/EN) หรือ code..." style="width:260px" oninput="renderPicker()">
       <select id="tp-form" style="width:auto" onchange="renderPicker()">
-        <option value="">ทุกร่าง</option>
-        <option value="e">e (ปกติ)</option>
-        <option value="h">h (ขั้น 2)</option>
-        <option value="u">u (UR)</option>
+        <option value="base" selected>ร่างสุ่มได้ (e + u · ตัด [h] &amp; 9★)</option>
+        <option value="e_base">เฉพาะ e (ปกติ · ตัด 9★)</option>
+        <option value="u">เฉพาะ u (UR)</option>
+        <option value="">ทุกร่าง (รวม [h] &amp; 9★)</option>
       </select>
+      <select id="tp-preset-sel" style="width:auto;max-width:170px" onchange="applyHeroPreset('tp', this.value)">
+        <option value="">💾 ชุดที่บันทึกไว้...</option>
+      </select>
+      <button class="small ghost" style="margin:0" onclick="saveHeroPreset('tp')" title="บันทึกตัวที่เลือกไว้ใช้ซ้ำ">💾 บันทึกชุด</button>
       <button class="small ghost" id="tp-sync-btn" style="margin:0" onclick="syncCatalog(false)" title="อัปเดตรายชื่อตัวละครล่าสุดจากเซิร์ฟเวอร์เกม">🔄 อัปเดตตัวใหม่</button>
       <span class="muted" id="tp-sync-status" style="font-size:12px"></span>
       <button class="small ghost" style="margin:0" onclick="closeTargetPicker()">✕</button>
@@ -2845,6 +2887,7 @@ let TP_SEL = new Set();
 let TP_MODE = 'reroll';  // 'reroll' | 'check' | 'team' | 'xmlgacha' | 'banner'
 let TP_BANNER_IDX = -1;
 function _maybeAutoSyncCatalog(){
+  if (typeof renderHeroPresetSelects === 'function') renderHeroPresetSelects();
   if (!CATALOG_SYNCED && !CATALOG_SYNCING) syncCatalog(true);
 }
 function openTargetPicker(){
@@ -2896,6 +2939,7 @@ function applyPicker(){
   const vals = Array.from(TP_SEL);
   if (TP_MODE === 'check'){
     document.getElementById('chk-targets').value = vals.join(',');
+    settingsSave();
     renderChkChips();
     closeTargetPicker();
     chkRematchAll();
@@ -2929,16 +2973,36 @@ function renderPicker(){
   const q = (document.getElementById('tp-q').value||'').toLowerCase().trim();
   const formFilter = document.getElementById('tp-form').value;
   const list = (CATALOG && (CATALOG.units||CATALOG.rangers)) || [];
+  // Detect 9-star evolution forms: u(N)e-<slug> when u(N-1)e-<slug> exists alongside u(N-1)(u|h)-<slug>
+  const unitKeySet = new Set();
+  list.forEach(u=>{
+    const m = String(u.code||'').match(/^u(\d+)([a-z])-(.+)$/i);
+    if (m) unitKeySet.add(`${+m[1]}|${m[3].toLowerCase()}|${m[2].toLowerCase()}`);
+  });
+  const isNineStarEvo = (num, slug, form) => (
+    form === 'e'
+    && !unitKeySet.has(`${num}|${slug}|u`)
+    && !unitKeySet.has(`${num}|${slug}|h`)
+    && unitKeySet.has(`${num-1}|${slug}|e`)
+    && (unitKeySet.has(`${num-1}|${slug}|u`) || unitKeySet.has(`${num-1}|${slug}|h`))
+  );
   // group by base (strip trailing e/h/u suffix on num chunk)
   // code pattern: u<num><letter>-<slug>
   const groups = {};
   list.forEach(u=>{
     if (!u.code) return;
-    const m = String(u.code).match(/^(u\d+)([a-z])-(.+)$/i);
+    const m = String(u.code).match(/^(u(\d+))([a-z])-(.+)$/i);
     if (!m) return;
-    const form = m[2].toLowerCase();
-    if (formFilter && form !== formFilter) return;
-    const base = m[1] + '-' + m[3];
+    const num = +m[2], form = m[3].toLowerCase(), slug = m[4].toLowerCase();
+    const nineStar = isNineStarEvo(num, slug, form);
+    if (formFilter === 'base'){
+      if (form === 'h' || nineStar) return;
+    } else if (formFilter === 'e_base'){
+      if (form !== 'e' || nineStar) return;
+    } else if (formFilter && form !== formFilter){
+      return;
+    }
+    const base = m[1] + '-' + m[4];
     if (q){
       const hay = [u.code, u.name, u.en, u.th].filter(Boolean).join(' ').toLowerCase();
       if (!hay.includes(q)) return;
@@ -3034,6 +3098,7 @@ function serverStateSave(){
           sel: BN_SEL || '',
           list: PICKED_LIST || [],
           settings: _collectAllSettings(),
+          hero_presets: _loadHeroPresets(),
         }),
       }).catch(()=>{});
     }catch(e){}
@@ -3076,7 +3141,12 @@ async function serverStatePull(force){
       });
       try{ localStorage.setItem(SYNC_KEYS.settings, JSON.stringify(st.settings)); }catch(e){}
     }
+    if (st.hero_presets && typeof st.hero_presets === 'object'){
+      try{ localStorage.setItem('lgr_hero_presets_v1', JSON.stringify(st.hero_presets)); }catch(e){}
+      if (typeof renderHeroPresetSelects === 'function') renderHeroPresetSelects();
+    }
     if (typeof renderChips === 'function') renderChips();
+    if (typeof renderChkChips === 'function') renderChkChips();
     if (typeof renderPick === 'function') renderPick();
     if (typeof renderBanners === 'function' && BANNERS.length) renderBanners();
     if (force){
@@ -5692,6 +5762,77 @@ async function chkStart(){
   }, 1500);
 }
 
+const HERO_PRESETS_KEY = 'lgr_hero_presets_v1';
+function _loadHeroPresets(){
+  try{
+    const d = JSON.parse(localStorage.getItem(HERO_PRESETS_KEY) || '{}');
+    return (d && typeof d === 'object' && !Array.isArray(d)) ? d : {};
+  }catch(e){ return {}; }
+}
+function _saveHeroPresets(obj){
+  try{ localStorage.setItem(HERO_PRESETS_KEY, JSON.stringify(obj || {})); }catch(e){}
+  serverStateSave();
+  renderHeroPresetSelects();
+}
+function renderHeroPresetSelects(){
+  const presets = _loadHeroPresets();
+  const names = Object.keys(presets).sort((a,b)=>a.localeCompare(b));
+  ['chk-preset-sel', 'tp-preset-sel'].forEach(id=>{
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const prev = sel.value;
+    const defOpt = id === 'tp-preset-sel' ? '💾 ชุดที่บันทึกไว้...' : '-- เลือกชุดตัวที่บันทึกไว้ --';
+    sel.innerHTML = `<option value="">${defOpt}</option>` + names.map(n=>{
+      const cnt = String(presets[n]||'').split(',').map(s=>s.trim()).filter(Boolean).length;
+      return `<option value="${n.replace(/"/g,'&quot;')}">${n} (${cnt} ตัว)</option>`;
+    }).join('');
+    if (prev && presets[prev]) sel.value = prev;
+  });
+}
+function saveHeroPreset(ctx){
+  let raw = '';
+  if (ctx === 'tp'){
+    raw = Array.from(TP_SEL).join(',');
+  } else {
+    raw = (document.getElementById('chk-targets')?.value || '').trim();
+  }
+  const codes = raw.split(',').map(s=>s.trim()).filter(Boolean);
+  if (!codes.length){ alert('ยังไม่มีตัวเป้าหมายให้บันทึกครับ'); return; }
+  const suggested = (document.getElementById(ctx === 'tp' ? 'tp-preset-sel' : 'chk-preset-sel')?.value || '').trim() || `ชุดหลัก (${codes.length} ตัว)`;
+  const name = prompt('ตั้งชื่อชุดตัวละคร (เช่น ชุดหลัก / MHA / Chainsaw):', suggested);
+  if (!name || !name.trim()) return;
+  const presets = _loadHeroPresets();
+  presets[name.trim()] = codes.join(',');
+  _saveHeroPresets(presets);
+  const sel = document.getElementById(ctx === 'tp' ? 'tp-preset-sel' : 'chk-preset-sel');
+  if (sel) sel.value = name.trim();
+}
+function applyHeroPreset(ctx, name){
+  if (!name) return;
+  const presets = _loadHeroPresets();
+  const val = presets[name];
+  if (!val) return;
+  if (ctx === 'tp'){
+    TP_SEL = new Set(String(val).split(',').map(s=>s.trim().toLowerCase()).filter(Boolean));
+    renderPicker();
+    return;
+  }
+  const inp = document.getElementById('chk-targets');
+  if (inp) inp.value = val;
+  settingsSave();
+  renderChkChips();
+  chkRematchAll();
+}
+function deleteHeroPreset(ctx){
+  const sel = document.getElementById(ctx === 'tp' ? 'tp-preset-sel' : 'chk-preset-sel');
+  const name = (sel?.value || '').trim();
+  if (!name){ alert('กรุณาเลือกชุดตัวที่ต้องการลบก่อน'); return; }
+  if (!confirm(`ลบชุดตัว "${name}" ?`)) return;
+  const presets = _loadHeroPresets();
+  delete presets[name];
+  _saveHeroPresets(presets);
+}
+
 function chkTargets(){
   return document.getElementById('chk-targets').value.split(',').map(s=>s.trim()).filter(Boolean);
 }
@@ -5707,14 +5848,18 @@ function renderChkChips(){
   const box = document.getElementById('chk-chips');
   if (!box) return;
   const vals = chkTargets();
-  if (!vals.length){ box.innerHTML = '<span class="muted" style="font-size:12px">ยังไม่เลือก</span>'; return; }
+  const cntEl = document.getElementById('chk-target-cnt');
+  if (cntEl) cntEl.textContent = vals.length;
+  if (!vals.length){ box.innerHTML = '<span class="muted" style="font-size:12px">ยังไม่ได้เลือกเป้าหมาย — กด "🎯 เลือกจากรูป" หรือเลือกจาก "ชุดตัวที่บันทึกไว้"</span>'; return; }
   box.innerHTML = vals.map(code=>{
     const u = _chkFindUnit(code) || {};
     const img = u.img || '';
-    const nm  = u.name || code;
-    return `<span style="display:inline-flex;align-items:center;gap:4px;background:#1a2c22;border:1px solid #2e4a38;border-radius:14px;padding:2px 8px 2px 2px;font-size:12px">
-      ${img?`<img src="${img}" style="width:22px;height:22px;border-radius:50%;object-fit:cover">`:''}
-      ${nm} <b style="color:#9ab;font-weight:normal;cursor:pointer" onclick="chkRemove('${code.replace(/'/g,"\\'")}')">×</b>
+    const nm  = u.en || u.name || code;
+    const fm  = (String(code).match(/^u\d+([a-z])-/i)||[])[1] || '';
+    return `<span style="display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;border-radius:999px;padding:2px 8px 2px 3px;font-size:12px;font-weight:600;box-shadow:0 1px 1px rgba(15,23,42,.04)">
+      ${img?`<img src="${img}" style="width:20px;height:20px;border-radius:50%;object-fit:cover">`:''}
+      <span>${nm}</span>${fm?`<span class="formtag ${fm.toLowerCase()}" style="margin:0">${fm.toLowerCase()}</span>`:''}
+      <b style="color:#64748b;font-weight:700;cursor:pointer;padding:0 2px" onclick="chkRemove('${code.replace(/'/g,"\\'")}')">×</b>
     </span>`;
   }).join('');
 }
@@ -5722,6 +5867,12 @@ function renderChkChips(){
 function chkRemove(code){
   const v = chkTargets().filter(c=>c.toLowerCase()!==code.toLowerCase());
   document.getElementById('chk-targets').value = v.join(',');
+  settingsSave();
+  renderChkChips();
+}
+function chkClearTargets(){
+  document.getElementById('chk-targets').value = '';
+  settingsSave();
   renderChkChips();
 }
 
@@ -5751,56 +5902,104 @@ function chkZipHits(){
   window.location.href = '/api/check/zip_hits';
 }
 
-async function loadChecked(){
-  const d = await API.get('/api/check/list').catch(()=>({rows:[]}));
+let _chkRows = [], _chkFilter = 'all';
+function setChkFilter(f, btn){
+  _chkFilter = f;
+  document.querySelectorAll('#chk-flt-tabs button').forEach(b=>{
+    b.className = (b === btn) ? 'small' : 'small ghost';
+  });
+  renderCheckedRows();
+}
+
+function renderCheckedRows(){
   const tb = document.getElementById('chk-tbody');
-  const rows = d.rows||[];
-  if(!rows.length){ tb.innerHTML = '<tr><td colspan="10" style="color:#789;padding:10px">ยังไม่มีไฟล์ที่ตรวจ</td></tr>'; return; }
-  tb.innerHTML = rows.map(r=>{
+  if (!tb) return;
+  const rows = _chkRows || [];
+  const cAll = rows.length;
+  const cHit = rows.filter(r => (r.hits||[]).length > 0).length;
+  const cPend = rows.filter(r => (r.status||'done') === 'pending').length;
+  const elA = document.getElementById('chk-sum-all'); if (elA) elA.textContent = `ทั้งหมด ${cAll}`;
+  const elH = document.getElementById('chk-sum-hit'); if (elH) elH.textContent = `⭐ HIT ${cHit}`;
+  const elP = document.getElementById('chk-sum-pend'); if (elP) elP.textContent = `⏸ รอ ${cPend}`;
+
+  const q = (document.getElementById('chk-search')?.value || '').trim().toLowerCase();
+  const filtered = rows.filter(r=>{
+    if (_chkFilter === 'hit' && !(r.hits||[]).length) return false;
+    if (_chkFilter === 'pending' && (r.status||'done') !== 'pending') return false;
+    if (_chkFilter === 'error' && !(r.err || r.status === 'error')) return false;
+    if (q){
+      const s = r.snapshot || {};
+      const hay = [
+        r.filename, r.name, s.rsn,
+        ...(r.hits||[]).map(h=>`${h.code} ${nameFor(h.code)||''}`),
+        ...(r.team||[]).map(x=>`${x.code} ${nameFor(x.code)||''}`),
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  // Sort HIT accounts first (most hits -> fewest), then pending, then others
+  filtered.sort((a,b)=>{
+    const ha = (a.hits||[]).length, hb = (b.hits||[]).length;
+    if (ha !== hb) return hb - ha;
+    return (b.saved_at||0) - (a.saved_at||0);
+  });
+
+  if (!filtered.length){
+    tb.innerHTML = '<tr><td colspan="8" style="color:#64748b;padding:20px;text-align:center">ไม่พบรายการที่ตรงเงื่อนไข</td></tr>';
+    return;
+  }
+
+  tb.innerHTML = filtered.map(r=>{
     const s = r.snapshot||{};
     const t = s.tickets||{};
-    const tkTxt = (t.total||0) + (t.total ? ` <span style="color:#789;font-size:11px">(P${t.premium||0}/C${t.classic||0}/E${t.event||0})</span>` : '');
+    const tkTxt = t.total ? `🎫 ${t.total} <span class="muted" style="font-size:11px">(P${t.premium||0}/C${t.classic||0}/E${t.event||0})</span>` : '<span class="muted">-</span>';
     const _pill = (code, extra)=>{
       const im = imgFor(code);
       const nm = nameFor(code) || code;
-      return im
-        ? `<span class="pill" style="padding:1px 8px 1px 1px;background:#1a2630;margin:1px;display:inline-block"><img src="${im}" style="width:22px;height:22px;border-radius:50%;vertical-align:middle;margin-right:3px">${nm}${extra||''}</span>`
-        : `<span class="pill" style="margin:1px;display:inline-block">${nm}${extra||''}</span>`;
+      return `<span style="display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;border-radius:999px;padding:1px 7px 1px 2px;margin:1.5px;font-size:11.5px;font-weight:600;white-space:nowrap">
+        ${im?`<img src="${im}" style="width:18px;height:18px;border-radius:50%;object-fit:cover">`:''}<span>${nm}</span>${extra||''}</span>`;
     };
-    const teamTxt = (r.team||[]).map(x=>_pill(x.code, x.level?` <span class="muted">Lv.${x.level}</span>`:'')).join(' ') || '<span class="muted">-</span>';
+    const teamTxt = (r.team||[]).map(x=>_pill(x.code, x.level?`<span class="muted" style="font-size:10.5px">Lv.${x.level}</span>`:'')).join('') || '<span class="muted">-</span>';
     const hitTxt = (r.hits||[]).map(h=>{
       const im = imgFor(h.code); const nm = nameFor(h.code) || h.code;
-      return im
-        ? `<span class="pill g" style="padding:1px 8px 1px 1px;margin:1px;display:inline-block"><img src="${im}" style="width:22px;height:22px;border-radius:50%;vertical-align:middle;margin-right:3px">${nm}</span>`
-        : `<span class="pill g" style="margin:1px;display:inline-block">${nm}</span>`;
-    }).join(' ') || '<span class="muted">-</span>';
+      return `<span class="pill g" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px 2px 2px;margin:1.5px;font-size:12px;white-space:nowrap">
+        ${im?`<img src="${im}" style="width:20px;height:20px;border-radius:50%;object-fit:cover">`:''}<span>${nm}</span></span>`;
+    }).join('') || '<span class="muted">-</span>';
+
     if (r.err || r.status === 'error'){
-      return `<tr style="border-top:1px solid #1a2630;background:#2a1414">
-        <td style="padding:6px">${(r.filename||'').slice(0,40)}</td>
-        <td colspan="8" style="color:#f99">❌ ${r.err || '(fail)'}</td>
-        <td><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
+      return `<tr style="border-top:1px solid #fee2e2;background:#fef2f2">
+        <td style="padding:8px 10px;font-weight:600" title="${r.filename||''}">${(r.filename||'').slice(0,36)}</td>
+        <td colspan="6" style="color:#b91c1c;padding:8px">❌ ${r.err || '(fail)'}</td>
+        <td style="padding:6px"><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
       </tr>`;
     }
     if ((r.status||'done') === 'pending'){
-      return `<tr style="border-top:1px solid #1a2630;background:#1a1f28">
-        <td style="padding:6px">${(r.filename||'').slice(0,40)}</td>
-        <td colspan="8" style="color:#ffd27a">⏳ pending — รอกด ▶ เริ่ม</td>
-        <td><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
+      return `<tr style="border-top:1px solid #e2e8f0;background:#fffbeb">
+        <td style="padding:8px 10px;font-weight:600" title="${r.filename||''}">${(r.filename||'').slice(0,36)}</td>
+        <td colspan="6" style="color:#b45309;padding:8px">⏳ กำลังรอคิวเช็ค...</td>
+        <td style="padding:6px"><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
       </tr>`;
     }
-    return `<tr style="border-top:1px solid #1a2630">
-      <td style="padding:6px">${(r.filename||r.name||'').slice(0,40)}</td>
-      <td>${s.rsn||'-'}</td>
-      <td>${s.level||'-'}</td>
-      <td>${s.ruby??'-'}</td>
-      <td>${tkTxt||'-'}</td>
-      <td style="max-width:220px">${teamTxt}</td>
-      <td>${(r.codes||[]).length}</td>
-      <td>${hitTxt}</td>
-      <td><a href="/api/check/xml?id=${r.id}">⬇</a></td>
-      <td><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
+    const rowBg = (r.hits||[]).length ? '#f0fdf4' : '#ffffff';
+    return `<tr style="border-top:1px solid #e2e8f0;background:${rowBg}">
+      <td style="padding:8px 10px;font-weight:600;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${r.filename||r.name||''}">${r.filename||r.name||''}</td>
+      <td style="padding:6px 8px;white-space:nowrap"><b>${s.rsn||'-'}</b> <span class="muted">LV${s.level||0}</span></td>
+      <td style="padding:6px 8px;white-space:nowrap"><b>💎 ${s.ruby??0}</b><div style="font-size:11.5px">${tkTxt}</div></td>
+      <td style="padding:6px 8px;min-width:190px;max-width:270px">${teamTxt}</td>
+      <td style="padding:6px 8px;white-space:nowrap;font-weight:600">${(r.codes||[]).length} ตัว</td>
+      <td style="padding:6px 8px;min-width:130px">${hitTxt}</td>
+      <td style="padding:6px 8px"><a class="pill g" style="text-decoration:none;white-space:nowrap" href="/api/check/xml?id=${r.id}">⬇ .xml</a></td>
+      <td style="padding:6px 8px"><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
     </tr>`;
   }).join('');
+}
+
+async function loadChecked(){
+  renderHeroPresetSelects();
+  const d = await API.get('/api/check/list').catch(()=>({rows:[]}));
+  _chkRows = d.rows || [];
+  renderCheckedRows();
 }
 
 </script>

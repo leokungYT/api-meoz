@@ -174,7 +174,7 @@ def _save_ui_state(payload: dict) -> dict:
                     cur = old
             except Exception:
                 pass
-        for k in ("banners", "picked", "sel", "list", "settings"):
+        for k in ("banners", "picked", "sel", "list", "settings", "hero_presets"):
             if k in payload and payload[k] is not None:
                 cur[k] = payload[k]
         cur["updated_at"] = int(time.time())
