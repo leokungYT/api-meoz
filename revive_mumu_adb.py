@@ -234,10 +234,19 @@ def _process_one_on_mumu(
     proxy_bal,
     proxy_idx: List[int],
     save_lock: threading.Lock,
+    log_fn=None,
+    stop_ev=None,
+    detail_out: Optional[Dict[str, object]] = None,
 ) -> Tuple[bool, str]:
     """Push one XML to MuMu, enter game until lobby (`mainstate`), pull fresh XML to `help-xml/`."""
+    def _emit(m: str) -> None:
+        if log_fn is not None:
+            log_fn(m)
+        else:
+            print(m, flush=True)
+
     short = orig_name[:34]
-    print(f"[{serial}] ▶ เข้าเกม: {short}", flush=True)
+    _emit(f"[{serial}] ▶ เข้าเกม: {short}")
     _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
     _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx)
 
@@ -252,6 +261,9 @@ def _process_one_on_mumu(
     recheck_launched = False
 
     while time.time() < deadline:
+        if stop_ev is not None and stop_ev.is_set():
+            _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+            return False, "หยุดโดยผู้ใช้"
         img = _screencap_bgr(serial)
         if img is None:
             time.sleep(1.5)
@@ -279,7 +291,7 @@ def _process_one_on_mumu(
             auth_fails += 1
             if wait_manual:
                 if auth_fails == 1:
-                    print(f"[{serial}] ⚠️ {short}: เจอหน้า authfail/401 — กำลังรอให้กดล็อกอินเองบนจอ MuMu...", flush=True)
+                    _emit(f"[{serial}] ⚠️ {short}: เจอ authfail/401 — กำลังรอให้กดล็อกอินเองบนจอ MuMu...")
                 time.sleep(2.0)
                 continue
             if net_swaps < 1 and proxy_pool:
@@ -297,7 +309,7 @@ def _process_one_on_mumu(
 
         if is_net and net_swaps < 3:
             net_swaps += 1
-            print(f"[{serial}] 🔄 {short}: เจอปัญหาเน็ต — สลับ Proxy แล้วกดลองใหม่ ({net_swaps}/3)", flush=True)
+            _emit(f"[{serial}] 🔄 {short}: เจอปัญหาเน็ต — สลับ Proxy แล้วกดลองใหม่ ({net_swaps}/3)")
             _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx)
             for p_net in (PIC_CHECK, PIC_UNKNOWN):
                 pos = ImgSearchADB(img, p_net, 0.85) if os.path.isfile(p_net) else []
@@ -356,6 +368,8 @@ def _process_one_on_mumu(
         rsn, lv, rb = _verify_api_snapshot(tmp_pulled, proxy_bal)
         with save_lock:
             dest = web_app._save_help_xml_copy(tmp_pulled, orig_name, parsed["udid"], xid=f"mumu_{int(time.time())}")
+        if detail_out is not None:
+            detail_out.update({"rsn": rsn, "level": lv, "ruby": rb, "help_path": dest})
         info_txt = f" · {rsn} LV{lv} · 💎 {rb} Rb" if rsn else ""
         return True, f"เก็บเข้า help-xml/{os.path.basename(dest)}{info_txt}"
     finally:
