@@ -24,6 +24,12 @@ import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 import cv2
 import numpy as np
 
@@ -37,7 +43,7 @@ from lgrgs_api.flows import runner
 from src import config as src_cfg
 from src.automation import proxy_bridge as _pb
 from src.automation.proxy_bridge import is_enabled as _pb_enabled, rotate_for_device as _pb_rotate
-from src.imaging import ImgSearchADB
+from src.imaging import ImgSearchADB, ImgSearchADB_multi
 
 ADB_EXE = os.path.join(ROOT, "bin", "adb", "adb.exe")
 if not os.path.isfile(ADB_EXE):
@@ -456,6 +462,151 @@ def _tap(serial: str, x: int, y: int) -> None:
         pass
 
 
+def _swipe(serial: str, x1: int, y1: int, x2: int, y2: int, duration: int = 300) -> None:
+    try:
+        _adb(serial, ["shell", "input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(int(duration))], timeout=6.0)
+    except Exception:
+        pass
+
+
+def _is_terms_checked(img: np.ndarray, cx: int, cy: int) -> bool:
+    h, w = img.shape[:2]
+    x1, x2 = max(0, cx - 12), min(w, cx + 12)
+    y1, y2 = max(0, cy - 12), min(h, cy + 12)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    patch = img[y1:y2, x1:x2]
+    b, g, r = patch[:, :, 0].astype(np.int32), patch[:, :, 1].astype(np.int32), patch[:, :, 2].astype(np.int32)
+    return int(np.sum((g - r > 35) & (g - b > 40) & (g > 110) & (b < 120))) >= 12
+
+
+def _is_terms_teal(img: np.ndarray, cx: int, cy: int) -> bool:
+    h, w = img.shape[:2]
+    x1, x2 = max(0, cx - 12), min(w, cx + 12)
+    y1, y2 = max(0, cy - 12), min(h, cy + 12)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    patch = img[y1:y2, x1:x2]
+    b, g, r = patch[:, :, 0].astype(np.int32), patch[:, :, 1].astype(np.int32), patch[:, :, 2].astype(np.int32)
+    return int(np.sum((b > 110) & (g > 140) & (r < 110))) >= 20
+
+
+def _find_unchecked_terms_boxes(img: np.ndarray, allow_fallback: bool = False) -> List[Tuple[int, int]]:
+    h, w = img.shape[:2]
+    x_min, y_min, y_max = int(w * 0.85), int(h * 0.17), h - 4
+    cands: List[Tuple[int, int]] = []
+    for fn, thr in (("Terms4.png", 0.75), ("Terms2.png", 0.76), ("Terms.png", 0.76)):
+        tp = os.path.join(ROOT, "bin", "pic", fn)
+        if not os.path.isfile(tp):
+            continue
+        for cx, cy in ImgSearchADB_multi(img, tp, thr):
+            if not (x_min <= cx <= w and y_min <= cy <= y_max):
+                continue
+            if _is_terms_checked(img, cx, cy) or _is_terms_teal(img, cx, cy):
+                continue
+            if all(abs(cy - py) >= 20 for _, py in cands):
+                cands.append((cx, cy))
+    if not cands and allow_fallback:
+        for fx, fy in ((925, 177), (925, 336), (925, 423), (925, 510)):
+            cx, cy = int(round(fx * w / 960.0)), int(round(fy * h / 540.0))
+            if _is_terms_checked(img, cx, cy) or _is_terms_teal(img, cx, cy):
+                continue
+            patch = img[max(0, cy - 12):min(h, cy + 12), max(0, cx - 12):min(w, cx + 12)]
+            if patch.size and int(np.sum(np.min(patch, axis=2) < 220)) >= 20:
+                cands.append((cx, cy))
+    cands.sort(key=lambda p: p[1])
+    return cands
+
+
+def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
+    """Handle LINE GAME Terms of Use modal/checkboxes/Agree (ported from src/automation/bot.py)."""
+    dismissed_fail = False
+    cur = img
+    for _ in range(2):
+        fpos = ImgSearchADB(cur, os.path.join(ROOT, "bin", "pic", "failterm.png"), 0.85) or ImgSearchADB(
+            cur, os.path.join(ROOT, "bin", "pic", "Mterm.png"), 0.85
+        )
+        if not fpos:
+            break
+        fx, fy = int(fpos[0][0]), int(fpos[0][1])
+        h, w = cur.shape[:2]
+        x1, x2 = max(0, fx + 250), min(w, fx + 450)
+        y1, y2 = max(0, fy + 15), min(h, fy + 85)
+        cx, cy = fx + 360, fy + 46
+        if x2 > x1 and y2 > y1:
+            sub = cur[y1:y2, x1:x2]
+            b, g, r = sub[:, :, 0].astype(np.int32), sub[:, :, 1].astype(np.int32), sub[:, :, 2].astype(np.int32)
+            ys, xs = np.where((g - r > 35) & (g - b > 40) & (g > 110) & (b < 120))
+            if len(xs) >= 10:
+                cx = x1 + (int(xs.min()) + int(xs.max())) // 2
+                cy = y1 + (int(ys.min()) + int(ys.max())) // 2
+        _tap(serial, cx, cy)
+        time.sleep(0.6)
+        dismissed_fail = True
+        nxt = _screencap_bgr(serial)
+        if nxt is not None:
+            cur = nxt
+        else:
+            break
+
+    p_line = os.path.join(ROOT, "bin", "pic", "Linegame.png")
+    p_terms = os.path.join(ROOT, "bin", "pic", "Terms.png")
+    p_agree = os.path.join(ROOT, "bin", "pic", "agree.png")
+    on_terms = bool(
+        dismissed_fail
+        or (os.path.isfile(p_line) and ImgSearchADB(cur, p_line, 0.85))
+        or (os.path.isfile(p_terms) and ImgSearchADB(cur, p_terms, 0.80))
+    )
+    if not on_terms:
+        return False
+
+    h, w = cur.shape[:2]
+    sx1, sy_top, sy_bot = int(round(597 * w / 960.0)), int(round(150 * h / 540.0)), int(round(447 * h / 540.0))
+    sx2 = int(round(588 * w / 960.0))
+    if dismissed_fail:
+        _swipe(serial, sx2, sy_top, sx1, sy_bot, 300)
+        time.sleep(0.7)
+        nxt = _screencap_bgr(serial)
+        if nxt is not None:
+            cur = nxt
+
+    agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+    for _ in range(2):
+        boxes = _find_unchecked_terms_boxes(cur, allow_fallback=not bool(agree_pos))
+        if not boxes:
+            break
+        for cx, cy in boxes:
+            _tap(serial, cx, cy)
+            time.sleep(0.35)
+        nxt = _screencap_bgr(serial)
+        if nxt is not None:
+            cur = nxt
+        else:
+            break
+
+    agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+    if not agree_pos:
+        _swipe(serial, sx1, sy_bot, sx2, sy_top, 300)
+        time.sleep(0.8)
+        nxt = _screencap_bgr(serial)
+        if nxt is not None:
+            cur = nxt
+            for cx, cy in _find_unchecked_terms_boxes(cur, allow_fallback=False):
+                _tap(serial, cx, cy)
+                time.sleep(0.35)
+            nxt2 = _screencap_bgr(serial)
+            if nxt2 is not None:
+                cur = nxt2
+            agree_pos = ImgSearchADB(cur, p_agree, 0.80) if os.path.isfile(p_agree) else []
+
+    if agree_pos:
+        _tap(serial, agree_pos[0][0], agree_pos[0][1])
+    else:
+        _tap(serial, int(round(425 * w / 960.0)), int(round(430 * h / 540.0)))
+    time.sleep(0.8)
+    return True
+
+
 def _push_xml(serial: str, local_xml: str) -> bool:
     tmp_remote = "/sdcard/temp_revive_in.xml"
     r1 = _adb(serial, ["push", local_xml, tmp_remote], timeout=15.0)
@@ -731,13 +882,42 @@ def _process_one_on_mumu(
         elif is_net and net_swaps >= max_swaps:
             return False, f"เกมติดเน็ต/{'Unknown error' if is_unknown else 'check'} เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
 
-        # Dismiss normal popups / TOS / download dialog
+        # Dismiss LINE GAME Terms of Use (checkboxes + scroll + Agree) + normal popups
         clicked = False
-        for pic_p, xy in _POPUP_TAPS:
-            if os.path.isfile(pic_p) and ImgSearchADB(img, pic_p, 0.85):
-                _tap(serial, xy[0], xy[1])
+        if _handle_terms_screen(serial, img):
+            clicked = True
+        if not clicked:
+            p_a5 = os.path.join(ROOT, "bin", "pic", "apple_th5.png")
+            if os.path.isfile(p_a5) and ImgSearchADB(img, p_a5, 0.85):
+                _tap(serial, 583, 216)
+                time.sleep(0.4)
+                _tap(serial, 474, 423)
                 clicked = True
-                break
+        if not clicked:
+            for sp_fn in ("special_stage.png", "special_stage1.png", "special_stage2.png"):
+                sp_p = os.path.join(ROOT, "bin", "pic", sp_fn)
+                if os.path.isfile(sp_p):
+                    sp_pos = ImgSearchADB(img, sp_p, 0.85)
+                    if sp_pos:
+                        if sp_fn == "special_stage.png":
+                            _tap(serial, sp_pos[0][0], sp_pos[0][1])
+                            time.sleep(1.2)
+                        _adb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"], timeout=5.0)
+                        clicked = True
+                        break
+        if not clicked:
+            for l_fn in ("leonard.png", "leonard2.png"):
+                l_p = os.path.join(ROOT, "bin", "pic", l_fn)
+                if os.path.isfile(l_p) and ImgSearchADB(img, l_p, 0.85):
+                    _tap(serial, 871, 495)
+                    clicked = True
+                    break
+        if not clicked:
+            for pic_p, xy in _POPUP_TAPS:
+                if os.path.isfile(pic_p) and ImgSearchADB(img, pic_p, 0.85):
+                    _tap(serial, xy[0], xy[1])
+                    clicked = True
+                    break
         if not clicked:
             for pic_p in _DISMISS_PICS:
                 if os.path.isfile(pic_p):
