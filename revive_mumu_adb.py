@@ -237,6 +237,7 @@ def default_login_cfg() -> dict:
         "max_net_swaps": 5,
         "claim_7day": False,
         "wait_manual": False,
+        "fast_pull_on_refresh": True,
     }
     lgr_cfg = os.path.join(os.path.dirname(ROOT), "LGR", "configmain.json")
     if os.path.isfile(lgr_cfg):
@@ -701,6 +702,17 @@ def _push_xml(serial: str, local_xml: str) -> bool:
     return r2.returncode == 0
 
 
+def _read_remote_xml_text(serial: str) -> str:
+    """Quickly read remote `_LINE_COCOS_PREF_KEY.xml` over `su -c cat` to detect rotated `LF_AC`."""
+    try:
+        r = _adb(serial, ["shell", f"su -c 'cat {PREFS_REMOTE}'"], timeout=4.0)
+        if r.returncode == 0 and r.stdout:
+            return r.stdout.decode("utf-8", "replace")
+    except Exception:
+        pass
+    return ""
+
+
 def _pull_xml(serial: str, local_dest: str) -> bool:
     tmp_remote = "/sdcard/temp_revive_out.xml"
     r1 = _adb(serial, ["shell", f"su -c 'cp {PREFS_REMOTE} {tmp_remote} && chmod 644 {tmp_remote}'"], timeout=10.0)
@@ -823,13 +835,24 @@ def _process_one_on_mumu(
     max_net_swaps: int = 5,
     claim_7day: bool = False,
     direct_only: bool = False,
+    fast_pull_on_refresh: bool = True,
 ) -> Tuple[bool, str]:
-    """Push one XML to MuMu, enter game until lobby (`mainstate`), pull fresh XML to `help-xml/`."""
+    """Push one XML to MuMu, enter game (or fast-pull once LF_AC rotates & passes `/home`), save to `help-xml/`."""
     def _emit(m: str) -> None:
         if log_fn is not None:
             log_fn(m)
         else:
             print(m, flush=True)
+
+    orig_parsed = None
+    try:
+        with open(item_path, "r", encoding="utf-8", errors="replace") as fh:
+            orig_parsed = web_app._parse_pref_xml(fh.read())
+    except OSError:
+        pass
+    orig_lf = str((orig_parsed or {}).get("LF_AC") or "")
+    orig_udid = str((orig_parsed or {}).get("udid") or "")
+    fast_pull = bool(fast_pull_on_refresh) and not bool(claim_7day)
 
     short = orig_name[:34]
     _emit(f"[{serial}] ▶ เข้าเกม: {short}")
@@ -853,6 +876,7 @@ def _process_one_on_mumu(
     seven_day_taps = 0
     idle_stuck_since: Optional[float] = None
     title_checks = 0
+    last_xml_poll = time.monotonic()
 
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -1064,6 +1088,32 @@ def _process_one_on_mumu(
             except Exception:
                 pass
 
+        if fast_pull and orig_lf and time.monotonic() - last_xml_poll >= 1.5:
+            last_xml_poll = time.monotonic()
+            rem_txt = _read_remote_xml_text(serial)
+            rem_p = web_app._parse_pref_xml(rem_txt) if rem_txt else None
+            if rem_p and rem_p.get("LF_AC") and rem_p["LF_AC"] != orig_lf and (not orig_udid or rem_p.get("udid") == orig_udid):
+                fd_c, tmp_c = tempfile.mkstemp(prefix="mumu_fast_", suffix=".xml")
+                os.close(fd_c)
+                try:
+                    with open(tmp_c, "w", encoding="utf-8") as cf:
+                        cf.write(rem_txt)
+                    rsn, lv, rb = _verify_api_snapshot(tmp_c, proxy_bal)
+                    if rsn:
+                        _emit(f"[{serial}] ⚡ {short}: ได้ LF_AC ใหม่แล้ว ({rsn} LV{lv}) — ดึงเก็บทันทีไม่ต้องรอเข้าหน้าหลัก!")
+                        _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
+                        with save_lock:
+                            dest = web_app._save_help_xml_copy(tmp_c, orig_name, rem_p["udid"], xid=f"mumu_{int(time.time())}")
+                        if detail_out is not None:
+                            detail_out.update({"rsn": rsn, "level": lv, "ruby": rb, "help_path": dest})
+                        return True, f"เก็บเข้า help-xml/{os.path.basename(dest)} · {rsn} LV{lv} · 💎 {rb} Rb (ไว)"
+                finally:
+                    if os.path.isfile(tmp_c):
+                        try:
+                            os.remove(tmp_c)
+                        except OSError:
+                            pass
+
         time.sleep(1.8)
 
     if not entered_lobby:
@@ -1161,6 +1211,7 @@ def run_mumu_watch(
     black_timeout = max(0, int(lc.get("black_screen_timeout") if "black_screen_timeout" in lc else 8))
     max_swaps = max(1, int(lc.get("max_net_swaps") or 5))
     claim_7day = bool(lc.get("claim_7day", False))
+    fast_pull = bool(lc.get("fast_pull_on_refresh", True)) and not claim_7day
     direct_only = (not use_proxy) or bool(lc.get("direct_game_only", False))
 
     proxy_pool: List[str] = []
@@ -1221,6 +1272,7 @@ def run_mumu_watch(
                 save_lock=save_lock,
                 black_screen_timeout=black_timeout, max_net_swaps=max_swaps,
                 claim_7day=claim_7day, direct_only=direct_only,
+                fast_pull_on_refresh=fast_pull,
             )
             with save_lock:
                 if ok:

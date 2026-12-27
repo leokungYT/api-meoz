@@ -100,6 +100,7 @@ def _read_proxy_state() -> dict:
         "max_net_swaps": int(lc.get("max_net_swaps", 5) or 5),
         "claim_7day": bool(lc.get("claim_7day", False)),
         "wait_manual": bool(lc.get("wait_manual", False)),
+        "fast_pull_on_refresh": bool(lc.get("fast_pull_on_refresh", True)),
     }
 
 
@@ -288,6 +289,7 @@ _HTML = r"""<!doctype html>
           <div class="row" style="gap:5px"><span class="muted">สลับเน็ตสูงสุด:</span><input id="cfg-swaps" type="number" value="5" min="1" max="20" style="width:62px"></div>
         </div>
         <div class="row" style="margin-bottom:10px;gap:14px">
+          <label class="sw"><input type="checkbox" id="cfg-fast" checked><span>⚡ ดึงไฟล์ทันทีเมื่อได้ LF_AC ใหม่ (ไม่ต้องรอโหลด/เข้าหน้าหลัก)</span></label>
           <label class="sw"><input type="checkbox" id="cfg-7day"><span>7-Day (กดรับ 7 วัน)</span></label>
           <label class="sw"><input type="checkbox" id="wait-manual"><span>เจอ 401/authfail หยุดรอเรากดล็อกอินเองบนจอ MuMu</span></label>
         </div>
@@ -394,6 +396,7 @@ async function loadProxy(){
   if (document.getElementById('cfg-swaps')) document.getElementById('cfg-swaps').value = p.max_net_swaps || 5;
   if (document.getElementById('cfg-7day')) document.getElementById('cfg-7day').checked = !!p.claim_7day;
   if (document.getElementById('wait-manual')) document.getElementById('wait-manual').checked = !!p.wait_manual;
+  if (document.getElementById('cfg-fast')) document.getElementById('cfg-fast').checked = p.fast_pull_on_refresh !== false;
   const b = document.getElementById('px-badge');
   b.textContent = dir ? 'Direct IP (ไม่ใช้ Proxy)' : `Webshare: ${p.count||0} IP`;
   b.className = 'pill ' + (!dir && p.count ? 'g' : 'b');
@@ -414,6 +417,7 @@ function _pxPayload(){
     max_net_swaps: parseInt(document.getElementById('cfg-swaps').value||'5',10)||5,
     claim_7day: !!document.getElementById('cfg-7day').checked,
     wait_manual: !!document.getElementById('wait-manual').checked,
+    fast_pull_on_refresh: !!(document.getElementById('cfg-fast')?.checked ?? true),
   };
 }
 async function saveProxy(){
@@ -469,6 +473,7 @@ async function startRun(all){
     black_screen_timeout: parseInt(document.getElementById('cfg-black').value||'8',10)||0,
     max_net_swaps: parseInt(document.getElementById('cfg-swaps').value||'5',10)||5,
     claim_7day: !!document.getElementById('cfg-7day').checked,
+    fast_pull_on_refresh: !!(document.getElementById('cfg-fast')?.checked ?? true),
   });
   document.getElementById('status').textContent = r.ok ? `🚀 กำลังรัน ${r.started} ไฟล์บน ${r.devices} จอ...` : ('❌ ' + (r.err||r.msg));
   loadState();
@@ -650,6 +655,7 @@ class Handler(BaseHTTPRequestHandler):
                     "max_net_swaps": max(1, min(20, int(body.get("max_net_swaps") or 5))),
                     "claim_7day": bool(body.get("claim_7day", False)),
                     "wait_manual": bool(body.get("wait_manual", False)),
+                    "fast_pull_on_refresh": bool(body.get("fast_pull_on_refresh", True)),
                 })
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
                 if enabled and norm_text.strip():
@@ -798,6 +804,7 @@ class Handler(BaseHTTPRequestHandler):
             black_timeout = max(0, int(body.get("black_screen_timeout") if "black_screen_timeout" in body else 8))
             max_net_swaps = max(1, min(20, int(body.get("max_net_swaps") or 5)))
             claim_7day = bool(body.get("claim_7day", False))
+            fast_pull = bool(body.get("fast_pull_on_refresh", True)) and not claim_7day
             direct_only = bool(body.get("direct_game_only", False))
             _sync_from_mumu_in()
             with _LOCK:
@@ -865,6 +872,7 @@ class Handler(BaseHTTPRequestHandler):
                             save_lock=_SAVE_LOCK, log_fn=_log, stop_ev=_STOP_EV, detail_out=detail,
                             black_screen_timeout=black_timeout, max_net_swaps=max_net_swaps,
                             claim_7day=claim_7day, direct_only=direct_only,
+                            fast_pull_on_refresh=fast_pull,
                         )
                         with _LOCK:
                             if rid in _ROWS:
