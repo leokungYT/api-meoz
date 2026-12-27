@@ -78,6 +78,7 @@ swap_bot/*.log
 # ---- lgrgs_api: sessions, captures and reverse-engineering artifacts ----
 # accounts/ holds live LF_AC session cookies - never commit it.
 lgrgs_api/accounts/
+/help-xml/
 lgrgs_api/_captures/
 lgrgs_api/_certs/
 lgrgs_api/_artifacts/

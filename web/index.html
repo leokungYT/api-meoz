@@ -341,6 +341,7 @@
   body[data-tab="farm"]     [data-page]:not([data-page="farm"])    {display:none !important}
   body[data-tab="pvp"]      [data-page]:not([data-page="pvp"])     {display:none !important}
   body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
+  body[data-tab="revive"]   [data-page]:not([data-page="revive"])  {display:none !important}
   body[data-tab="team"]     [data-page]:not([data-page="team"])    {display:none !important}
   body[data-tab="check"]    [data-page]:not([data-page="check"])   {display:none !important}
   body[data-tab="accounts"] [data-page]:not([data-page="accounts"]){display:none !important}
@@ -349,6 +350,7 @@
   body[data-tab="farm"]     main{display:none}
   body[data-tab="pvp"]      main{display:none}
   body[data-tab="login"]    main{display:none}
+  body[data-tab="revive"]   main{display:none}
   body[data-tab="team"]     main{display:none}
   body[data-tab="check"]    main{display:none}
   body[data-tab="accounts"] main{grid-template-columns:1fr}
@@ -1120,9 +1122,16 @@
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
           <div style="font-weight:700;font-size:14px;color:#b45309">ลากไฟล์ .xml / .zip มาวาง หรือกดเลือกไฟล์</div>
-          <div class="muted" style="font-size:12px">รองรับหลายไฟล์พร้อมกัน — ชุบเสร็จกดโหลด ZIP ไปใช้กับทุกแท็บได้ทันที</div>
+          <div class="muted" style="font-size:12px">รองรับหลายไฟล์พร้อมกัน — ชุบเสร็จเก็บลงโฟลเดอร์ <code>help-xml/</code> ใช้ชื่อไฟล์เดิม 100%</div>
           <input id="rv-file" type="file" accept=".xml,.zip" multiple style="display:none" onchange="rvHandleFiles(this.files);this.value=''">
         </label>
+        <input id="rv-dir" type="file" webkitdirectory directory multiple style="display:none" onchange="rvHandleFiles(this.files);this.value=''">
+        <div class="row" style="gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('rv-file').click()">📄 เลือกไฟล์ (.xml / .zip)</button>
+          <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('rv-dir').click()">📁 เลือกทั้งโฟลเดอร์</button>
+          <button type="button" class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="openAccountsDir('HELP_XML')">📂 เปิดโฟลเดอร์ help-xml</button>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:6px">📁 เก็บไฟล์ที่ชุบแล้วอัตโนมัติใน: <code id="rv-help-dir">help-xml/</code> (คงชื่อไฟล์เดิมทุกไฟล์)</div>
 
         <div class="row" style="gap:8px;margin-top:12px;align-items:end;flex-wrap:wrap">
           <div style="flex:1;min-width:110px">
@@ -1172,7 +1181,7 @@
           <span class="pill b" id="rv-tbl-count">0</span>
         </div>
         <div class="flex" style="gap:8px;align-items:center">
-          <button class="small ghost" style="margin:0" onclick="openAccountsDir('REVIVED_XML')">📂 เปิดโฟลเดอร์</button>
+          <button class="small ghost" style="margin:0" onclick="openAccountsDir('HELP_XML')">📂 เปิดโฟลเดอร์ help-xml</button>
           <button class="small ghost" style="margin:0" onclick="_rvSig='';loadRevive()">↻ รีเฟรช</button>
         </div>
       </div>
@@ -5282,8 +5291,12 @@ function renderFarm(){
 let RV_ROWS = [], RV_LOGS = [], RV_ACTIVE = false, _rvSig = '', _rvPoll = null;
 
 async function rvHandleFiles(files){
-  const list = Array.from(files || []);
-  if (!list.length) return;
+  const list = Array.from(files || []).filter(f => /\.(xml|zip)$/i.test(f.name || ''));
+  if (!list.length){
+    const st = document.getElementById('rv-status');
+    if (st) st.textContent = 'ไม่พบไฟล์ .xml หรือ .zip ในที่เลือก';
+    return;
+  }
   const st = document.getElementById('rv-status');
   let added = 0, failed = 0;
   for (let i = 0; i < list.length; i++){
@@ -5356,6 +5369,8 @@ async function rvDeleteOne(rid){
 async function loadRevive(){
   try{
     const d = await API.get('/api/revive/list');
+    const hd = document.getElementById('rv-help-dir');
+    if (hd && d.help_dir) hd.textContent = d.help_dir;
     const next = d.rows || [], logs = d.logs || [], active = !!d.active;
     const sig = [next.length, active?1:0, logs.length,
       next.map(r => `${r.id}:${r.status}:${r.rsn||''}:${r.level||0}:${r.ruby||0}:${r.error||''}`).join(',')

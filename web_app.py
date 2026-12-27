@@ -287,6 +287,7 @@ PVP_DIR = os.path.join(ACCOUNTS_DIR, "PVP_GRIND")
 PVP_DB = os.path.join(PVP_DIR, "_db.json")
 REVIVE_DIR = os.path.join(ACCOUNTS_DIR, "REVIVED_XML")
 REVIVE_DB = os.path.join(REVIVE_DIR, "_db.json")
+HELP_XML_DIR = os.path.join(HERE, "help-xml")
 
 # --- VPN rotator (inline, no external swap_bot.py) ---
 import random as _random
@@ -5293,6 +5294,34 @@ def _write_pref_xml_atomic(xml_path: str, udid: str, lf_ac: str, nation: str = "
         return False
 
 
+def _save_help_xml_copy(xml_path: str, orig_filename: str, udid: str, xid: str = "") -> str:
+    """Save a revived XML into ``help-xml/<original_filename>`` keeping its original name."""
+    if not xml_path or not os.path.isfile(xml_path):
+        return ""
+    os.makedirs(HELP_XML_DIR, exist_ok=True)
+    base_name = os.path.basename((orig_filename or "revived.xml").replace("\\", "/")).strip() or "revived.xml"
+    if not base_name.lower().endswith(".xml"):
+        base_name += ".xml"
+    dest = os.path.join(HELP_XML_DIR, base_name)
+    if os.path.isfile(dest) and udid:
+        try:
+            with open(dest, "r", encoding="utf-8", errors="replace") as fh:
+                existing = _parse_pref_xml(fh.read())
+            if existing and existing.get("udid") and existing["udid"] != udid:
+                stem, ext = os.path.splitext(base_name)
+                suffix = (xid or uuid.uuid4().hex)[-4:]
+                dest = os.path.join(HELP_XML_DIR, f"{stem}_{suffix}{ext}")
+        except Exception:
+            pass
+    with open(xml_path, "rb") as rf:
+        raw = rf.read()
+    tmp = f"{dest}.{threading.get_ident()}.tmp"
+    with open(tmp, "wb") as wf:
+        wf.write(raw)
+    os.replace(tmp, dest)
+    return dest
+
+
 def _revive_guest_session(api, udid: str, nation: str = "TH", proxy: str | None = None,
                           xml_path: str = "", lock=None) -> str:
     """Revive an expired GUEST XML via Trident `check/GUEST` -> `cc` -> `/login` without MuMu."""
@@ -7573,15 +7602,17 @@ class Handler(BaseHTTPRequestHandler):
                 "rows": rows,
                 "active": bool(_REVIVE_ACTIVE[0]),
                 "logs": _rv_logs_tail(120),
+                "help_dir": HELP_XML_DIR,
             })); return
 
         if path == "/api/revive/xml":
             rid = q("id")
             rec = _rv_db_load().get(rid)
-            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+            xp = (rec.get("help_xml_path") or rec.get("xml_path") or "") if rec else ""
+            if not rec or not os.path.isfile(xp):
                 self._send(404, b"not found", "text/plain"); return
-            fn = rec.get("filename") or f"{rid}.xml"
-            with open(rec["xml_path"], "rb") as fh:
+            fn = os.path.basename(xp) if rec.get("help_xml_path") else (rec.get("filename") or f"{rid}.xml")
+            with open(xp, "rb") as fh:
                 self._send(200, fh.read(), "application/xml; charset=utf-8",
                            headers={"content-disposition": f'attachment; filename="{fn}"'})
             return
@@ -7593,7 +7624,7 @@ class Handler(BaseHTTPRequestHandler):
             used, report = set(), []
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
                 for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
-                    xp = rec.get("xml_path") or ""
+                    xp = rec.get("help_xml_path") or rec.get("xml_path") or ""
                     if not os.path.isfile(xp):
                         continue
                     st = rec.get("status") or "pending"
@@ -8530,7 +8561,16 @@ class Handler(BaseHTTPRequestHandler):
                             rsn = str(pl.get("rsn") or rec.get("rsn") or "")
                             lv = int(pl.get("level") or rec.get("level") or 0)
                             rb = _extract_ruby_balance(home or {})
+                            help_dest = ""
+                            try:
+                                with db_lock:
+                                    help_dest = _save_help_xml_copy(xp, rec.get("filename") or "", udid, xid=xid)
+                            except Exception:
+                                help_dest = ""
                             patch = {"status": ("done" if kind == "revive" else "pending"), "error": "", "rsn": rsn, "level": lv}
+                            if help_dest:
+                                patch["help_xml_path"] = help_dest
+                                patch["help_filename"] = os.path.basename(help_dest)
                             if kind == "pvp":
                                 patch["ruby_start"] = rb
                                 patch["ruby_end"] = rb
@@ -8556,7 +8596,8 @@ class Handler(BaseHTTPRequestHandler):
                             with lk:
                                 done["n"] += 1
                                 done["ok"] += 1
-                            log_fn(f"🩺 [{tag}] ชุบสำเร็จ! · {rsn} LV{lv} · 💎 {rb} Rb (อัปเดต .xml แล้ว)")
+                            help_note = f" → help-xml/{os.path.basename(help_dest)}" if help_dest else ""
+                            log_fn(f"🩺 [{tag}] ชุบสำเร็จ! · {rsn} LV{lv} · 💎 {rb} Rb{help_note}")
                         except Exception as ex:
                             em = str(ex)[:200]
                             upd_fn(xid, {"status": "error", "error": em}, flush=True)
@@ -9085,6 +9126,7 @@ class Handler(BaseHTTPRequestHandler):
                     "FARM_RUBY": FARM_DIR,
                     "PVP_GRIND": PVP_DIR,
                     "REVIVED_XML": REVIVE_DIR,
+                    "HELP_XML": HELP_XML_DIR,
                 }
                 target = bucket_map.get(bucket, ACCOUNTS_DIR)
                 os.makedirs(target, exist_ok=True)
@@ -9550,7 +9592,6 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
     nation = parsed.get("nation") or "TH"
-    nation = parsed.get("nation") or "TH"
     tag = (rec.get("rsn") or rec.get("filename") or pid)[:24]
 
     def _save_fresh_lf_ac() -> None:
@@ -9744,6 +9785,7 @@ def main():
     license_client.require_license()
 
     sync_bootstrap()
+    os.makedirs(HELP_XML_DIR, exist_ok=True)
     _ensure_swap_bot_running()
     _moved = _purge_stray_chk_accounts()
     if _moved: print(f"[web_app] moved {_moved} stray chk_* accounts -> CHECKED/")
