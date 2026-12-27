@@ -239,6 +239,15 @@ _HTML = r"""<!doctype html>
           <h2 style="margin:0">จอ MuMu ที่เชื่อมต่ออยู่</h2>
           <button class="ghost" onclick="refreshDevices()">🔍 สแกนจอ MuMu</button>
         </div>
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <span class="muted">รูปแบบ ADB:</span>
+          <select id="adb-mode" onchange="refreshDevices()" style="flex:1;padding:6px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:12.5px">
+            <option value="auto" selected>อัตโนมัติ (แนะนำ · 1 จอ = 1 พอร์ต 16384+ ไม่ชนกัน)</option>
+            <option value="16xxx">เฉพาะ 127.0.0.1:16384+ (พอร์ตหลัก MuMu)</option>
+            <option value="555x">เฉพาะ 127.0.0.1:555x (พอร์ต ADB เสริม)</option>
+            <option value="emulator">เฉพาะ emulator-* (ตัวจำลอง)</option>
+          </select>
+        </div>
         <div id="dev-list" class="muted">กำลังสแกน...</div>
       </div>
 
@@ -323,19 +332,24 @@ async function testProxy(){
   document.getElementById('px-msg').style.color = alive > 0 ? '#16a34a' : '#dc2626';
 }
 async function refreshDevices(){
-  const d = await API.get('/api/devices');
+  const mode = (document.getElementById('adb-mode')?.value) || 'auto';
+  const d = await API.get('/api/devices?mode=' + encodeURIComponent(mode));
   const devs = d.devices || [];
   const badge = document.getElementById('dev-badge');
   badge.textContent = devs.length ? `MuMu ออนไลน์ ${devs.length} จอ` : 'ไม่พบจอ MuMu (เปิด MuMu ก่อน)';
   badge.className = 'pill ' + (devs.length ? 'g' : 'r');
   document.getElementById('dev-list').innerHTML = devs.length
-    ? devs.map(s => `<span class="pill g" style="margin:2px">${s}</span>`).join(' ')
-    : '<span style="color:#dc2626">ไม่พบจอ MuMu บนพอร์ต ADB 16384+ — กรุณาเปิด MuMu แล้วกด "🔍 สแกนจอ MuMu"</span>';
+    ? devs.map(s => `<label class="pill g" style="margin:2px;cursor:pointer"><input type="checkbox" class="dev-chk" value="${esc(s)}" checked> ${esc(s)}</label>`).join(' ')
+    : '<span style="color:#dc2626">ไม่พบจอ MuMu ในรูปแบบที่เลือก — กรุณาเปิด MuMu หรือเปลี่ยนรูปแบบ ADB</span>';
 }
 async function startRun(all){
   await saveProxy();
+  const checked = Array.from(document.querySelectorAll('.dev-chk:checked')).map(el => el.value);
+  const mode = (document.getElementById('adb-mode')?.value) || 'auto';
   const r = await API.post('/api/start', {
     all: !!all,
+    adb_mode: mode,
+    devices: checked,
     wait_manual: !!document.getElementById('wait-manual').checked,
     wait_sec: parseInt(document.getElementById('wait-sec').value||'120',10)||120,
   });
@@ -424,8 +438,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(_read_proxy_state()).encode("utf-8"))
             return
         if p == "/api/devices":
-            devs = mumu.discover_mumu_devices()
-            self._send(200, json.dumps({"devices": devs}).encode("utf-8"))
+            mode = (q.get("mode") or ["auto"])[0]
+            devs = mumu.discover_mumu_devices(mode=mode)
+            self._send(200, json.dumps({"devices": devs, "mode": mode}).encode("utf-8"))
             return
         if p == "/api/xml":
             rid = (q.get("id") or [""])[0]
@@ -500,6 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                 if enabled:
                     proxy_bridge.start_proxy_watchdog(interval=15)
                 else:
+                    proxy_bridge.get_proxy_manager().disable_all("web ui disabled")
                     for s in mumu.discover_mumu_devices():
                         mumu._clear_mumu_proxy(s)
                 st = _read_proxy_state()
@@ -573,9 +589,16 @@ class Handler(BaseHTTPRequestHandler):
             if _ACTIVE[0]:
                 self._send(200, json.dumps({"ok": False, "err": "กำลังทำงานอยู่แล้ว"}).encode("utf-8"))
                 return
-            devs = mumu.discover_mumu_devices()
+            adb_mode = str(body.get("adb_mode") or "auto")
+            devs = mumu.discover_mumu_devices(mode=adb_mode)
+            req_devs = body.get("devices")
+            if isinstance(req_devs, list) and req_devs:
+                allowed = set(str(x) for x in req_devs)
+                picked = [d for d in devs if d in allowed]
+                if picked:
+                    devs = picked
             if not devs:
-                self._send(200, json.dumps({"ok": False, "err": "ไม่พบจอ MuMu ADB — เปิด MuMu ก่อน"}).encode("utf-8"))
+                self._send(200, json.dumps({"ok": False, "err": "ไม่พบจอ MuMu ADB — เปิด MuMu หรือเลือกจอที่ต้องการก่อน"}).encode("utf-8"))
                 return
             run_all = bool(body.get("all", False))
             wait_manual = bool(body.get("wait_manual", False))

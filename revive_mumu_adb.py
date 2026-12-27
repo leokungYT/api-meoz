@@ -93,8 +93,29 @@ def _serial_sort_key(serial: str) -> tuple:
     return (3, 0)
 
 
-def discover_mumu_devices() -> List[str]:
-    """Find and connect running MuMu 12 ADB devices (`127.0.0.1:16384+`), deduplicated by boot_id."""
+def _serial_matches_mode(serial: str, mode: str) -> bool:
+    mode = (mode or "auto").strip().lower()
+    if mode == "16xxx":
+        m = re.match(r"^127\.0\.0\.1:(\d+)$", serial)
+        return bool(m and int(m.group(1)) >= 16384 and (int(m.group(1)) - 16384) % 32 == 0)
+    if mode == "555x":
+        m = re.match(r"^127\.0\.0\.1:(\d+)$", serial)
+        return bool(m and 5550 <= int(m.group(1)) < 16384)
+    if mode == "emulator":
+        return serial.startswith("emulator-")
+    return True
+
+
+def discover_mumu_devices(mode: str = "auto") -> List[str]:
+    """Find and connect running MuMu 12 ADB devices (`127.0.0.1:16384+`).
+
+    ``mode`` controls which ADB serial format to return:
+    - ``auto`` (default): deduplicate by ``boot_id`` preferring ``127.0.0.1:16384+``
+    - ``16xxx``: only ``127.0.0.1:16384+`` (deduped by ``boot_id``)
+    - ``555x``: only ``127.0.0.1:555x`` aliases (deduped by ``boot_id``)
+    - ``emulator``: only ``emulator-*`` aliases (deduped by ``boot_id``)
+    - ``all``: return every online serial without deduplication
+    """
     ports: List[int] = []
     try:
         out = subprocess.check_output("netstat -an -p tcp", shell=True, text=True, timeout=5, startupinfo=_nowin())
@@ -117,15 +138,20 @@ def discover_mumu_devices() -> List[str]:
         for line in txt.splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[1] == "device" and "7555" not in parts[0] and ":5555" not in parts[0]:
-                candidates.append(parts[0])
+                if _serial_matches_mode(parts[0], mode):
+                    candidates.append(parts[0])
     except Exception:
         pass
 
+    sorted_cands = sorted(set(candidates), key=_serial_sort_key)
+    if (mode or "auto").strip().lower() == "all":
+        return sorted_cands
+
     # MuMu exposes aliases like 127.0.0.1:16416 + 127.0.0.1:5557 + emulator-5556 for one VM.
-    # Keep one canonical serial per Android boot_id, preferring 127.0.0.1:16384+ ports.
+    # Keep one canonical serial per Android boot_id.
     seen_boots: set = set()
     online: List[str] = []
-    for serial in sorted(set(candidates), key=_serial_sort_key):
+    for serial in sorted_cands:
         boot_id = ""
         try:
             br = _adb(serial, ["shell", "cat /proc/sys/kernel/random/boot_id"], timeout=4.0)

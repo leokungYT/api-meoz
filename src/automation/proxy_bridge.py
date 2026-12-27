@@ -17,6 +17,7 @@ Why a host-side bridge?
 from __future__ import annotations
 
 import os
+import re
 import json
 import time
 import base64
@@ -983,6 +984,18 @@ def clear_android_proxy(serial: str, local_port: Optional[int] = None) -> None:
         _log(f"clear_android_proxy({serial}) warning: {e}", Fore.YELLOW)
 
 
+def _serial_rank(serial: str) -> tuple:
+    m = re.match(r"^127\.0\.0\.1:(\d+)$", serial)
+    if m:
+        p = int(m.group(1))
+        if p >= 16384 and (p - 16384) % 32 == 0:
+            return (0, p)
+        return (1, p)
+    if serial.startswith("127.0.0.1:"):
+        return (2, 0)
+    return (3, 0)
+
+
 def _discover_serials() -> List[str]:
     serials: List[str] = []
     try:
@@ -994,20 +1007,31 @@ def _discover_serials() -> List[str]:
                     serials.append(addr)
     except Exception:
         pass
-    if serials:
-        return serials
-    try:
-        out = subprocess.run(
-            [_ADB, "devices"], capture_output=True, text=True, timeout=8,
-            startupinfo=config._no_window(),
-        ).stdout
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device" and "127.0.0.1" in parts[0] and "7555" not in parts[0]:
-                serials.append(parts[0])
-    except Exception:
-        pass
-    return serials
+    if not serials:
+        try:
+            out = subprocess.run(
+                [_ADB, "devices"], capture_output=True, text=True, timeout=8,
+                startupinfo=config._no_window(),
+            ).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "device" and "7555" not in parts[0] and ":5555" not in parts[0]:
+                    if "127.0.0.1" in parts[0] or parts[0].startswith("emulator-"):
+                        serials.append(parts[0])
+        except Exception:
+            pass
+    # Deduplicate MuMu ADB aliases (127.0.0.1:16416 + 127.0.0.1:5557 + emulator-5556)
+    # by Android boot_id, preferring canonical 127.0.0.1:16384+ ports.
+    seen_boots = set()
+    unique: List[str] = []
+    for serial in sorted(set(serials), key=_serial_rank):
+        boot_id = _shell(serial, "cat /proc/sys/kernel/random/boot_id", timeout=4).strip()
+        if boot_id:
+            if boot_id in seen_boots:
+                continue
+            seen_boots.add(boot_id)
+        unique.append(serial)
+    return unique
 
 
 # --------------------------------------------------------------------------
