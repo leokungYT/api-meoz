@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import os
@@ -3046,13 +3047,52 @@ def _purge_stray_chk_accounts():
         except Exception: pass
     return moved
 
+def _stage_hero_xml_many(items: list[tuple[str, str, str, bool]]) -> tuple[int, int]:
+    """Batch-stage ``(xml_text, filename, ext_path, external)`` into CHECKED_DB in one atomic save."""
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    now_ts = int(time.time())
+    new_recs: dict[str, dict] = {}
+    ok_cnt = 0
+    fail_cnt = 0
+    for xml_text, filename, ext_path, is_ext in items:
+        parsed = _parse_pref_xml(xml_text)
+        if not parsed:
+            fail_cnt += 1
+            continue
+        short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
+        cid = f"chk_{now_ts*1000}_{uuid.uuid4().hex[:6]}"
+        name = f"chk_{short[:40]}_{cid[-6:]}"
+        if is_ext and ext_path and os.path.isfile(ext_path):
+            xml_path = ext_path
+        else:
+            xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
+            with open(xml_path, "w", encoding="utf-8") as f:
+                f.write(xml_text)
+            is_ext = False
+        new_recs[cid] = {
+            "id": cid, "name": name, "filename": os.path.basename(filename or "upload.xml"),
+            "udid": parsed["udid"], "nation": parsed["nation"],
+            "xml_path": xml_path, "external": bool(is_ext), "saved_at": now_ts,
+            "codes": [], "team": [], "snapshot": {}, "targets": [],
+            "hits": [], "status": "pending",
+            "_lf_ac": parsed["LF_AC"],
+        }
+        ok_cnt += 1
+    if new_recs:
+        db = _checked_db_load()
+        db.update(new_recs)
+        _checked_db_save(db)
+    return ok_cnt, fail_cnt
+
+
 def _checked_delete(cid: str):
     db = _checked_db_load()
     rec = db.pop(cid, None)
     if not rec: return False
-    try:
-        if os.path.exists(rec.get("xml_path", "")): os.remove(rec["xml_path"])
-    except Exception: pass
+    if not rec.get("external"):
+        try:
+            if os.path.exists(rec.get("xml_path", "")): os.remove(rec["xml_path"])
+        except Exception: pass
     for _d in (CHECKED_DIR, ACCOUNTS_DIR):
         try:
             p = store._path(_d, rec.get("name", ""))
@@ -7555,8 +7595,39 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/check/list":
             db = _checked_db_load()
-            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
-            self._send(200, _json({"rows": rows})); return
+            vals = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            slim = len(vals) > 2500
+            stock_counts: dict[str, int] = {}
+            rows = []
+            for r in vals:
+                row = {k: v for k, v in r.items() if k != "_lf_ac"}
+                c_list = r.get("codes") or []
+                for c in set(c_list):
+                    stock_counts[c] = stock_counts.get(c, 0) + 1
+                row["codes_count"] = len(c_list)
+                if slim:
+                    row["codes"] = []
+                rows.append(row)
+            stock = [{"code": c, "count": cnt} for c, cnt in sorted(stock_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+            self._send(200, _json({"rows": rows, "slim": slim, "stock": stock})); return
+
+        if path == "/api/check/hero_ids":
+            code_q = q("code").strip().lower()
+            db = _checked_db_load()
+            ids = []
+            if code_q:
+                for cid, r in db.items():
+                    if any(str(c).lower() == code_q for c in (r.get("codes") or [])):
+                        ids.append(cid)
+            self._send(200, _json({"ok": True, "code": q("code"), "ids": ids})); return
+
+        if path == "/api/check/detail":
+            cid = q("id")
+            db = _checked_db_load(); rec = db.get(cid)
+            if not rec:
+                self._send(404, _json({"ok": False, "err": "no such id"})); return
+            safe = {k: v for k, v in rec.items() if k != "_lf_ac"}
+            self._send(200, _json({"ok": True, "rec": safe})); return
 
         if path == "/api/check/xml":
             cid = q("id")
@@ -7570,23 +7641,35 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/check/zip_hits":
+            hero_code = q("code").strip().lower()
             db = _checked_db_load()
             buf = io.BytesIO()
             n = 0
+            used_names: set[str] = set()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
                 for rec in db.values():
-                    if not (rec.get("hits") or []): continue
+                    if hero_code:
+                        if not any(str(c).lower() == hero_code for c in (rec.get("codes") or [])):
+                            continue
+                    elif not (rec.get("hits") or []):
+                        continue
                     xp = rec.get("xml_path") or ""
                     if not os.path.exists(xp): continue
-                    hero = (rec["hits"][0].get("code") or "HIT")
+                    hero = hero_code or (rec["hits"][0].get("code") or "HIT")
                     uid = (rec.get("snapshot", {}).get("user_key") or "")[-8:]
                     base = re.sub(r"[^A-Za-z0-9_\-]+", "", f"{hero}+[{uid}]+") or rec.get("name", "hit")
-                    zf.write(xp, arcname=f"{base}_LINE_COCOS_PREF_KEY.xml")
+                    arc = f"{base}_LINE_COCOS_PREF_KEY.xml"
+                    if arc in used_names:
+                        arc = f"{base}_{n+1}_LINE_COCOS_PREF_KEY.xml"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
                     n += 1
             if not n:
-                self._send(404, _json({"ok": False, "err": "ยังไม่เจอ HIT"})); return
+                msg = f"ยังไม่เจอไอดีที่มี {hero_code}" if hero_code else "ยังไม่เจอ HIT"
+                self._send(404, _json({"ok": False, "err": msg})); return
+            dl_name = f"hero_{re.sub(r'[^A-Za-z0-9_-]+', '_', hero_code)}.zip" if hero_code else "hero_check_hits.zip"
             self._send(200, buf.getvalue(), "application/zip",
-                       headers={"content-disposition": 'attachment; filename="hero_check_hits.zip"'})
+                       headers={"content-disposition": f'attachment; filename="{dl_name}"'})
             return
 
         if path == "/api/login_batch/list":
@@ -9092,7 +9175,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _json({"ok": True, "removed": n})); return
 
         if path == "/api/check/stage":
-            # just persist raw xml to db as pending (no login)
+            # just persist raw xml / zip to db as pending (no login)
+            zip_b64 = body.get("zip_b64")
+            if zip_b64:
+                try:
+                    raw_items = _login_extract_zip(base64.b64decode(zip_b64))
+                    ok_n, fail_n = _stage_hero_xml_many([(txt, fn, "", False) for fn, txt in raw_items])
+                    self._send(200, _json({"ok": True, "added": ok_n, "failed": fail_n}))
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": str(exc)[:300]}))
+                return
             xml_text = str(body.get("xml") or "")
             filename = str(body.get("filename") or "upload.xml")
             try:
@@ -9101,6 +9193,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json({"ok": True, "rec": safe}))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)[:300], "filename": filename}))
+            return
+
+        if path == "/api/check/import_path":
+            fp = str(body.get("path") or "").strip().strip('"')
+            if not fp or not os.path.exists(fp):
+                self._send(200, _json({"ok": False, "err": f"ไม่พบ Path: {fp}"})); return
+            try:
+                batch_items: list[tuple[str, str, str, bool]] = []
+                if os.path.isdir(fp):
+                    for dp, dns, fns in os.walk(fp):
+                        dns[:] = [d for d in dns if d not in ("_done", "_failed", "_dead_404") and not d.startswith(".")]
+                        for fn in sorted(fns):
+                            full = os.path.join(dp, fn)
+                            if fn.lower().endswith(".xml"):
+                                batch_items.append((open(full, "r", encoding="utf-8", errors="replace").read(), fn, full, True))
+                            elif fn.lower().endswith(".zip"):
+                                for zfn, ztxt in _login_extract_zip(open(full, "rb").read()):
+                                    batch_items.append((ztxt, zfn, "", False))
+                elif fp.lower().endswith(".zip"):
+                    for zfn, ztxt in _login_extract_zip(open(fp, "rb").read()):
+                        batch_items.append((ztxt, zfn, "", False))
+                elif fp.lower().endswith(".xml"):
+                    batch_items.append((open(fp, "r", encoding="utf-8", errors="replace").read(), os.path.basename(fp), fp, True))
+                ok_n, fail_n = _stage_hero_xml_many(batch_items)
+                self._send(200, _json({"ok": True, "added": ok_n, "failed": fail_n}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:300]}))
             return
 
         if path == "/api/check/run":
@@ -9205,10 +9324,36 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/check/clear":
             db = _checked_db_load()
-            n = 0
-            for cid in list(db.keys()):
-                if _checked_delete(cid): n += 1
+            n = len(db)
+            for rec in db.values():
+                if not rec.get("external"):
+                    try:
+                        xp = rec.get("xml_path") or ""
+                        if xp and os.path.exists(xp): os.remove(xp)
+                    except Exception: pass
+                for _d in (CHECKED_DIR, ACCOUNTS_DIR):
+                    try:
+                        p = store._path(_d, rec.get("name", ""))
+                        if os.path.exists(p): os.remove(p)
+                    except Exception: pass
+            _checked_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
+
+        if path == "/api/check/match_all":
+            raw_t = body.get("targets") or []
+            if isinstance(raw_t, str):
+                raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
+            raw_t = list(raw_t)
+            db = _checked_db_load()
+            hit_cnt = 0
+            for rec in db.values():
+                rec["targets"] = raw_t
+                hits = _match_hits(rec.get("codes") or [], raw_t)
+                rec["hits"] = hits
+                if hits:
+                    hit_cnt += 1
+            _checked_db_save(db)
+            self._send(200, _json({"ok": True, "total": len(db), "hits": hit_cnt})); return
 
         if path == "/api/check/match":
             cid = str(body.get("id") or "").strip()

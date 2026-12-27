@@ -681,103 +681,150 @@
 
 <section style="padding:0 16px 16px">
   <div class="card" data-page="check">
-    <h2>🦸 เช็ค hero จาก .xml</h2>
-    <label id="chk-drop-v2" for="chk-file-v2"
-      style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
-             border:1.5px dashed #cfd6e0;border-radius:14px;padding:34px 20px;text-align:center;
-             background:#f8fafc;color:#6b7684;cursor:pointer;
-             transition:border-color .15s,background .15s,color .15s;user-select:none">
-      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#8c98a8" stroke-width="1.6"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M17 17l-5-5-5 5"/><path d="M12 12v9"/>
-        <path d="M20.4 14.5a5 5 0 0 0-3.4-8.5h-.7A7 7 0 1 0 4 15.3"/>
-      </svg>
-      <div style="font-weight:600;font-size:14px;color:#334055">วางไฟล์ของคุณตรงนี้</div>
-      <div id="chk-drop-hint" style="font-size:12px;color:#8c98a8">หรือคลิกเพื่อเลือก .xml (หลายไฟล์ได้)</div>
-      <input id="chk-file-v2" type="file" accept=".xml" multiple style="display:none">
-    </label>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <h2 style="margin:0;border:none;padding:0">🦸 เช็ค hero จาก .xml / โฟลเดอร์ / .zip (รองรับ 100k+ ไอดี)</h2>
+      <div style="display:flex;gap:6px;align-items:center">
+        <span class="pill" id="chk-sum-all" style="font-size:12px">ทั้งหมด 0</span>
+        <span class="pill g" id="chk-sum-hit" style="font-size:12px">⭐ HIT 0</span>
+        <span class="pill y" id="chk-sum-pend" style="font-size:12px">⏸ รอ 0</span>
+      </div>
+    </div>
+
     <style>
+      #chk-layout{display:grid;grid-template-columns:minmax(320px,400px) minmax(0,1fr);gap:14px;align-items:start}
+      @media(max-width:980px){#chk-layout{grid-template-columns:1fr}}
       #chk-drop-v2:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
       #chk-drop-v2.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
       #chk-drop-v2.drag svg{stroke:#3b82f6}
       #chk-drop-v2.drag #chk-drop-hint{color:#3b82f6}
+      #chk-stock-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px;max-height:235px;overflow-y:auto;padding:4px 2px}
+      .chk-scard{display:flex;align-items:center;gap:7px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s;min-width:0}
+      .chk-scard:hover{border-color:#93c5fd;background:#f8fafc}
+      .chk-scard.on{border-color:#2563eb;background:#eff6ff;box-shadow:0 0 0 2px rgba(37,99,235,.18)}
+      .chk-scard.hit{border-color:#22c55e;background:#f0fdf4}
+      .chk-scard.hit.on{border-color:#15803d;box-shadow:0 0 0 2px rgba(22,163,74,.25)}
+      .chk-scard img{width:32px;height:32px;border-radius:8px;object-fit:cover;flex-shrink:0;background:#f1f5f9}
     </style>
-    <script>
-      (function(){
-        var z = document.getElementById('chk-drop-v2');
-        var inp = document.getElementById('chk-file-v2');
-        if (!z || !inp) return;
-        ['dragenter','dragover'].forEach(ev=>z.addEventListener(ev, e=>{
-          e.preventDefault(); e.stopPropagation(); z.classList.add('drag');
-        }));
-        ['dragleave','dragend','drop'].forEach(ev=>z.addEventListener(ev, e=>{
-          e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
-        }));
-        z.addEventListener('drop', e=>{
-          var files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f=>/\.xml$/i.test(f.name));
-          if (!files.length) return;
-          try {
-            var dt = new DataTransfer();
-            files.forEach(f=>dt.items.add(f));
-            inp.files = dt.files;
-            inp.dispatchEvent(new Event('change', {bubbles:true}));
-          } catch(err){
-            if (window.chkOnPick) window.chkOnPick({files:files, value:''});
-          }
-        });
-      })();
-    </script>
-    <div class="row" style="margin-top:10px;align-items:flex-end;gap:10px">
-      <div style="flex:3;min-width:260px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-          <label style="margin:0">🎯 เป้าหมายที่ตรวจ (<span id="chk-target-cnt">0</span> ตัว)</label>
-          <span class="muted" style="font-size:11px">บันทึกชุดตัวไว้ใช้ซ้ำได้ ไม่ต้องเลือกใหม่บ่อยๆ</span>
+
+    <div id="chk-layout">
+      <!-- LEFT: นำเข้าไฟล์ + เป้าหมาย + ปุ่มคำสั่ง -->
+      <div style="display:flex;flex-direction:column;gap:9px;min-width:0">
+        <label id="chk-drop-v2" for="chk-file-v2"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+                 border:1.5px dashed #cfd6e0;border-radius:12px;padding:18px 14px;text-align:center;
+                 background:#f8fafc;color:#6b7684;cursor:pointer;
+                 transition:border-color .15s,background .15s,color .15s;user-select:none">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#8c98a8" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 17l-5-5-5 5"/><path d="M12 12v9"/>
+            <path d="M20.4 14.5a5 5 0 0 0-3.4-8.5h-.7A7 7 0 1 0 4 15.3"/>
+          </svg>
+          <div style="font-weight:700;font-size:13.5px;color:#334055">ลากวาง .xml / .zip / โฟลเดอร์ ตรงนี้</div>
+          <div id="chk-drop-hint" style="font-size:11.5px;color:#8c98a8">คลิกเลือกไฟล์ หรือใช้ปุ่มด้านล่างสำหรับหลักหมื่น–แสนไฟล์</div>
+          <input id="chk-file-v2" type="file" accept=".xml,.zip" multiple style="display:none">
+        </label>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="small ghost" style="margin:0;flex:1" onclick="document.getElementById('chk-dir-v2').click()">📁 เลือกทั้งโฟลเดอร์</button>
+          <input id="chk-dir-v2" type="file" webkitdirectory directory multiple style="display:none">
         </div>
-        <div style="display:flex;gap:6px">
-          <input id="chk-targets" placeholder="u1649e-mi,u1649u-mi,u1521e-po..." style="flex:1" oninput="renderChkChips()">
-          <button type="button" class="small" style="margin:0;background:#28406a" onclick="openCheckPicker()">🎯 เลือกจากรูป</button>
-          <button type="button" class="small ghost" style="margin:0" onclick="chkClearTargets()">ล้างเป้า</button>
+
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px">
+          <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px">⚡ นำเข้าจาก Path โฟลเดอร์โดยตรง (เร็วสุดสำหรับ 10k–100k+ ไฟล์)</div>
+          <div style="display:flex;gap:6px">
+            <input id="chk-path-in" placeholder="เช่น C:\Users\...\backup-id หรือ C:\...\set.zip" style="flex:1;min-width:0;font-size:12px">
+            <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="chkImportPath()">📂 นำเข้า Path</button>
+          </div>
         </div>
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:9px;display:flex;flex-direction:column;gap:7px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <label style="margin:0;font-size:12.5px">🎯 เป้าหมาย (<span id="chk-target-cnt">0</span> ตัว)</label>
+            <div style="display:flex;align-items:center;gap:5px">
+              <span class="muted" style="font-size:11px">Workers</span>
+              <input id="chk-workers" type="number" min="1" max="64" value="8" style="width:62px;padding:4px 6px;font-size:12px" title="จำนวนไฟล์ที่เช็คพร้อมกัน">
+            </div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <input id="chk-targets" placeholder="u1649e-mi,u1649u-mi..." style="flex:1;min-width:0" oninput="renderChkChips()">
+            <button type="button" class="small" style="margin:0;background:#28406a;white-space:nowrap" onclick="openCheckPicker()">🎯 เลือกรูป</button>
+            <button type="button" class="small ghost" style="margin:0;white-space:nowrap" onclick="chkClearTargets()">ล้าง</button>
+          </div>
+          <div style="display:flex;gap:5px;align-items:center">
+            <select id="chk-preset-sel" style="flex:1;min-width:0;font-size:12px" onchange="applyHeroPreset('chk', this.value)">
+              <option value="">-- ชุดตัวที่บันทึกไว้ --</option>
+            </select>
+            <button type="button" class="small" style="margin:0;background:#16a34a;white-space:nowrap" onclick="saveHeroPreset('chk')">💾 บันทึก</button>
+            <button type="button" class="small ghost" style="margin:0;color:#b91c1c;white-space:nowrap" onclick="deleteHeroPreset('chk')">🗑</button>
+          </div>
+          <div id="chk-chips" style="max-height:92px;overflow:auto;display:flex;flex-wrap:wrap;gap:5px;padding:6px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc"></div>
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่ทั้งหมด</button>
+          <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 โหลด ZIP (HIT)</button>
+          <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
+        </div>
+
+        <div id="chk-status" class="muted" style="font-size:12px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">ยังไม่มีไฟล์</div>
       </div>
-      <div style="width:92px"><label>Workers</label><input id="chk-workers" type="number" min="1" max="16" value="4" title="จำนวนไฟล์ที่เช็คพร้อมกัน"></div>
-    </div>
 
-    <div class="row" style="margin-top:8px;gap:6px;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:7px 10px">
-      <span style="font-size:12px;font-weight:700;color:#334155">💾 ชุดตัวที่บันทึกไว้:</span>
-      <select id="chk-preset-sel" style="flex:1;min-width:170px;max-width:280px" onchange="applyHeroPreset('chk', this.value)">
-        <option value="">-- เลือกชุดตัวที่บันทึกไว้ --</option>
-      </select>
-      <button type="button" class="small" style="margin:0;background:#16a34a" onclick="saveHeroPreset('chk')">💾 บันทึกชุดตัวนี้</button>
-      <button type="button" class="small ghost" style="margin:0;color:#b91c1c" onclick="deleteHeroPreset('chk')">🗑 ลบชุด</button>
-    </div>
+      <!-- RIGHT: เหมาสะสมเรียงข้างๆ + ตารางแบ่งหน้า 50 แถว/หน้า -->
+      <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+        <!-- กล่องยอดสะสมเหมายกเซ็ต -->
+        <div id="chk-stock-panel" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:7px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span style="font-weight:800;font-size:13.5px;color:#0f172a">📦 ยอดสะสมเหมายกเซ็ต</span>
+              <span id="chk-stock-cnt" class="pill b" style="font-size:11px;padding:1px 8px">0 ตัว</span>
+              <span class="muted" style="font-size:11px">(คลิกการ์ดฮีโร่เพื่อกรองไอดีที่มีตัวนั้น)</span>
+            </div>
+            <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+              <select id="chk-stock-mode" onchange="renderChkStock()" style="font-size:11.5px;padding:4px 7px">
+                <option value="all">ทุกตัวที่เจอ</option>
+                <option value="u">เฉพาะร่าง Ultra (u)</option>
+                <option value="hit">เฉพาะเป้าหมายที่เลือก</option>
+              </select>
+              <input id="chk-stock-q" placeholder="🔍 ค้นหาฮีโร่..." oninput="renderChkStock()" style="width:140px;font-size:11.5px;padding:4px 8px">
+            </div>
+          </div>
+          <div id="chk-stock-cards">
+            <div class="muted" style="font-size:12px;padding:12px">เช็คไอดีแล้ว ยอดสะสมฮีโร่จะเรียงข้างๆ ตรงนี้ (เช่น Power: 450 ไอดี)</div>
+          </div>
+        </div>
 
-    <div id="chk-chips" style="margin-top:8px;max-height:96px;overflow:auto;display:flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc"></div>
+        <!-- ตัวกรอง + ค้นหา + แบ่งหน้า -->
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+          <div class="row" style="gap:5px;flex-wrap:wrap" id="chk-flt-tabs">
+            <button type="button" class="small" style="margin:0" onclick="setChkFilter('all',this)">ทั้งหมด</button>
+            <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('hit',this)">⭐ เฉพาะที่ HIT</button>
+            <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('pending',this)">⏸ รอเช็ค</button>
+            <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('error',this)">✗ ผิดพลาด</button>
+            <span id="chk-hero-flt-wrap" style="display:none;align-items:center;gap:4px;background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:700">
+              <span id="chk-hero-flt-lbl"></span>
+              <button type="button" class="small" style="margin:0;padding:1px 6px;font-size:10.5px;background:#16a34a" onclick="chkZipStockHero()" title="โหลด .zip ของไอดีที่มีตัวนี้">⬇ ZIP</button>
+              <span style="cursor:pointer;padding:0 3px" onclick="toggleChkStockHero('')" title="ล้างตัวกรองตัวนี้">✕</span>
+            </span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="chk-search" placeholder="🔍 ค้นหาไฟล์ / RSN / ชื่อตัว..." oninput="chkOnSearch()" style="width:205px">
+          </div>
+        </div>
 
-    <div class="row" style="margin-top:10px;gap:8px;align-items:center">
-      <button type="button" class="small ghost" style="margin:0" onclick="chkRematchAll()">🔁 match ใหม่</button>
-      <button type="button" class="small" style="margin:0;background:#16a34a" onclick="chkZipHits()">📦 โหลด ZIP (เฉพาะที่ HIT)</button>
-      <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
-      <span style="flex:1"></span>
-      <span class="pill" id="chk-sum-all" style="font-size:12px">ทั้งหมด 0</span>
-      <span class="pill g" id="chk-sum-hit" style="font-size:12px">⭐ HIT 0</span>
-      <span class="pill y" id="chk-sum-pend" style="font-size:12px">⏸ รอ 0</span>
-    </div>
+        <!-- แถบแบ่งหน้า -->
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:5px 10px;font-size:12px">
+          <span id="chk-pg-info" class="muted">แสดง 0 รายการ</span>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="chkSetPage(1)">⏮</button>
+            <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="chkSetPage(_chkPage-1)">◀</button>
+            <span style="margin:0 4px">หน้า <b id="chk-pg-cur">1</b> / <b id="chk-pg-tot">1</b></span>
+            <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="chkSetPage(_chkPage+1)">▶</button>
+            <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="chkSetPage(999999)">⏭</button>
+          </div>
+        </div>
 
-    <div class="row" style="margin-top:10px;justify-content:space-between;gap:8px;align-items:center">
-      <div class="row" style="gap:6px" id="chk-flt-tabs">
-        <button type="button" class="small" style="margin:0" onclick="setChkFilter('all',this)">ทั้งหมด</button>
-        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('hit',this)">⭐ เฉพาะที่ HIT</button>
-        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('pending',this)">⏸ รอเช็ค</button>
-        <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('error',this)">✗ ผิดพลาด</button>
-      </div>
-      <div class="row" style="gap:6px;flex:1;justify-content:flex-end;min-width:210px">
-        <input type="text" id="chk-search" placeholder="🔍 ค้นหาไฟล์ / RSN / ชื่อตัว..." oninput="renderCheckedRows()" style="max-width:230px">
-      </div>
-    </div>
-
-    <div id="chk-queue-n" style="display:none">0</div>
-    <div style="margin-top:8px;max-height:520px;overflow:auto;border:1px solid #e2e8f0;border-radius:12px;background:#fff">
-      <table id="chk-tbl" style="width:100%;border-collapse:collapse;font-size:13px">
+        <div id="chk-queue-n" style="display:none">0</div>
+        <div style="max-height:540px;overflow:auto;border:1px solid #e2e8f0;border-radius:12px;background:#fff">
+          <table id="chk-tbl" style="width:100%;border-collapse:collapse;font-size:12.5px">
         <thead><tr style="text-align:left;color:#475569;background:#f8fafc;border-bottom:1px solid #e2e8f0">
           <th style="position:sticky;top:0;z-index:2;background:#f8fafc;padding:9px 10px">ไฟล์</th>
           <th style="position:sticky;top:0;z-index:2;background:#f8fafc;padding:9px 8px">RSN / LV</th>
@@ -788,10 +835,55 @@
           <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px">.xml</th>
           <th style="position:sticky;top:0;z:2;background:#f8fafc;padding:9px 8px"></th>
         </tr></thead>
-        <tbody id="chk-tbody"></tbody>
-      </table>
+            <tbody id="chk-tbody"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
-    <div id="chk-status" class="muted" style="margin-top:6px">ยังไม่มีไฟล์</div>
+
+    <script>
+      (function(){
+        var z = document.getElementById('chk-drop-v2');
+        if (!z) return;
+        ['dragenter','dragover'].forEach(ev=>z.addEventListener(ev, e=>{
+          e.preventDefault(); e.stopPropagation(); z.classList.add('drag');
+        }));
+        ['dragleave','dragend','drop'].forEach(ev=>z.addEventListener(ev, e=>{
+          e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
+        }));
+        async function collectEntries(entry, out){
+          if (!entry) return;
+          if (entry.isFile){
+            await new Promise(res=>entry.file(f=>{
+              if (/\.(xml|zip)$/i.test(f.name)) out.push(f);
+              res();
+            }, ()=>res()));
+          } else if (entry.isDirectory){
+            var rd = entry.createReader();
+            var readAll = ()=>new Promise(res=>rd.readEntries(async ents=>{
+              if (!ents || !ents.length){ res(); return; }
+              for (var i=0;i<ents.length;i++) await collectEntries(ents[i], out);
+              await readAll();
+              res();
+            }, ()=>res()));
+            await readAll();
+          }
+        }
+        z.addEventListener('drop', async e=>{
+          var items = e.dataTransfer && e.dataTransfer.items;
+          var collected = [];
+          if (items && items.length && items[0].webkitGetAsEntry){
+            for (var i=0;i<items.length;i++){
+              var ent = items[i].webkitGetAsEntry();
+              if (ent) await collectEntries(ent, collected);
+            }
+          } else {
+            collected = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f=>/\.(xml|zip)$/i.test(f.name));
+          }
+          if (collected.length && window.chkAutoRun) window.chkAutoRun(collected);
+        });
+      })();
+    </script>
   </div>
 </section>
 
@@ -5620,44 +5712,34 @@ setInterval(loadAll, 3000);
 // ---------- Hero check (upload .xml — queue + start button) ----------
 const chkDrop = document.getElementById('chk-drop');
 window.chkOnPick = function(inp){
-  const files = Array.from(inp.files || []);
+  const files = Array.from(inp.files || []).filter(f=>/\.(xml|zip)$/i.test(f.name));
   inp.value = '';
   if (!files.length) return;
   chkAutoRun(files);
 };
 
-// bind v2 picker directly (JS only, no inline attributes with <)
+// bind v2 picker & directory picker directly
 setTimeout(function(){
-  var inp = document.getElementById('chk-file-v2');
-  if (!inp){ console.warn('[chk] input chk-file-v2 missing'); return; }
-  inp.addEventListener('change', function(){
-    var s = document.getElementById('chk-status');
-    if (s) s.textContent = 'picked ' + this.files.length + ' files — เริ่ม...';
-    window.chkOnPick(this);
+  ['chk-file-v2', 'chk-dir-v2'].forEach(function(id){
+    var inp = document.getElementById(id);
+    if (!inp) return;
+    inp.addEventListener('change', function(){
+      var s = document.getElementById('chk-status');
+      var picked = Array.from(this.files || []).filter(f=>/\.(xml|zip)$/i.test(f.name));
+      this.value = '';
+      if (!picked.length) return;
+      if (s) s.textContent = 'เลือกแล้ว ' + picked.length + ' ไฟล์ — กำลังนำเข้า...';
+      chkAutoRun(picked);
+    });
   });
-  console.log('[chk] picker v2 bound');
 }, 50);
 
-async function chkAutoRun(files){
+async function _chkRunAllPending(){
   const targets = chkTargets();
-  const workers = 4;
+  const wEl = document.getElementById('chk-workers');
+  const workers = Math.max(1, Math.min(64, parseInt((wEl && wEl.value) || '8', 10) || 8));
   const st = document.getElementById('chk-status');
-  st.textContent = `เริ่ม — stage ${files.length} ไฟล์...`;
-  // stage each file to db (pending rows)
-  let so = 0, sf = 0;
-  for (let i = 0; i < files.length; i++){
-    const f = files[i];
-    try{
-      const xml = await f.text();
-      const r = await API.post('/api/check/stage', {xml, filename: f.name});
-      if (r.ok) so++; else sf++;
-    }catch(e){ sf++; }
-    st.textContent = `stage ${i+1}/${files.length} · ok=${so} · fail=${sf}`;
-    if ((i+1) % 5 === 0) loadChecked();
-  }
-  loadChecked();
-  // kick background run of all pending
-  st.textContent = 'สั่งรัน login+match ทุกไฟล์...';
+  st.textContent = `สั่งเช็คในฐานข้อมูล (${workers} workers)...`;
   const r = await API.post('/api/check/run_all', {targets, workers});
   if (!r.ok){ st.textContent = `ล้มเหลว: ${r.err||'?'}`; return; }
   if (r.started === 0){ st.textContent = r.msg || 'ไม่มีรายการ'; return; }
@@ -5674,6 +5756,64 @@ async function chkAutoRun(files){
       loadChecked();
     }
   }, 1500);
+}
+
+function _fileToB64(file){
+  return new Promise((resolve, reject)=>{
+    const rd = new FileReader();
+    rd.onload = ()=>{
+      const res = String(rd.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    rd.onerror = ()=>reject(rd.error);
+    rd.readAsDataURL(file);
+  });
+}
+
+async function chkImportPath(){
+  const inp = document.getElementById('chk-path-in');
+  const p = (inp ? inp.value : '').trim();
+  const st = document.getElementById('chk-status');
+  if (!p){ st.textContent = 'กรุณาวาง Path โฟลเดอร์หรือไฟล์ .zip / .xml ก่อน'; return; }
+  st.textContent = `กำลังสแกน & นำเข้าจาก Path: ${p} ...`;
+  try{
+    const r = await API.post('/api/check/import_path', {path: p});
+    if (!r.ok){ st.textContent = `นำเข้าไม่สำเร็จ: ${r.err||'?'}`; return; }
+    st.textContent = `นำเข้าแล้ว ${r.added||0} ไฟล์ (ข้าม/เสีย ${r.failed||0}) — เริ่มเช็ค...`;
+    await loadChecked();
+    await _chkRunAllPending();
+  }catch(e){
+    st.textContent = `นำเข้าไม่สำเร็จ: ${e}`;
+  }
+}
+
+window.chkAutoRun = chkAutoRun;
+async function chkAutoRun(files){
+  const st = document.getElementById('chk-status');
+  st.textContent = `เริ่ม — stage ${files.length} ไฟล์...`;
+  let so = 0, sf = 0;
+  for (let i = 0; i < files.length; i++){
+    const f = files[i];
+    try{
+      if (/\.zip$/i.test(f.name)){
+        st.textContent = `แตก .zip ${f.name} (${i+1}/${files.length})...`;
+        const zip_b64 = await _fileToB64(f);
+        const r = await API.post('/api/check/stage', {zip_b64, filename: f.name});
+        if (r.ok){ so += (r.added||0); sf += (r.failed||0); } else sf++;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/check/stage', {xml, filename: f.name});
+        if (r.ok) so++; else sf++;
+      }
+    }catch(e){ sf++; }
+    if ((i+1) % 25 === 0 || i === files.length - 1){
+      st.textContent = `stage ${i+1}/${files.length} · ok=${so} · fail=${sf}`;
+      loadChecked();
+    }
+  }
+  await loadChecked();
+  await _chkRunAllPending();
 }
 const chkFileVisible = document.getElementById('chk-file-visible');
 if (chkFileVisible){
@@ -5905,10 +6045,10 @@ function chkClearTargets(){
 
 async function chkRematchAll(){
   const targets = chkTargets();
-  const d = await API.get('/api/check/list');
-  for(const r of (d.rows||[])){
-    await API.post('/api/check/match', {id: r.id, targets});
-  }
+  const st = document.getElementById('chk-status');
+  if (st) st.textContent = 'กำลัง match เป้าหมายใหม่ทั้งหมด...';
+  const r = await API.post('/api/check/match_all', {targets});
+  if (st && r && r.ok) st.textContent = `match ใหม่ครบ ${r.total||0} ไอดี · เจอ HIT ${r.hits||0} ไอดี`;
   loadChecked();
 }
 
@@ -5919,8 +6059,9 @@ async function chkDelete(cid){
 }
 
 async function chkClearAll(){
-  if(!confirm('ล้าง db hero check ทั้งหมด? (ลบไฟล์ .xml ที่เก็บไว้ด้วย)')) return;
+  if(!confirm('ล้าง db hero check ทั้งหมด? (ไฟล์ต้นทางจาก Path ภายนอกไม่ถูกลบ)')) return;
   const r = await API.post('/api/check/clear', {});
+  _chkStockHero = ''; _chkHeroIds = null; _chkPage = 1;
   document.getElementById('chk-status').textContent = `ล้างแล้ว ${r.removed||0} รายการ`;
   loadChecked();
 }
@@ -5929,31 +6070,157 @@ function chkZipHits(){
   window.location.href = '/api/check/zip_hits';
 }
 
-let _chkRows = [], _chkFilter = 'all';
+function chkZipStockHero(){
+  if (!_chkStockHero) return;
+  window.location.href = '/api/check/zip_hits?code=' + encodeURIComponent(_chkStockHero);
+}
+
+const CHK_PAGE_SIZE = 50;
+let _chkRows = [], _chkStock = [], _chkSlim = false;
+let _chkFilter = 'all', _chkStockHero = '', _chkHeroIds = null, _chkPage = 1, _chkSearchTimer = null;
+
 function setChkFilter(f, btn){
   _chkFilter = f;
+  _chkPage = 1;
   document.querySelectorAll('#chk-flt-tabs button').forEach(b=>{
     b.className = (b === btn) ? 'small' : 'small ghost';
   });
   renderCheckedRows();
 }
 
+function chkOnSearch(){
+  if (_chkSearchTimer) clearTimeout(_chkSearchTimer);
+  _chkSearchTimer = setTimeout(()=>{
+    _chkPage = 1;
+    renderCheckedRows();
+  }, 150);
+}
+
+function chkSetPage(p){
+  _chkPage = Math.max(1, p | 0);
+  renderCheckedRows();
+}
+
+async function toggleChkStockHero(code){
+  const cl = String(code || '').trim().toLowerCase();
+  if (!cl || _chkStockHero === cl){
+    _chkStockHero = '';
+    _chkHeroIds = null;
+  } else {
+    _chkStockHero = cl;
+    if (_chkSlim){
+      const d = await API.get('/api/check/hero_ids?code=' + encodeURIComponent(cl)).catch(()=>({ids:[]}));
+      _chkHeroIds = new Set(d.ids || []);
+    } else {
+      _chkHeroIds = null;
+    }
+  }
+  _chkPage = 1;
+  renderChkStock();
+  renderCheckedRows();
+}
+
+function renderChkStock(){
+  const box = document.getElementById('chk-stock-cards');
+  const cntBadge = document.getElementById('chk-stock-cnt');
+  const fltWrap = document.getElementById('chk-hero-flt-wrap');
+  const fltLbl = document.getElementById('chk-hero-flt-lbl');
+  if (fltWrap && fltLbl){
+    if (_chkStockHero){
+      fltWrap.style.display = 'inline-flex';
+      fltLbl.textContent = 'กรอง: ' + (nameFor(_chkStockHero) || _chkStockHero);
+    } else {
+      fltWrap.style.display = 'none';
+    }
+  }
+  if (!box) return;
+
+  // Fallback build stock from _chkRows if server stock is empty
+  let list = _chkStock || [];
+  if (!list.length && _chkRows.length){
+    const map = {};
+    for (const r of _chkRows){
+      const uniq = new Set(r.codes || []);
+      for (const c of uniq) map[c] = (map[c] || 0) + 1;
+    }
+    list = Object.keys(map).map(c=>({code: c, count: map[c]})).sort((a,b)=>b.count - a.count);
+  }
+  if (cntBadge) cntBadge.textContent = `${list.length} ตัว`;
+
+  const mode = (document.getElementById('chk-stock-mode')?.value || 'all');
+  const q = (document.getElementById('chk-stock-q')?.value || '').trim().toLowerCase();
+  const targetSet = new Set(chkTargets().map(t=>t.toLowerCase()));
+
+  const shown = list.filter(it=>{
+    const cl = String(it.code || '').toLowerCase();
+    if (mode === 'u' && !/^u\d+u-/i.test(cl)) return false;
+    if (mode === 'hit' && !targetSet.has(cl)) return false;
+    if (q){
+      const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
+      const hay = `${cl} ${u.en||''} ${u.th||''} ${nameFor(cl)||''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!shown.length){
+    box.innerHTML = `<div class="muted" style="font-size:12px;padding:12px">${list.length ? 'ไม่พบฮีโร่ตามตัวกรอง' : 'เช็คไอดีแล้ว ยอดสะสมฮีโร่จะเรียงข้างๆ ตรงนี้'}</div>`;
+    return;
+  }
+
+  // Render up to 300 cards cleanly so UI stays instant
+  const renderList = shown.slice(0, 300);
+  box.innerHTML = renderList.map(it=>{
+    const cl = String(it.code || '').toLowerCase();
+    const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
+    const im = u.img || imgFor(it.code) || '';
+    const nm = u.en || nameFor(it.code) || it.code;
+    const fm = (cl.match(/^u\d+([a-z])-/i) || [])[1] || '';
+    const isHit = targetSet.has(cl);
+    const isOn = (_chkStockHero === cl);
+    return `<div class="chk-scard ${isHit?'hit':''} ${isOn?'on':''}" onclick="toggleChkStockHero('${cl.replace(/'/g,"\\'")}')" title="คลิกเพื่อดูเฉพาะไอดีที่มี ${nm} (${it.code})">
+      ${im?`<img src="${im}" loading="lazy" onerror="this.style.visibility='hidden'">`:'<div style="width:32px;height:32px;border-radius:8px;background:#e2e8f0;flex-shrink:0"></div>'}
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:4px">
+          <span style="font-size:12px;font-weight:700;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nm}</span>
+          ${fm?`<span class="formtag ${fm}" style="margin:0;flex-shrink:0">${fm}</span>`:''}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
+          <span style="font-size:10px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.code}</span>
+          <span class="pill ${isHit?'g':'b'}" style="font-size:10.5px;padding:1px 6px;flex-shrink:0">${Number(it.count||0).toLocaleString()} ไอดี</span>
+        </div>
+      </div>
+    </div>`;
+  }).join('') + (shown.length > 300 ? `<div class="muted" style="grid-column:1/-1;font-size:11px;padding:4px">แสดง 300 / ${shown.length} ตัว — ใช้ช่องค้นหาเพื่อเจาะจงตัวที่เหลือ</div>` : '');
+}
+
 function renderCheckedRows(){
   const tb = document.getElementById('chk-tbody');
   if (!tb) return;
   const rows = _chkRows || [];
-  const cAll = rows.length;
-  const cHit = rows.filter(r => (r.hits||[]).length > 0).length;
-  const cPend = rows.filter(r => (r.status||'done') === 'pending').length;
-  const elA = document.getElementById('chk-sum-all'); if (elA) elA.textContent = `ทั้งหมด ${cAll}`;
-  const elH = document.getElementById('chk-sum-hit'); if (elH) elH.textContent = `⭐ HIT ${cHit}`;
-  const elP = document.getElementById('chk-sum-pend'); if (elP) elP.textContent = `⏸ รอ ${cPend}`;
+  let cHit = 0, cPend = 0;
+  for (let i = 0; i < rows.length; i++){
+    const r = rows[i];
+    if ((r.hits||[]).length > 0) cHit++;
+    if ((r.status||'done') === 'pending') cPend++;
+  }
+  const elA = document.getElementById('chk-sum-all'); if (elA) elA.textContent = `ทั้งหมด ${rows.length.toLocaleString()}`;
+  const elH = document.getElementById('chk-sum-hit'); if (elH) elH.textContent = `⭐ HIT ${cHit.toLocaleString()}`;
+  const elP = document.getElementById('chk-sum-pend'); if (elP) elP.textContent = `⏸ รอ ${cPend.toLocaleString()}`;
 
   const q = (document.getElementById('chk-search')?.value || '').trim().toLowerCase();
   const filtered = rows.filter(r=>{
     if (_chkFilter === 'hit' && !(r.hits||[]).length) return false;
     if (_chkFilter === 'pending' && (r.status||'done') !== 'pending') return false;
     if (_chkFilter === 'error' && !(r.err || r.status === 'error')) return false;
+    if (_chkStockHero){
+      if (_chkSlim && _chkHeroIds){
+        if (!_chkHeroIds.has(r.id)) return false;
+      } else {
+        const codes = r.codes || [];
+        if (!codes.some(c => String(c).toLowerCase() === _chkStockHero)) return false;
+      }
+    }
     if (q){
       const s = r.snapshot || {};
       const hay = [
@@ -5966,19 +6233,33 @@ function renderCheckedRows(){
     }
     return true;
   });
-  // Sort HIT accounts first (most hits -> fewest), then pending, then others
   filtered.sort((a,b)=>{
     const ha = (a.hits||[]).length, hb = (b.hits||[]).length;
     if (ha !== hb) return hb - ha;
     return (b.saved_at||0) - (a.saved_at||0);
   });
 
-  if (!filtered.length){
+  const totPages = Math.max(1, Math.ceil(filtered.length / CHK_PAGE_SIZE));
+  if (_chkPage > totPages) _chkPage = totPages;
+  if (_chkPage < 1) _chkPage = 1;
+  const start = (_chkPage - 1) * CHK_PAGE_SIZE;
+  const pageRows = filtered.slice(start, start + CHK_PAGE_SIZE);
+
+  const pgCur = document.getElementById('chk-pg-cur'); if (pgCur) pgCur.textContent = _chkPage.toLocaleString();
+  const pgTot = document.getElementById('chk-pg-tot'); if (pgTot) pgTot.textContent = totPages.toLocaleString();
+  const pgInf = document.getElementById('chk-pg-info');
+  if (pgInf){
+    pgInf.textContent = filtered.length
+      ? `แสดง ${(start+1).toLocaleString()}–${(start+pageRows.length).toLocaleString()} จาก ${filtered.length.toLocaleString()} ไอดี`
+      : 'ไม่พบรายการ';
+  }
+
+  if (!pageRows.length){
     tb.innerHTML = '<tr><td colspan="8" style="color:#64748b;padding:20px;text-align:center">ไม่พบรายการที่ตรงเงื่อนไข</td></tr>';
     return;
   }
 
-  tb.innerHTML = filtered.map(r=>{
+  tb.innerHTML = pageRows.map(r=>{
     const s = r.snapshot||{};
     const t = s.tickets||{};
     const pCnt = t.premium || 0, eCnt = t.event || 0, cCnt = t.classic || 0;
@@ -5999,6 +6280,7 @@ function renderCheckedRows(){
       return `<span class="pill g" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px 2px 2px;margin:1.5px;font-size:12px;white-space:nowrap">
         ${im?`<img src="${im}" style="width:20px;height:20px;border-radius:50%;object-fit:cover">`:''}<span>${nm}</span></span>`;
     }).join('') || '<span class="muted">-</span>';
+    const totalHeroes = r.codes_count ?? (r.codes||[]).length;
 
     if (r.err || r.status === 'error'){
       return `<tr style="border-top:1px solid #fee2e2;background:#fef2f2">
@@ -6016,12 +6298,12 @@ function renderCheckedRows(){
     }
     const rowBg = (r.hits||[]).length ? '#f0fdf4' : '#ffffff';
     return `<tr style="border-top:1px solid #e2e8f0;background:${rowBg}">
-      <td style="padding:8px 10px;font-weight:600;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${r.filename||r.name||''}">${r.filename||r.name||''}</td>
+      <td style="padding:8px 10px;font-weight:600;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${r.filename||r.name||''}">${r.filename||r.name||''}</td>
       <td style="padding:6px 8px;white-space:nowrap"><b>${s.rsn||'-'}</b> <span class="muted">LV${s.level||0}</span></td>
       <td style="padding:6px 8px;white-space:nowrap"><b>💎 ${s.ruby??0}</b><div style="font-size:11.5px">${tkTxt}</div></td>
-      <td style="padding:6px 8px;min-width:190px;max-width:270px">${teamTxt}</td>
-      <td style="padding:6px 8px;white-space:nowrap"><button type="button" class="small ghost" style="margin:0;padding:3px 9px;white-space:nowrap" onclick="openChkAllModal('${r.id}')">👁 ${(r.codes||[]).length} ตัว</button></td>
-      <td style="padding:6px 8px;min-width:130px">${hitTxt}</td>
+      <td style="padding:6px 8px;min-width:180px;max-width:255px">${teamTxt}</td>
+      <td style="padding:6px 8px;white-space:nowrap"><button type="button" class="small ghost" style="margin:0;padding:3px 9px;white-space:nowrap" onclick="openChkAllModal('${r.id}')">👁 ${totalHeroes} ตัว</button></td>
+      <td style="padding:6px 8px;min-width:120px">${hitTxt}</td>
       <td style="padding:6px 8px"><a class="pill g" style="text-decoration:none;white-space:nowrap" href="/api/check/xml?id=${r.id}">⬇ .xml</a></td>
       <td style="padding:6px 8px"><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
     </tr>`;
@@ -6030,14 +6312,17 @@ function renderCheckedRows(){
 
 async function loadChecked(){
   renderHeroPresetSelects();
-  const d = await API.get('/api/check/list').catch(()=>({rows:[]}));
+  const d = await API.get('/api/check/list').catch(()=>({rows:[], stock:[], slim:false}));
   _chkRows = d.rows || [];
+  _chkSlim = !!d.slim;
+  _chkStock = d.stock || [];
+  renderChkStock();
   renderCheckedRows();
 }
 
 let _chkModalRec = null;
-function openChkAllModal(cid){
-  const rec = (_chkRows || []).find(r => r.id === cid);
+async function openChkAllModal(cid){
+  let rec = (_chkRows || []).find(r => r.id === cid);
   if (!rec) return;
   _chkModalRec = rec;
   const s = rec.snapshot || {};
@@ -6046,6 +6331,15 @@ function openChkAllModal(cid){
   const qEl = document.getElementById('chk-all-q'); if (qEl) qEl.value = '';
   const fEl = document.getElementById('chk-all-flt'); if (fEl) fEl.value = 'all';
   document.getElementById('chk-all-modal').classList.add('on');
+  if (!(rec.codes && rec.codes.length) && (rec.codes_count || 0) > 0){
+    const grid = document.getElementById('chk-all-grid');
+    if (grid) grid.innerHTML = '<div class="muted" style="padding:14px">⏳ กำลังโหลดรายชื่อตัวทั้งหมด...</div>';
+    const d = await API.get('/api/check/detail?id=' + encodeURIComponent(cid)).catch(()=>null);
+    if (d && d.ok && d.rec){
+      rec.codes = d.rec.codes || [];
+      _chkModalRec = rec;
+    }
+  }
   renderChkAllModal();
 }
 function closeChkAllModal(){
