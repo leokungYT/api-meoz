@@ -697,13 +697,15 @@
       #chk-drop-v2.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
       #chk-drop-v2.drag svg{stroke:#3b82f6}
       #chk-drop-v2.drag #chk-drop-hint{color:#3b82f6}
-      #chk-stock-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px;max-height:235px;overflow-y:auto;padding:4px 2px}
-      .chk-scard{display:flex;align-items:center;gap:7px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s;min-width:0}
+      #chk-stock-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:7px;max-height:245px;overflow-y:auto;padding:4px 2px}
+      .chk-scard{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s;min-width:0}
       .chk-scard:hover{border-color:#93c5fd;background:#f8fafc}
-      .chk-scard.on{border-color:#2563eb;background:#eff6ff;box-shadow:0 0 0 2px rgba(37,99,235,.18)}
+      .chk-scard.on{border-color:#2563eb;background:#eff6ff;box-shadow:0 0 0 2px rgba(37,99,235,.2)}
       .chk-scard.hit{border-color:#22c55e;background:#f0fdf4}
       .chk-scard.hit.on{border-color:#15803d;box-shadow:0 0 0 2px rgba(22,163,74,.25)}
-      .chk-scard img{width:32px;height:32px;border-radius:8px;object-fit:cover;flex-shrink:0;background:#f1f5f9}
+      .chk-scard.pair{border-color:#a855f7;background:#faf5ff}
+      .chk-scard.pair.on{border-color:#7e22ce;box-shadow:0 0 0 2px rgba(147,51,234,.25)}
+      .chk-scard img{width:30px;height:30px;border-radius:8px;object-fit:cover;flex-shrink:0;background:#f1f5f9;border:1px solid #fff}
     </style>
 
     <div id="chk-layout">
@@ -771,25 +773,25 @@
 
       <!-- RIGHT: เหมาสะสมเรียงข้างๆ + ตารางแบ่งหน้า 50 แถว/หน้า -->
       <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
-        <!-- กล่องยอดสะสมเหมายกเซ็ต -->
+        <!-- กล่องยอดสะสมเฉพาะที่ HIT (แยกเดี่ยว / คู่ / ชุด ไม่ปนกัน) -->
         <div id="chk-stock-panel" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:7px">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <span style="font-weight:800;font-size:13.5px;color:#0f172a">📦 ยอดสะสมเหมายกเซ็ต</span>
-              <span id="chk-stock-cnt" class="pill b" style="font-size:11px;padding:1px 8px">0 ตัว</span>
-              <span class="muted" style="font-size:11px">(คลิกการ์ดฮีโร่เพื่อกรองไอดีที่มีตัวนั้น)</span>
+              <span style="font-weight:800;font-size:13.5px;color:#0f172a">⭐ ยอดสะสมเฉพาะที่ HIT</span>
+              <span id="chk-stock-cnt" class="pill g" style="font-size:11px;padding:1px 8px">0 กลุ่ม</span>
+              <span class="muted" style="font-size:11px">(แยกคู่/ชุดออกจากเดี่ยวอัตโนมัติ · กด ⬇ ZIP โหลดเฉพาะชุดได้เลย)</span>
             </div>
             <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
               <select id="chk-stock-mode" onchange="renderChkStock()" style="font-size:11.5px;padding:4px 7px">
-                <option value="all">ทุกตัวที่เจอ</option>
-                <option value="u">เฉพาะร่าง Ultra (u)</option>
-                <option value="hit">เฉพาะเป้าหมายที่เลือก</option>
+                <option value="combo" selected>⭐ เฉพาะที่ HIT (แยกเดี่ยว/คู่/ชุด)</option>
+                <option value="all">📦 ทุกตัวที่เจอ (รวมทั้งหมด)</option>
+                <option value="u">เฉพาะร่าง Ultra (u) ทั้งหมด</option>
               </select>
               <input id="chk-stock-q" placeholder="🔍 ค้นหาฮีโร่..." oninput="renderChkStock()" style="width:140px;font-size:11.5px;padding:4px 8px">
             </div>
           </div>
           <div id="chk-stock-cards">
-            <div class="muted" style="font-size:12px;padding:12px">เช็คไอดีแล้ว ยอดสะสมฮีโร่จะเรียงข้างๆ ตรงนี้ (เช่น Power: 450 ไอดี)</div>
+            <div class="muted" style="font-size:12px;padding:12px">เช็คไอดีแล้ว ยอด HIT (แยกเดี่ยว / คู่ 2 ตัว / ชุด 3+ ตัว) จะเรียงข้างๆ พร้อมปุ่มโหลด ZIP ตรงนี้</div>
           </div>
         </div>
 
@@ -802,8 +804,8 @@
             <button type="button" class="small ghost" style="margin:0" onclick="setChkFilter('error',this)">✗ ผิดพลาด</button>
             <span id="chk-hero-flt-wrap" style="display:none;align-items:center;gap:4px;background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:700">
               <span id="chk-hero-flt-lbl"></span>
-              <button type="button" class="small" style="margin:0;padding:1px 6px;font-size:10.5px;background:#16a34a" onclick="chkZipStockHero()" title="โหลด .zip ของไอดีที่มีตัวนี้">⬇ ZIP</button>
-              <span style="cursor:pointer;padding:0 3px" onclick="toggleChkStockHero('')" title="ล้างตัวกรองตัวนี้">✕</span>
+              <button type="button" class="small" style="margin:0;padding:1px 6px;font-size:10.5px;background:#16a34a" onclick="chkZipSelectedFilter()" title="โหลด .zip ของกลุ่มที่กรองอยู่">⬇ ZIP</button>
+              <span style="cursor:pointer;padding:0 3px" onclick="chkClearStockFilter()" title="ล้างตัวกรองนี้">✕</span>
             </span>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
@@ -6123,7 +6125,7 @@ async function chkDelete(cid){
 async function chkClearAll(){
   if(!confirm('ล้าง db hero check ทั้งหมด? (ไฟล์ต้นทางจาก Path ภายนอกไม่ถูกลบ)')) return;
   const r = await API.post('/api/check/clear', {});
-  _chkStockHero = ''; _chkHeroIds = null; _chkPage = 1;
+  _chkStockHero = ''; _chkStockCombo = ''; _chkHeroIds = null; _chkPage = 1;
   document.getElementById('chk-status').textContent = `ล้างแล้ว ${r.removed||0} รายการ`;
   loadChecked();
 }
@@ -6132,14 +6134,44 @@ function chkZipHits(){
   window.location.href = '/api/check/zip_hits';
 }
 
-function chkZipStockHero(){
-  if (!_chkStockHero) return;
-  window.location.href = '/api/check/zip_hits?code=' + encodeURIComponent(_chkStockHero);
+function chkZipStockHero(code){
+  const c = String(code || _chkStockHero || '').trim().toLowerCase();
+  if (!c) return;
+  window.location.href = '/api/check/zip_hits?code=' + encodeURIComponent(c);
+}
+
+function chkZipCombo(key){
+  const k = String(key || _chkStockCombo || '').trim().toLowerCase();
+  if (!k) return;
+  window.location.href = '/api/check/zip_hits?combo=' + encodeURIComponent(k);
+}
+
+function chkZipSelectedFilter(){
+  if (_chkStockCombo) chkZipCombo(_chkStockCombo);
+  else if (_chkStockHero) chkZipStockHero(_chkStockHero);
+}
+
+function chkClearStockFilter(){
+  _chkStockHero = '';
+  _chkStockCombo = '';
+  _chkHeroIds = null;
+  _chkPage = 1;
+  renderChkStock();
+  renderCheckedRows();
 }
 
 const CHK_PAGE_SIZE = 50;
-let _chkRows = [], _chkStock = [], _chkSlim = false;
-let _chkFilter = 'all', _chkStockHero = '', _chkHeroIds = null, _chkPage = 1, _chkSearchTimer = null;
+let _chkRows = [], _chkStock = [], _chkHitCombos = [], _chkSlim = false;
+let _chkFilter = 'all', _chkStockHero = '', _chkStockCombo = '', _chkHeroIds = null, _chkPage = 1, _chkSearchTimer = null;
+
+function _rowComboKey(r){
+  const set = new Set();
+  for (const h of (r.hits || [])){
+    const c = String(h.code || '').trim().toLowerCase();
+    if (c) set.add(c);
+  }
+  return Array.from(set).sort().join(',');
+}
 
 function setChkFilter(f, btn){
   _chkFilter = f;
@@ -6163,8 +6195,19 @@ function chkSetPage(p){
   renderCheckedRows();
 }
 
+function toggleChkCombo(key){
+  const k = String(key || '').trim().toLowerCase();
+  _chkStockHero = '';
+  _chkHeroIds = null;
+  _chkStockCombo = (!k || _chkStockCombo === k) ? '' : k;
+  _chkPage = 1;
+  renderChkStock();
+  renderCheckedRows();
+}
+
 async function toggleChkStockHero(code){
   const cl = String(code || '').trim().toLowerCase();
+  _chkStockCombo = '';
   if (!cl || _chkStockHero === cl){
     _chkStockHero = '';
     _chkHeroIds = null;
@@ -6188,7 +6231,12 @@ function renderChkStock(){
   const fltWrap = document.getElementById('chk-hero-flt-wrap');
   const fltLbl = document.getElementById('chk-hero-flt-lbl');
   if (fltWrap && fltLbl){
-    if (_chkStockHero){
+    if (_chkStockCombo){
+      const parts = _chkStockCombo.split(',').filter(Boolean);
+      const label = parts.map(c => nameFor(c) || c).join(' + ');
+      fltWrap.style.display = 'inline-flex';
+      fltLbl.textContent = (parts.length > 1 ? `คู่/ชุด (${parts.length}): ` : 'เดี่ยว: ') + label;
+    } else if (_chkStockHero){
       fltWrap.style.display = 'inline-flex';
       fltLbl.textContent = 'กรอง: ' + (nameFor(_chkStockHero) || _chkStockHero);
     } else {
@@ -6197,7 +6245,72 @@ function renderChkStock(){
   }
   if (!box) return;
 
-  // Fallback build stock from _chkRows if server stock is empty
+  const mode = (document.getElementById('chk-stock-mode')?.value || 'combo');
+  const q = (document.getElementById('chk-stock-q')?.value || '').trim().toLowerCase();
+
+  if (mode === 'combo'){
+    let combos = _chkHitCombos || [];
+    if (!combos.length && _chkRows.length){
+      const cmap = {};
+      for (const r of _chkRows){
+        const k = _rowComboKey(r);
+        if (!k) continue;
+        if (!cmap[k]) cmap[k] = {key: k, codes: k.split(','), count: 0};
+        cmap[k].count++;
+      }
+      combos = Object.values(cmap).sort((a,b)=>(b.codes.length - a.codes.length) || (b.count - a.count) || a.key.localeCompare(b.key));
+    }
+    const totHitIds = combos.reduce((acc, c)=>acc + (c.count||0), 0);
+    if (cntBadge) cntBadge.textContent = `${combos.length} กลุ่ม · ${totHitIds.toLocaleString()} ไอดี`;
+
+    const shown = combos.filter(c=>{
+      if (!q) return true;
+      const hay = c.codes.map(cl=>{
+        const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
+        return `${cl} ${u.en||''} ${u.th||''} ${nameFor(cl)||''}`;
+      }).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!shown.length){
+      box.innerHTML = `<div class="muted" style="font-size:12px;padding:12px">${combos.length ? 'ไม่พบกลุ่ม HIT ที่ค้นหา' : 'เช็คไอดีแล้ว ยอด HIT (แยกเดี่ยว / คู่ 2 ตัว / ชุด 3+ ตัว) จะเรียงข้างๆ พร้อมปุ่มโหลด ZIP ตรงนี้'}</div>`;
+      return;
+    }
+
+    box.innerHTML = shown.slice(0, 300).map(it=>{
+      const codes = it.codes || [];
+      const k = it.key || codes.join(',');
+      const isPair = codes.length >= 2;
+      const isOn = (_chkStockCombo === k);
+      const imgs = codes.slice(0, 4).map((cl, idx)=>{
+        const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
+        const im = u.img || imgFor(cl) || '';
+        const ml = idx ? 'margin-left:-9px;' : '';
+        return im ? `<img src="${im}" loading="lazy" style="${ml}position:relative;z-index:${10-idx}" onerror="this.style.visibility='hidden'">` : '';
+      }).join('');
+      const names = codes.map(cl=>{
+        const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
+        return u.en || nameFor(cl) || cl;
+      }).join(' + ');
+      const grpBadge = codes.length >= 2
+        ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe">${codes.length === 2 ? '👯 คู่ 2' : '👑 ชุด '+codes.length}</span>`
+        : `<span class="pill g" style="font-size:10px;padding:1px 6px">⭐ เดี่ยว</span>`;
+      const kEsc = k.replace(/'/g,"\\'");
+      return `<div class="chk-scard ${isPair?'pair':'hit'} ${isOn?'on':''}" onclick="toggleChkCombo('${kEsc}')" title="คลิกเพื่อกรองดูเฉพาะ ${it.count} ไอดีชุดนี้ (${names})">
+        <div style="display:flex;align-items:center;flex-shrink:0">${imgs}</div>
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:4px;margin-bottom:2px">${grpBadge}<b style="font-size:12px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${names}</b></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+            <span class="pill ${isPair?'b':'g'}" style="font-size:10.5px;padding:1px 7px">${Number(it.count||0).toLocaleString()} ไอดี</span>
+            <button type="button" class="small" style="margin:0;padding:2px 7px;font-size:10.5px;background:#16a34a" onclick="event.stopPropagation();chkZipCombo('${kEsc}')" title="โหลด .zip เฉพาะ ${it.count} ไอดีชุดนี้">⬇ ZIP</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+    return;
+  }
+
+  // Fallback: all/ultra view across all owned heroes
   let list = _chkStock || [];
   if (!list.length && _chkRows.length){
     const map = {};
@@ -6209,14 +6322,10 @@ function renderChkStock(){
   }
   if (cntBadge) cntBadge.textContent = `${list.length} ตัว`;
 
-  const mode = (document.getElementById('chk-stock-mode')?.value || 'all');
-  const q = (document.getElementById('chk-stock-q')?.value || '').trim().toLowerCase();
   const targetSet = new Set(chkTargets().map(t=>t.toLowerCase()));
-
   const shown = list.filter(it=>{
     const cl = String(it.code || '').toLowerCase();
     if (mode === 'u' && !/^u\d+u-/i.test(cl)) return false;
-    if (mode === 'hit' && !targetSet.has(cl)) return false;
     if (q){
       const u = (typeof CAT_MAP !== 'undefined' && CAT_MAP[cl]) || _chkFindUnit(cl) || {};
       const hay = `${cl} ${u.en||''} ${u.th||''} ${nameFor(cl)||''}`.toLowerCase();
@@ -6230,7 +6339,6 @@ function renderChkStock(){
     return;
   }
 
-  // Render up to 300 cards cleanly so UI stays instant
   const renderList = shown.slice(0, 300);
   box.innerHTML = renderList.map(it=>{
     const cl = String(it.code || '').toLowerCase();
@@ -6240,16 +6348,17 @@ function renderChkStock(){
     const fm = (cl.match(/^u\d+([a-z])-/i) || [])[1] || '';
     const isHit = targetSet.has(cl);
     const isOn = (_chkStockHero === cl);
-    return `<div class="chk-scard ${isHit?'hit':''} ${isOn?'on':''}" onclick="toggleChkStockHero('${cl.replace(/'/g,"\\'")}')" title="คลิกเพื่อดูเฉพาะไอดีที่มี ${nm} (${it.code})">
-      ${im?`<img src="${im}" loading="lazy" onerror="this.style.visibility='hidden'">`:'<div style="width:32px;height:32px;border-radius:8px;background:#e2e8f0;flex-shrink:0"></div>'}
+    const cEsc = cl.replace(/'/g,"\\'");
+    return `<div class="chk-scard ${isHit?'hit':''} ${isOn?'on':''}" onclick="toggleChkStockHero('${cEsc}')" title="คลิกเพื่อดูเฉพาะไอดีที่มี ${nm} (${it.code})">
+      ${im?`<img src="${im}" loading="lazy" onerror="this.style.visibility='hidden'">`:'<div style="width:30px;height:30px;border-radius:8px;background:#e2e8f0;flex-shrink:0"></div>'}
       <div style="min-width:0;flex:1">
         <div style="display:flex;align-items:center;gap:4px">
           <span style="font-size:12px;font-weight:700;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nm}</span>
           ${fm?`<span class="formtag ${fm}" style="margin:0;flex-shrink:0">${fm}</span>`:''}
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
-          <span style="font-size:10px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.code}</span>
-          <span class="pill ${isHit?'g':'b'}" style="font-size:10.5px;padding:1px 6px;flex-shrink:0">${Number(it.count||0).toLocaleString()} ไอดี</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;gap:4px">
+          <span class="pill ${isHit?'g':'b'}" style="font-size:10.5px;padding:1px 6px">${Number(it.count||0).toLocaleString()} ไอดี</span>
+          <button type="button" class="small" style="margin:0;padding:2px 6px;font-size:10px;background:#16a34a" onclick="event.stopPropagation();chkZipStockHero('${cEsc}')">⬇ ZIP</button>
         </div>
       </div>
     </div>`;
@@ -6275,7 +6384,9 @@ function renderCheckedRows(){
     if (_chkFilter === 'hit' && !(r.hits||[]).length) return false;
     if (_chkFilter === 'pending' && (r.status||'done') !== 'pending') return false;
     if (_chkFilter === 'error' && !(r.err || r.status === 'error')) return false;
-    if (_chkStockHero){
+    if (_chkStockCombo){
+      if (_rowComboKey(r) !== _chkStockCombo) return false;
+    } else if (_chkStockHero){
       if (_chkSlim && _chkHeroIds){
         if (!_chkHeroIds.has(r.id)) return false;
       } else {
@@ -6374,10 +6485,11 @@ function renderCheckedRows(){
 
 async function loadChecked(){
   renderHeroPresetSelects();
-  const d = await API.get('/api/check/list').catch(()=>({rows:[], stock:[], slim:false}));
+  const d = await API.get('/api/check/list').catch(()=>({rows:[], stock:[], hit_combos:[], slim:false}));
   _chkRows = d.rows || [];
   _chkSlim = !!d.slim;
   _chkStock = d.stock || [];
+  _chkHitCombos = d.hit_combos || [];
   renderChkStock();
   renderCheckedRows();
 }

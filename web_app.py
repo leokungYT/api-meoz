@@ -2745,6 +2745,15 @@ def _checked_db_save(db):
             json.dump(db, f, ensure_ascii=False, indent=2)
         os.replace(tmp, CHECKED_DB)
 
+def _rec_hit_combo_codes(rec: dict) -> list[str]:
+    """Return sorted deduplicated lowercase hero codes hit by ``rec``."""
+    return sorted({
+        str(h.get("code") or "").strip().lower()
+        for h in (rec.get("hits") or [])
+        if h.get("code")
+    })
+
+
 def _match_hits(codes, targets):
     """targets: list[str] (substring-insensitive match on unit codes)."""
     hits = []
@@ -7739,18 +7748,26 @@ class Handler(BaseHTTPRequestHandler):
             vals = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
             slim = len(vals) > 2500
             stock_counts: dict[str, int] = {}
+            combo_map: dict[str, dict] = {}
             rows = []
             for r in vals:
                 row = {k: v for k, v in r.items() if k != "_lf_ac"}
                 c_list = r.get("codes") or []
                 for c in set(c_list):
                     stock_counts[c] = stock_counts.get(c, 0) + 1
+                cc = _rec_hit_combo_codes(r)
+                if cc:
+                    ckey = ",".join(cc)
+                    if ckey not in combo_map:
+                        combo_map[ckey] = {"key": ckey, "codes": cc, "count": 0}
+                    combo_map[ckey]["count"] += 1
                 row["codes_count"] = len(c_list)
                 if slim:
                     row["codes"] = []
                 rows.append(row)
             stock = [{"code": c, "count": cnt} for c, cnt in sorted(stock_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
-            self._send(200, _json({"rows": rows, "slim": slim, "stock": stock})); return
+            hit_combos = sorted(combo_map.values(), key=lambda x: (-len(x["codes"]), -x["count"], x["key"]))
+            self._send(200, _json({"rows": rows, "slim": slim, "stock": stock, "hit_combos": hit_combos})); return
 
         if path == "/api/check/hero_ids":
             code_q = q("code").strip().lower()
@@ -7782,33 +7799,50 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/check/zip_hits":
+            combo_q = q("combo").strip().lower()
             hero_code = q("code").strip().lower()
+            wanted_combo = sorted({s.strip().lower() for s in combo_q.split(",") if s.strip()}) if combo_q else []
             db = _checked_db_load()
             buf = io.BytesIO()
             n = 0
             used_names: set[str] = set()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
                 for rec in db.values():
-                    if hero_code:
+                    cc = _rec_hit_combo_codes(rec)
+                    if wanted_combo:
+                        if cc != wanted_combo:
+                            continue
+                    elif hero_code:
                         if not any(str(c).lower() == hero_code for c in (rec.get("codes") or [])):
                             continue
-                    elif not (rec.get("hits") or []):
+                    elif not cc:
                         continue
                     xp = rec.get("xml_path") or ""
                     if not os.path.exists(xp): continue
-                    hero = hero_code or (rec["hits"][0].get("code") or "HIT")
                     uid = (rec.get("snapshot", {}).get("user_key") or "")[-8:]
-                    base = re.sub(r"[^A-Za-z0-9_\-]+", "", f"{hero}+[{uid}]+") or rec.get("name", "hit")
-                    arc = f"{base}_LINE_COCOS_PREF_KEY.xml"
+                    tag = "+".join(cc) if wanted_combo or (not hero_code and cc) else (hero_code or "HIT")
+                    base = re.sub(r"[^A-Za-z0-9_\-+]+", "", f"{tag}+[{uid}]+") or rec.get("name", "hit")
+                    fn_xml = f"{base}_LINE_COCOS_PREF_KEY.xml"
+                    if not wanted_combo and not hero_code and cc:
+                        folder_n = len(cc)
+                        sub = re.sub(r"[^A-Za-z0-9_\-+]+", "", "+".join(cc)) or "combo"
+                        arc = f"ranger({folder_n})/{sub}/{fn_xml}"
+                    else:
+                        arc = fn_xml
                     if arc in used_names:
-                        arc = f"{base}_{n+1}_LINE_COCOS_PREF_KEY.xml"
+                        arc = f"{arc[:-4]}_{n+1}.xml"
                     used_names.add(arc)
                     zf.write(xp, arcname=arc)
                     n += 1
             if not n:
-                msg = f"ยังไม่เจอไอดีที่มี {hero_code}" if hero_code else "ยังไม่เจอ HIT"
+                msg = f"ยังไม่เจอไอดีชุด {combo_q}" if wanted_combo else (f"ยังไม่เจอไอดีที่มี {hero_code}" if hero_code else "ยังไม่เจอ HIT")
                 self._send(404, _json({"ok": False, "err": msg})); return
-            dl_name = f"hero_{re.sub(r'[^A-Za-z0-9_-]+', '_', hero_code)}.zip" if hero_code else "hero_check_hits.zip"
+            if wanted_combo:
+                dl_name = f"hit_{re.sub(r'[^A-Za-z0-9_+-]+', '_', '+'.join(wanted_combo))}.zip"
+            elif hero_code:
+                dl_name = f"hero_{re.sub(r'[^A-Za-z0-9_-]+', '_', hero_code)}.zip"
+            else:
+                dl_name = "hero_check_hits.zip"
             self._send(200, buf.getvalue(), "application/zip",
                        headers={"content-disposition": f'attachment; filename="{dl_name}"'})
             return
