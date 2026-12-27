@@ -13,6 +13,7 @@ import io
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -987,6 +988,34 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
 
+def _sync_backbone_on_boot() -> None:
+    """Replace stale single `p.webshare.io:80` or empty `proxy.txt` with full Webshare Backbone pool."""
+    try:
+        lc = _load_login_cfg()
+        if lc.get("direct_game_only") or lc.get("custom_text") or not (lc.get("username") and lc.get("password")):
+            return
+        cur_txt = ""
+        try:
+            with open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace") as fh:
+                cur_txt = fh.read()
+        except OSError:
+            pass
+        cur_specs = proxy_bridge.parse_proxy_list(cur_txt)
+        is_stale_single = len(cur_specs) <= 1 and (
+            not cur_specs or ("webshare.io" in cur_specs[0].host.lower() and not re.search(r"-\d+$", cur_specs[0].user))
+        )
+        if is_stale_single:
+            norm_text, _, _, cnt = _build_proxy_pool_text(
+                "", lc["username"], lc["password"],
+                int(lc.get("ip_start") or 1), int(lc.get("ip_count") or 1000), int(lc.get("ws_port") or 0),
+            )
+            if cnt > 0:
+                proxy_bridge.save_proxy_settings({"enabled": "1"}, proxy_list_text=norm_text)
+                print(f"[Webshare] Auto-built {cnt} Backbone proxies into proxy.txt", flush=True)
+    except Exception:
+        pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8775)
@@ -994,6 +1023,7 @@ def main() -> int:
     args = ap.parse_args()
     os.makedirs(web_app.HELP_XML_DIR, exist_ok=True)
     os.makedirs(mumu.MUMU_IN_DIR, exist_ok=True)
+    _sync_backbone_on_boot()
     _sync_from_mumu_in()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     url = f"http://127.0.0.1:{args.port}"

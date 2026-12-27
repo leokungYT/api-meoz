@@ -488,6 +488,7 @@ def _process_one_on_mumu(
     recheck_launched = False
     black_since: Optional[float] = None
     seven_day_taps = 0
+    idle_stuck_since: Optional[float] = None
 
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -577,9 +578,9 @@ def _process_one_on_mumu(
                     _tap(serial, ok_pos[0][0], ok_pos[0][1])
                 else:
                     _tap(serial, 476, 356)
-                time.sleep(1.0)
-                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
                 time.sleep(0.8)
+                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+                time.sleep(0.6)
                 _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
             else:
                 ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
@@ -587,10 +588,17 @@ def _process_one_on_mumu(
                     _tap(serial, ok_pos[0][0], ok_pos[0][1])
                 else:
                     _tap(serial, is_check[0][0], is_check[0][1])
+                # Force-stop on repeated check/fixnet so native libgame.so drops dead TCP sockets onto new proxy
+                if not direct_only and net_swaps >= 2:
+                    time.sleep(0.6)
+                    _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+                    time.sleep(0.6)
+                    _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+            idle_stuck_since = None
             time.sleep(2.0)
             continue
-        elif is_unknown and net_swaps >= max_swaps:
-            return False, f"เกมขึ้น Unknown error เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
+        elif is_net and net_swaps >= max_swaps:
+            return False, f"เกมติดเน็ต/{'Unknown error' if is_unknown else 'check'} เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
 
         # Dismiss normal popups / TOS / download dialog
         clicked = False
@@ -607,6 +615,25 @@ def _process_one_on_mumu(
                         _tap(serial, pos[0][0], pos[0][1])
                         clicked = True
                         break
+
+        if clicked:
+            idle_stuck_since = None
+        else:
+            if idle_stuck_since is None:
+                idle_stuck_since = time.monotonic()
+            elif time.monotonic() - idle_stuck_since >= 28.0 and net_swaps < max_swaps:
+                idle_stuck_since = time.monotonic()
+                if not direct_only and (proxy_pool or _pb_enabled()):
+                    net_swaps += 1
+                    _emit(f"[{serial}] ⏱ {short}: ค้างหน้าโหลดนาน — สลับ Proxy + รีเปิดเกม ({net_swaps}/{max_swaps})")
+                    _rotate_mumu_proxy(serial, "stuck_screen", proxy_pool, proxy_idx, log_fn=log_fn)
+                else:
+                    _emit(f"[{serial}] ⏱ {short}: ค้างหน้าโหลดนาน — รีเปิดเกมใหม่")
+                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+                time.sleep(0.6)
+                _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+                time.sleep(2.0)
+                continue
 
         # Relaunch if app dropped to Android launcher
         if not clicked and not recheck_launched:
