@@ -5323,22 +5323,40 @@ def _save_help_xml_copy(xml_path: str, orig_filename: str, udid: str, xid: str =
 
 
 def _revive_guest_session(api, udid: str, nation: str = "TH", proxy: str | None = None,
-                          xml_path: str = "", lock=None) -> str:
-    """Revive an expired GUEST XML via Trident `check/GUEST` -> `cc` -> `/login` without MuMu."""
+                          xml_path: str = "", lock=None, orig_lf: str = "") -> str:
+    """Revive an expired GUEST XML via Trident `check/GUEST` OR `cc + guestCookie` without MuMu."""
     from lgrgs_api.client import guest as _guest
+    auth = None
     try:
         auth = _guest.guest_check(udid, timeout=15.0, proxy=proxy)
     except Exception as exc:
-        if "404" in str(exc) or "AUTH_404" in str(exc):
+        if "404" not in str(exc) and "AUTH_404" not in str(exc):
+            raise
+    if auth and auth.cc:
+        lres = _guest.guest_login_cc(auth.cc, nation_code=nation or "TH", timeout=15.0, proxy=proxy)
+        new_lf = str((lres or {}).get("lf_ac") or "").strip()
+        if new_lf:
+            api.load_cookies({"LF_AC": new_lf, "guestCookie": new_lf, "cc": auth.cc, "udid": udid})
+            _write_pref_xml_atomic(xml_path, udid, new_lf, nation=nation, lock=lock)
+            return new_lf
+
+    # Legacy fallback: Trident cc + existing guestCookie (handles pre-Trident XMLs like 808ccc62 / 208aae08)
+    ck = api.dump_cookies()
+    gc = str(orig_lf or ck.get("guestCookie") or ck.get("LF_AC") or "").strip()
+    if not gc:
+        return ""
+    try:
+        lres = _guest.guest_login_cookie_combo(gc, udid, nation_code=nation or "TH", timeout=15.0, proxy=proxy)
+    except Exception as c_exc:
+        cs = str(c_exc)
+        if "401" in cs or "AUTH_404" in cs:
             return ""
         raise
-    if not auth or not auth.cc:
-        return ""
-    lres = _guest.guest_login_cc(auth.cc, nation_code=nation or "TH", timeout=15.0, proxy=proxy)
     new_lf = str((lres or {}).get("lf_ac") or "").strip()
+    combo_cc = str((lres or {}).get("cc") or "").strip()
     if not new_lf:
         return ""
-    api.load_cookies({"LF_AC": new_lf, "guestCookie": new_lf, "cc": auth.cc, "udid": udid})
+    api.load_cookies({"LF_AC": new_lf, "guestCookie": new_lf, "cc": combo_cc, "udid": udid})
     _write_pref_xml_atomic(xml_path, udid, new_lf, nation=nation, lock=lock)
     return new_lf
 
@@ -5362,9 +5380,9 @@ def _login_or_revive_xml(api, udid: str, orig_lf: str, nation: str = "TH",
         except ApiError as e_log:
             if str(e_log.code) != "401":
                 raise
-            new_lf = _revive_guest_session(api, udid, nation=nation, proxy=proxy, xml_path=xml_path, lock=lock)
+            new_lf = _revive_guest_session(api, udid, nation=nation, proxy=proxy, xml_path=xml_path, lock=lock, orig_lf=orig_lf)
             if not new_lf:
-                raise RuntimeError("กู้ไม่ได้: ไฟล์จาก MuMu/อีมูฯ ที่ 401 แล้วไม่มี Trident UUID ใน .xml (AUTH_404)")
+                raise RuntimeError("กู้ไม่ได้: 401 ทั้ง Trident check/GUEST และ cc+guestCookie (บัญชีถูกขาย/ลบแล้ว)")
             home = api.call("GET", "/home")
     if new_lf and new_lf != orig_lf:
         _write_pref_xml_atomic(xml_path, udid, new_lf, nation=nation, lock=lock)
@@ -5489,7 +5507,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                         tried_401_revive = True
                         try:
                             _rev_lf = _revive_guest_session(
-                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=FARM_LOCK
+                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=FARM_LOCK, orig_lf=lf
                             )
                             if _rev_lf:
                                 _farm_log(f"🩺 [{short_fid}] ชุบ session 401 จาก UDID สำเร็จ (ไม่ต้องเปิด MuMu)")
@@ -9717,7 +9735,7 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
                         tried_401_revive = True
                         try:
                             _rev_lf = _revive_guest_session(
-                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=PVP_LOCK
+                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=PVP_LOCK, orig_lf=lf
                             )
                             if _rev_lf:
                                 _pvp_log(f"[{tag}] 🩺 ชุบ session 401 จาก UDID สำเร็จ (ไม่ต้องเปิด MuMu)")

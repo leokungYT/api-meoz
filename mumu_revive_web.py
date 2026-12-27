@@ -298,6 +298,7 @@ _HTML = r"""<!doctype html>
         </div>
         <div class="row">
           <button style="flex:2" onclick="startRun(false)">▶ เริ่มชุบเข้าเกม MuMu</button>
+          <button class="ok" style="flex:1.6" onclick="reviveApi()">⚡ ชุบผ่าน API ทันที (24 workers)</button>
           <button class="warn" onclick="stopRun()">⏹ หยุด</button>
           <button class="ghost" onclick="prefilter404()">🧹 คัดกรอง AUTH_404 ทั้งคิว</button>
           <button class="ghost" onclick="startRun(true)">🔁 รันใหม่ทั้งหมด</button>
@@ -489,7 +490,15 @@ async function prefilter404(){
   await saveProxy();
   const r = await API.post('/api/prefilter_404', {});
   document.getElementById('status').textContent = r.ok
-    ? `🧹 กำลังคัดกรอง ${r.total||0} ไฟล์ (เช็ก 401 + AUTH_404 แยกไฟล์ตายเข้า _dead_404/)...`
+    ? `🧹 กำลังคัดกรอง ${r.total||0} ไฟล์ (เช็ก 401 + Trident + cc/guestCookie)...`
+    : ('❌ ' + (r.err||r.msg));
+  loadState();
+}
+async function reviveApi(){
+  await saveProxy();
+  const r = await API.post('/api/revive_api', {});
+  document.getElementById('status').textContent = r.ok
+    ? `⚡ กำลังชุบผ่าน API ${r.total||0} ไฟล์ (24 workers — ไม่ต้องเปิด MuMu)...`
     : ('❌ ' + (r.err||r.msg));
   loadState();
 }
@@ -868,6 +877,95 @@ class Handler(BaseHTTPRequestHandler):
                     _ACTIVE[0] = False
 
             threading.Thread(target=_scan_batch, daemon=True).start()
+            self._send(200, json.dumps({"ok": True, "total": len(targets)}).encode("utf-8"))
+            return
+
+        if p == "/api/revive_api":
+            if _ACTIVE[0]:
+                self._send(200, json.dumps({"ok": False, "err": "กำลังทำงานอยู่แล้ว"}).encode("utf-8"))
+                return
+            _sync_from_mumu_in()
+            with _LOCK:
+                targets = [
+                    r["id"] for r in _ROWS.values()
+                    if r.get("status") in ("pending", "error") and os.path.isfile(r.get("src_path") or "")
+                ]
+            if not targets:
+                self._send(200, json.dumps({"ok": False, "err": "ไม่มีไฟล์ .xml ในคิว"}).encode("utf-8"))
+                return
+            _STOP_EV.clear()
+            _ACTIVE[0] = True
+            px_state = _read_proxy_state()
+            px_pool = []
+            if px_state["enabled"] and os.path.isfile(src_cfg.PROXY_LIST_PATH):
+                px_pool = runner.load_proxy_pool(src_cfg.PROXY_LIST_PATH)
+            px_bal = web_app._ProxyBalancer(px_pool, cooldown_sec=10.0) if px_pool else None
+            _log(f"⚡ เริ่มชุบผ่าน API ทันที {len(targets)} ไฟล์ (Trident + cc/guestCookie · Proxy={len(px_pool)} IP · 24 workers)...")
+
+            def _revive_batch():
+                ok_cnt = 0
+                dead_cnt = 0
+                mumu_cnt = 0
+                done_cnt = 0
+                cnt_lock = threading.Lock()
+                done_dir = os.path.join(mumu.MUMU_IN_DIR, "_done")
+                dead_dir = os.path.join(mumu.MUMU_IN_DIR, "_dead_404")
+
+                def _one(rid: str):
+                    nonlocal ok_cnt, dead_cnt, mumu_cnt, done_cnt
+                    if _STOP_EV.is_set():
+                        return
+                    with _LOCK:
+                        rec = dict(_ROWS.get(rid) or {})
+                    sp = rec.get("src_path") or ""
+                    if not sp or not os.path.isfile(sp):
+                        return
+                    st_kind, msg, detail = mumu.revive_xml_via_api(sp, rec["filename"], px_bal)
+                    if st_kind == "ok":
+                        mumu._move_unique(sp, done_dir)
+                        with _LOCK:
+                            if rid in _ROWS:
+                                _ROWS[rid]["status"] = "done"
+                                _ROWS[rid]["serial"] = "API"
+                                _ROWS[rid]["error"] = ""
+                                if detail:
+                                    _ROWS[rid]["rsn"] = detail.get("rsn", "")
+                                    _ROWS[rid]["level"] = detail.get("level", 0)
+                                    _ROWS[rid]["ruby"] = detail.get("ruby", 0)
+                                    _ROWS[rid]["help_path"] = detail.get("help_path", "")
+                    elif st_kind == "dead":
+                        mumu._move_unique(sp, dead_dir)
+                        with _LOCK:
+                            if rid in _ROWS:
+                                _ROWS[rid]["status"] = "error"
+                                _ROWS[rid]["serial"] = "API"
+                                _ROWS[rid]["error"] = msg
+                    else:
+                        with _LOCK:
+                            if rid in _ROWS:
+                                _ROWS[rid]["status"] = "pending"
+                                _ROWS[rid]["error"] = ""
+                    with cnt_lock:
+                        done_cnt += 1
+                        if st_kind == "ok":
+                            ok_cnt += 1
+                        elif st_kind == "dead":
+                            dead_cnt += 1
+                        else:
+                            mumu_cnt += 1
+                        if done_cnt % 50 == 0 or done_cnt == len(targets):
+                            _log(f"⚡ ชุบ API: {done_cnt}/{len(targets)} (สำเร็จ: {ok_cnt} · ตาย 401: {dead_cnt} · เหลือเข้า MuMu: {mumu_cnt})")
+
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+                        futs = [pool.submit(_one, rid) for rid in targets]
+                        for f in futs:
+                            f.result()
+                    _log(f"🏁 ชุบ API เสร็จ: สำเร็จ {ok_cnt} ไฟล์ (-> help-xml/) · ตาย {dead_cnt} ไฟล์ (-> _dead_404/) · เหลือเข้า MuMu {mumu_cnt} ไฟล์")
+                finally:
+                    _ACTIVE[0] = False
+
+            threading.Thread(target=_revive_batch, daemon=True).start()
             self._send(200, json.dumps({"ok": True, "total": len(targets)}).encode("utf-8"))
             return
 

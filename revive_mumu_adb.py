@@ -807,9 +807,11 @@ def _verify_api_snapshot(xml_path: str, proxy_bal) -> Tuple[str, int, int]:
 
 
 def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
-    """Return ``(True, reason)`` iff ``/home`` answers 401 AND Trident ``guest_check`` answers 404/AUTH_404.
+    """Return ``(True, reason)`` iff ``/home`` answers 401, Trident ``guest_check`` answers 404,
+    AND ``cc + guestCookie`` ``/v12.4/login`` also answers 401.
 
-    Conservative by design: never marks an account dead on transient/proxy errors or missing UDID.
+    Conservative by design: legacy/pre-Trident XMLs that succeed via ``cc + guestCookie``
+    (e.g. ``808ccc62``, ``208aae08``) are kept as alive, and transient errors never skip.
     """
     try:
         with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -821,6 +823,7 @@ def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
 
     udid = str(parsed["udid"])
     lf_ac = str(parsed.get("LF_AC") or "")
+    nation = str(parsed.get("nation") or "TH")
     px = proxy_bal.acquire() if proxy_bal is not None else None
     try:
         max_try = 4 if proxy_bal is not None else 1
@@ -847,6 +850,7 @@ def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
         if not got_401:
             return False, ""
 
+        trident_404 = False
         for att in range(max_try):
             try:
                 _guest.guest_check(udid, timeout=12.0, proxy=px)
@@ -858,7 +862,33 @@ def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
                 if "AUTH_404" in gs or "404" in gs or "Not exists user" in gs:
                     if proxy_bal is not None and px:
                         proxy_bal.report_ok(px)
-                    return True, "AUTH_404: ไม่พบบัญชี Guest บนเซิร์ฟเวอร์ (ถูกขาย/ลบแล้ว)"
+                    trident_404 = True
+                    break
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return False, ""
+            except Exception:
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return False, ""
+        if not trident_404 or not lf_ac:
+            return False, ""
+
+        # Verify cc + guestCookie path before concluding account is dead
+        for att in range(max_try):
+            try:
+                _guest.guest_login_cookie_combo(lf_ac, udid, nation_code=nation, timeout=12.0, proxy=px)
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                return False, ""
+            except _guest.GuestError as cexc:
+                cs = str(cexc)
+                if "401" in cs:
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    return True, "AUTH_404: 401 ทั้ง Trident และ cc+guestCookie (ถูกขาย/ลบแล้ว)"
                 if proxy_bal is not None and att < max_try - 1:
                     px = proxy_bal.swap(px, failed=True)
                     continue
@@ -872,6 +902,141 @@ def check_xml_auth404(xml_path: str, proxy_bal=None) -> Tuple[bool, str]:
         if proxy_bal is not None and px:
             proxy_bal.release(px)
     return False, ""
+
+
+def revive_xml_via_api(
+    xml_path: str,
+    orig_name: str,
+    proxy_bal=None,
+) -> Tuple[str, str, Dict[str, object]]:
+    """Try full HTTP revival without MuMu (`/home` -> `check/GUEST` -> `cc + guestCookie`).
+
+    Returns ``(status, message, detail_dict)`` where ``status`` is ``"ok"``, ``"dead"``, or ``"need_mumu"``.
+    """
+    try:
+        with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+            parsed = web_app._parse_pref_xml(fh.read())
+    except OSError:
+        return "need_mumu", "อ่านไฟล์ไม่สำเร็จ", {}
+    if not parsed or not parsed.get("udid"):
+        return "need_mumu", "ไม่มี UDID ในไฟล์ XML", {}
+
+    udid = str(parsed["udid"])
+    lf_ac = str(parsed.get("LF_AC") or "")
+    nation = str(parsed.get("nation") or "TH")
+    px = proxy_bal.acquire() if proxy_bal is not None else None
+    try:
+        max_try = 4 if proxy_bal is not None else 1
+        got_401 = False
+        for att in range(max_try):
+            try:
+                api = LgrgsApi(proxy=px, timeout=12.0, retries=0 if proxy_bal else 1)
+                api.load_cookies({"LF_AC": lf_ac, "guestCookie": lf_ac, "udid": udid})
+                home = api.call("GET", "/home")
+                pl = (home or {}).get("player") or {}
+                rsn = str(pl.get("rsn") or "")
+                lv = int(pl.get("level") or 0)
+                rb = web_app._extract_ruby_balance(home or {})
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                dest = web_app._save_help_xml_copy(xml_path, orig_name, udid, xid=f"api_{int(time.time())}")
+                return "ok", f"session เดิมใช้ได้ ({rsn or '-'} LV{lv} 💎{rb})", {
+                    "rsn": rsn, "level": lv, "ruby": rb, "help_path": dest,
+                }
+            except Exception as exc:
+                if "401" in str(exc):
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    got_401 = True
+                    break
+                if proxy_bal is not None and att < max_try - 1 and (web_app._is_ipban(exc) or web_app._is_transient(exc)):
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return "need_mumu", f"เน็ต/API: {str(exc)[:60]}", {}
+
+        if not got_401:
+            return "need_mumu", "ไม่ทราบสถานะ", {}
+
+        new_lf = ""
+        login_res: Optional[Dict[str, object]] = None
+        trident_404 = False
+        for att in range(max_try):
+            try:
+                auth = _guest.guest_check(udid, timeout=12.0, proxy=px)
+                if auth and auth.cc:
+                    login_res = _guest.guest_login_cc(auth.cc, nation_code=nation, timeout=12.0, proxy=px)
+                    new_lf = str((login_res or {}).get("lf_ac") or "").strip()
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    break
+                trident_404 = True
+                break
+            except _guest.GuestError as gexc:
+                gs = str(gexc)
+                if "AUTH_404" in gs or "404" in gs or "Not exists user" in gs:
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    trident_404 = True
+                    break
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return "need_mumu", f"Trident: {gs[:60]}", {}
+            except Exception as exc:
+                if proxy_bal is not None and att < max_try - 1:
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return "need_mumu", f"Trident เน็ต: {str(exc)[:60]}", {}
+
+        if not new_lf and trident_404 and lf_ac:
+            for att in range(max_try):
+                try:
+                    login_res = _guest.guest_login_cookie_combo(
+                        lf_ac, udid, nation_code=nation, timeout=12.0, proxy=px
+                    )
+                    new_lf = str((login_res or {}).get("lf_ac") or "").strip()
+                    if proxy_bal is not None and px:
+                        proxy_bal.report_ok(px)
+                    break
+                except _guest.GuestError as cexc:
+                    cs = str(cexc)
+                    if "401" in cs:
+                        if proxy_bal is not None and px:
+                            proxy_bal.report_ok(px)
+                        return "dead", "AUTH_404: 401 ทั้ง Trident และ cc+guestCookie (ถูกขาย/ลบแล้ว)", {}
+                    if proxy_bal is not None and att < max_try - 1:
+                        px = proxy_bal.swap(px, failed=True)
+                        continue
+                    return "need_mumu", f"login_combo: {cs[:60]}", {}
+                except Exception as exc:
+                    if proxy_bal is not None and att < max_try - 1:
+                        px = proxy_bal.swap(px, failed=True)
+                        continue
+                    return "need_mumu", f"login_combo เน็ต: {str(exc)[:60]}", {}
+
+        if not new_lf:
+            return "need_mumu", "ยังไม่ได้ LF_AC ใหม่", {}
+
+        tmp_fd, tmp_xml = tempfile.mkstemp(prefix="lgr_api_", suffix=".xml")
+        os.close(tmp_fd)
+        try:
+            web_app._write_pref_xml_atomic(tmp_xml, udid, new_lf, nation=nation)
+            rsn, lv, rb = _verify_api_snapshot(tmp_xml, proxy_bal)
+            if not rsn and isinstance(login_res, dict):
+                rsn = str(login_res.get("rsn") or "")
+                lv = int(login_res.get("level") or 0)
+            dest = web_app._save_help_xml_copy(tmp_xml, orig_name, udid, xid=f"api_{int(time.time())}")
+        finally:
+            try:
+                os.remove(tmp_xml)
+            except OSError:
+                pass
+        return "ok", f"ชุบ API สำเร็จ ({rsn or '-'} LV{lv} 💎{rb})", {
+            "rsn": rsn, "level": lv, "ruby": rb, "help_path": dest,
+        }
+    finally:
+        if proxy_bal is not None and px:
+            proxy_bal.release(px)
 
 
 def _move_unique(src: str, dest_dir: str) -> None:

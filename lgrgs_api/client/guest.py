@@ -35,6 +35,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -577,6 +578,102 @@ def guest_login_cc(
     }
 
 
+_HELPER_CC_LOCK = threading.Lock()
+_HELPER_CC_STATE: Dict[str, Any] = {"dev": "", "refresh": "", "cc": "", "ts": 0.0}
+
+
+def get_helper_cc(
+    proxy: Optional[str] = None,
+    force_refresh: bool = False,
+    timeout: float = 15.0,
+) -> str:
+    """Return a cached Trident ``cc`` token for ``cc + guestCookie`` revival."""
+    with _HELPER_CC_LOCK:
+        now = time.monotonic()
+        if not force_refresh and _HELPER_CC_STATE["cc"] and (now - float(_HELPER_CC_STATE["ts"])) < 1200.0:
+            return str(_HELPER_CC_STATE["cc"])
+        dev = str(_HELPER_CC_STATE["dev"] or "")
+        rtok = str(_HELPER_CC_STATE["refresh"] or "")
+        if dev and rtok and not force_refresh:
+            try:
+                tmp = GuestAuth(
+                    user_key="", user_token="", refresh_user_token=rtok,
+                    provider_id="GUEST", created_time=None,
+                )
+                ref = guest_refresh(tmp, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+                if ref.cc:
+                    _HELPER_CC_STATE["cc"] = ref.cc
+                    _HELPER_CC_STATE["ts"] = now
+                    return ref.cc
+            except Exception:
+                pass
+        dev = new_device_id()
+        auth = guest_signup(device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+        auth = guest_refresh(auth, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+        _HELPER_CC_STATE.update({"dev": dev, "refresh": auth.refresh_user_token, "cc": auth.cc, "ts": time.monotonic()})
+        return auth.cc
+
+
+def guest_login_cookie_combo(
+    guest_cookie: str,
+    udid: str,
+    nation_code: str = "TH",
+    helper_cc: Optional[str] = None,
+    timeout: float = 15.0,
+    proxy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """``GET /v12.4/login`` with ``cc=<helper_cc>; guestCookie=<guest_cookie>; udid=<udid>``.
+
+    Matches Android ``LineCocosCookie.getSignupCookieStr`` so pre-Trident/legacy guest
+    XMLs whose ``udid`` answers 404 on ``check/GUEST`` still authenticate via ``guestCookie``.
+    """
+    cc = helper_cc or get_helper_cc(proxy=proxy, timeout=timeout)
+    url = f"{GAME_BASE}/{GAME_VERSION}/login"
+    headers = dict(GAME_HEADERS)
+    headers["cookie"] = f"udid={udid}; guestCookie={guest_cookie}; cc={cc}"
+    headers["usertype"] = ""
+    headers["nation-code"] = nation_code or "TH"
+    headers["marketid"] = ""
+    headers["x-linegame-timestamp"] = str(int(time.time() * 1000))
+
+    with _guest_session(proxy) as sess:
+        resp = sess.get(url, headers=headers, timeout=timeout, proxies=_proxies(proxy))
+    if resp.status_code != 200:
+        raise GuestError(f"login_combo: HTTP {resp.status_code} {resp.text[:300]}")
+
+    lf_ac = ""
+    for cookie in resp.cookies:
+        if cookie.name == "LF_AC":
+            lf_ac = cookie.value
+            break
+    if not lf_ac:
+        for raw in resp.headers.get("Set-Cookie", "").split(","):
+            if "LF_AC=" in raw:
+                lf_ac = raw.split("LF_AC=", 1)[1].split(";", 1)[0].strip()
+                break
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise GuestError(f"login_combo: non-JSON {resp.text[:300]}") from exc
+    if isinstance(body, dict) and "errorCode" in body:
+        raise GuestError(f"login_combo: errorCode={body.get('errorCode')} {body}")
+    result = body.get("result") or body
+    if not lf_ac or not result.get("id"):
+        raise GuestError(f"login_combo: missing LF_AC/id {body}")
+    return {
+        "lf_ac": lf_ac,
+        "cc": cc,
+        "body": body,
+        "result": result,
+        "user_key": result.get("id") or "",
+        "mid": result.get("mid") or "",
+        "rsn": result.get("rsn") or "",
+        "user_type": result.get("userType") or "GUEST",
+        "level": result.get("level") or 0,
+        "nation_code": nation_code or "TH",
+    }
+
+
 def guest_login(
     cc: str,
     udid: str,
@@ -885,6 +982,8 @@ __all__ = [
     "guest_game_signup",
     "guest_login",
     "guest_login_cc",
+    "guest_login_cookie_combo",
+    "get_helper_cc",
     "new_device_id",
     "decrypt_pref",
     "encrypt_pref",
