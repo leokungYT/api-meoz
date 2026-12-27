@@ -783,6 +783,10 @@
             <button type="button" class="small ghost" onclick="browseFolderTo('chk-export-in','','chk-status')" title="เลือกโฟลเดอร์ปลายทาง">📁 เลือก...</button>
             <button type="button" class="small" style="background:#15803d" onclick="chkExportHitsFolder()">💾 แยกเก็บ HIT</button>
           </div>
+          <label class="sw" style="margin-top:5px" title="ติ๊ก = ย้ายไฟล์ออกจากโฟลเดอร์ต้นทางมาไว้ที่นี่เลย (ไม่เช็คซ้ำ) · ไม่ติ๊ก = คัดลอกเก็บสำเนา">
+            <input type="checkbox" id="chk-export-move"><i></i>
+            <span style="font-size:11.5px;color:#166534">ย้ายไฟล์ต้นทาง (Move — ไม่ทิ้งไฟล์ซ้ำไว้ที่เดิม)</span>
+          </label>
         </div>
 
         <div id="chk-status" class="muted" style="font-size:12px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">ยังไม่มีไฟล์</div>
@@ -6129,20 +6133,23 @@ async function chkStopRun(){
 async function chkExportHitsFolder(){
   const inp = document.getElementById('chk-export-in');
   const p = (inp ? inp.value : '').trim();
+  const move = !!document.getElementById('chk-export-move')?.checked;
   const st = document.getElementById('chk-status');
   if (p) _rememberRecentPath(p);
-  if (st) st.textContent = 'กำลังคัดลอก & แยกโฟลเดอร์ HIT ตามชื่อฮีโร่...';
+  if (st) st.textContent = move ? 'กำลังย้าย & แยกโฟลเดอร์ HIT ตามชื่อฮีโร่...' : 'กำลังคัดลอก & แยกโฟลเดอร์ HIT ตามชื่อฮีโร่...';
   try{
     const r = await API.post('/api/check/export_hits', {
       path: p,
       combo: _chkStockCombo || '',
       code: _chkStockHero || '',
+      move,
     });
     if (!r || !r.ok){
       if (st) st.textContent = `แยกเก็บไม่สำเร็จ: ${(r && r.err) || '?'}`;
       return;
     }
-    if (st) st.textContent = `✅ แยกเก็บ HIT ${Number(r.exported||0).toLocaleString()} ไฟล์ ลงใน ${r.path}`;
+    const verb = r.moved ? 'ย้าย' : 'แยกเก็บ';
+    if (st) st.textContent = `✅ ${verb} HIT ${Number(r.exported||0).toLocaleString()} ไฟล์ ลงใน ${r.path}`;
   }catch(e){
     if (st) st.textContent = `แยกเก็บไม่สำเร็จ: ${e}`;
   }

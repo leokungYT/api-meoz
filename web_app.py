@@ -2827,8 +2827,8 @@ def _combo_folder_parts(combo_codes: list[str]) -> tuple[str, str]:
     return (f"ranger({len(codes)})", hero_dir)
 
 
-def _write_checked_hit_copy(rec: dict, dest_root: str) -> str:
-    """Copy a HIT record's XML into ``dest_root/ranger(N)/<HeroNames>/...xml`` cleanly."""
+def _write_checked_hit_copy(rec: dict, dest_root: str, move: bool = False) -> str:
+    """Copy (or move) a HIT record's XML into ``dest_root/ranger(N)/<HeroNames>/...xml`` cleanly."""
     xp = rec.get("xml_path") or ""
     if not xp or not os.path.isfile(xp):
         return ""
@@ -2838,15 +2838,20 @@ def _write_checked_hit_copy(rec: dict, dest_root: str) -> str:
     grp_dir, hero_dir = _combo_folder_parts(cc)
     target_dir = os.path.join(dest_root, grp_dir, hero_dir)
     os.makedirs(target_dir, exist_ok=True)
-    uid = re.sub(r"[^A-Za-z0-9_\-]+", "", str((rec.get("snapshot") or {}).get("user_key") or (rec.get("snapshot") or {}).get("rsn") or rec.get("id") or "")[-8:]) or "uid"
+    snap = rec.get("snapshot") or {}
+    uid = re.sub(r"[^A-Za-z0-9_\-]+", "", str(snap.get("user_key") or snap.get("rsn") or rec.get("id") or "")[-8:]) or "uid"
     base_tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", hero_dir)[:80]
     fn = f"{base_tag}+[{uid}]+_LINE_COCOS_PREF_KEY.xml"
     dest = os.path.join(target_dir, fn)
-    shutil.copyfile(xp, dest)
+    if os.path.abspath(xp) != os.path.abspath(dest):
+        if move:
+            shutil.move(xp, dest)
+        else:
+            shutil.copyfile(xp, dest)
     return dest
 
 
-def _export_checked_hits_folder(dest_root: str = "", combo_q: str = "", code_q: str = "") -> tuple[int, str]:
+def _export_checked_hits_folder(dest_root: str = "", combo_q: str = "", code_q: str = "", move: bool = False) -> tuple[int, str]:
     """Export all matching checked HIT records into hero-named subfolders under ``dest_root``."""
     root = str(dest_root or "").strip().strip('"').strip("'") or CHECKED_HIT_DIR
     wanted_combo = sorted({s.strip().lower() for s in combo_q.split(",") if s.strip()}) if combo_q else []
@@ -2854,7 +2859,7 @@ def _export_checked_hits_folder(dest_root: str = "", combo_q: str = "", code_q: 
     os.makedirs(root, exist_ok=True)
     db = _checked_db_load()
     cnt = 0
-    for rec in db.values():
+    for cid, rec in db.items():
         cc = _rec_hit_combo_codes(rec)
         if wanted_combo:
             if cc != wanted_combo:
@@ -2864,8 +2869,13 @@ def _export_checked_hits_folder(dest_root: str = "", combo_q: str = "", code_q: 
                 continue
         elif not cc:
             continue
-        if _write_checked_hit_copy(rec, root):
+        dest = _write_checked_hit_copy(rec, root, move=move)
+        if dest:
             cnt += 1
+            if move:
+                _checked_db_update(cid, {"xml_path": dest, "external": False})
+    if move and cnt:
+        _checked_db_flush()
     return cnt, root
 
 
@@ -9726,9 +9736,10 @@ class Handler(BaseHTTPRequestHandler):
             dest_p = str(body.get("path") or "").strip()
             combo_q = str(body.get("combo") or "").strip()
             code_q = str(body.get("code") or "").strip()
+            move_src = bool(body.get("move", False))
             try:
-                cnt, out_root = _export_checked_hits_folder(dest_p, combo_q=combo_q, code_q=code_q)
-                self._send(200, _json({"ok": True, "exported": cnt, "path": out_root}))
+                cnt, out_root = _export_checked_hits_folder(dest_p, combo_q=combo_q, code_q=code_q, move=move_src)
+                self._send(200, _json({"ok": True, "exported": cnt, "path": out_root, "moved": move_src}))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)[:240]}))
             return
