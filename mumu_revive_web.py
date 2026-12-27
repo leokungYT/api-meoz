@@ -22,8 +22,8 @@ import uuid
 import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List
-from urllib.parse import parse_qs, urlparse
+from typing import Dict, List, Tuple
+from urllib.parse import parse_qs, quote, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
@@ -55,9 +55,73 @@ def _log(msg: str) -> None:
         pass
 
 
+def _webshare_auth_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(src_cfg.PROXY_LIST_PATH)), "webshare_auth.json")
+
+
+def _load_webshare_auth() -> dict:
+    try:
+        with open(_webshare_auth_path(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+            if isinstance(d, dict):
+                return {
+                    "username": str(d.get("username") or ""),
+                    "password": str(d.get("password") or ""),
+                    "api_key": str(d.get("api_key") or ""),
+                }
+    except Exception:
+        pass
+    return {"username": "", "password": "", "api_key": ""}
+
+
+def _save_webshare_auth(username: str, password: str, api_key: str = "") -> None:
+    p = _webshare_auth_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    cur = _load_webshare_auth()
+    data = {
+        "username": username.strip(),
+        "password": password.strip(),
+        "api_key": api_key.strip() if api_key is not None else cur.get("api_key", ""),
+    }
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+
+
+def _normalize_proxy_text(raw_text: str, username: str = "", password: str = "") -> Tuple[str, str, str]:
+    """Normalize proxy lines and inject Webshare/default Username + Password cleanly."""
+    u = (username or "").strip()
+    pw = (password or "").strip()
+    raw_lines = [
+        ln.strip() for ln in (raw_text or "").splitlines()
+        if ln.strip() and not ln.strip().startswith(("#", ";"))
+    ]
+    # Support pasting Webshare Username + Password as 2 plain lines in the proxy box
+    if not u and not pw and len(raw_lines) == 2 and all((":" not in ln and "." not in ln and " " not in ln) for ln in raw_lines):
+        u, pw = raw_lines[0], raw_lines[1]
+        raw_lines = []
+
+    if not raw_lines and u and pw:
+        uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
+        return f"http://{uq}:{pq}@p.webshare.io:80\n", u, pw
+
+    out_lines: List[str] = []
+    for ln in raw_lines:
+        spec = proxy_bridge.parse_proxy_line(ln)
+        if spec is None:
+            out_lines.append(ln)
+            continue
+        if not spec.user and u and pw:
+            uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
+            out_lines.append(f"{spec.scheme}://{uq}:{pq}@{spec.host}:{spec.port}")
+        else:
+            out_lines.append(ln)
+    return ("\n".join(out_lines) + ("\n" if out_lines else "")), u, pw
+
+
 def _read_proxy_state() -> dict:
     proxy_bridge.ensure_default_files()
     cfg = proxy_bridge.load_proxy_settings()
+    ws = _load_webshare_auth()
     txt = ""
     try:
         with open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace") as fh:
@@ -70,6 +134,9 @@ def _read_proxy_state() -> dict:
         "rotation": cfg.get("rotation", "per_reroll"),
         "text": txt,
         "count": len(specs),
+        "username": ws.get("username", ""),
+        "password": ws.get("password", ""),
+        "api_key": ws.get("api_key", ""),
     }
 
 
@@ -144,8 +211,9 @@ _HTML = r"""<!doctype html>
   :root{--bg:#f1f5f9;--card:#fff;--line:#e2e8f0;--ink:#0f172a;--mut:#64748b;--acc:#2563eb}
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
-  header{background:#0f172a;color:#fff;padding:12px 24px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header{background:#0f172a;color:#fff;padding:10px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   header h1{margin:0;font-size:17px;letter-spacing:.02em}
+  header button{white-space:nowrap;flex-shrink:0}
   .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:#e2e8f0;color:#1e293b}
   .pill.g{background:#dcfce7;color:#166534}.pill.b{background:#dbeafe;color:#1d4ed8}.pill.y{background:#fef3c7;color:#92400e}.pill.r{background:#fee2e2;color:#b91c1c}
   .wrap{max-width:1200px;margin:18px auto;padding:0 18px}
@@ -157,7 +225,7 @@ _HTML = r"""<!doctype html>
         border:2px dashed #cbd5e1;border-radius:14px;padding:28px 16px;text-align:center;
         background:#f8fafc;cursor:pointer;transition:.15s}
   #drop:hover,#drop.drag{border-color:var(--acc);background:#eff6ff}
-  textarea,input[type=number]{width:100%;border:1px solid #cbd5e1;border-radius:10px;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+  textarea,input[type=number],input[type=text],input[type=password]{width:100%;border:1px solid #cbd5e1;border-radius:10px;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
   button{border:0;border-radius:10px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;background:var(--acc);color:#fff}
   button.ghost{background:#f1f5f9;color:#0f172a;border:1px solid #cbd5e1}
   button.ok{background:#16a34a}button.warn{background:#b45309}button.danger{background:#dc2626}
@@ -203,12 +271,26 @@ _HTML = r"""<!doctype html>
 
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
-          <h2 style="margin:0">2) ช่องใส่ Proxy (สลับอัตโนมัติเวลาติดเน็ต)</h2>
+          <h2 style="margin:0">2) ช่องใส่ Proxy / Webshare</h2>
           <label class="sw"><input type="checkbox" id="px-on"><span>เปิดใช้ Proxy บน MuMu</span></label>
         </div>
-        <textarea id="px-txt" rows="4" placeholder="วาง Proxy 1 บรรทัดต่อ 1 ตัว เช่น:&#10;123.45.67.89:8080&#10;123.45.67.89:8080:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port"></textarea>
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <div style="flex:1;min-width:140px">
+            <div class="muted" style="margin-bottom:3px">Username (Webshare)</div>
+            <input type="text" id="px-user" placeholder="เช่น leonardxz หรือ leonardxz-rotate">
+          </div>
+          <div style="flex:1;min-width:140px">
+            <div class="muted" style="margin-bottom:3px">Password (Webshare)</div>
+            <input type="text" id="px-pass" placeholder="เช่น lwzsgbketexh">
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:8px;gap:6px">
+          <input type="text" id="ws-key" style="flex:1" placeholder="(ไม่บังคับ) Webshare API Token เพื่อดึง IP อัตโนมัติ">
+          <button class="ghost" onclick="syncWebshare()">☁ ดึง Webshare</button>
+        </div>
+        <textarea id="px-txt" rows="4" placeholder="วาง Proxy 1 บรรทัดต่อ 1 ตัว (หรือปล่อยว่างถ้าใส่แค่ Username/Password ด้านบน ระบบจะใช้ p.webshare.io:80 ให้อัตโนมัติ):&#10;198.23.239.134:6540&#10;123.45.67.89:8080:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port"></textarea>
         <div class="row" style="margin-top:8px;justify-content:space-between">
-          <span class="muted" id="px-msg">รองรับ http / https / socks5 (มี user:pass ก็ใช้ได้)</span>
+          <span class="muted" id="px-msg">ใส่ Username + Password + IP:Port (หรือปล่อยช่อง IP ว่างเพื่อใช้ Rotating p.webshare.io:80)</span>
           <div class="row" style="gap:6px">
             <button class="ghost" onclick="testProxy()">🧪 ทดสอบ Proxy</button>
             <button class="ghost" onclick="saveProxy()">💾 บันทึก Proxy</button>
@@ -312,24 +394,47 @@ async function loadProxy(){
   const p = await API.get('/api/proxy');
   document.getElementById('px-txt').value = p.text || '';
   document.getElementById('px-on').checked = !!p.enabled;
+  if (document.getElementById('px-user')) document.getElementById('px-user').value = p.username || '';
+  if (document.getElementById('px-pass')) document.getElementById('px-pass').value = p.password || '';
+  if (document.getElementById('ws-key') && p.api_key) document.getElementById('ws-key').value = p.api_key;
   const b = document.getElementById('px-badge');
   b.textContent = `Proxy: ${p.count||0} (${p.enabled?'เปิด':'ปิด'})`;
   b.className = 'pill ' + (p.enabled && p.count ? 'g' : 'b');
 }
+function _pxPayload(){
+  return {
+    text: document.getElementById('px-txt').value,
+    username: document.getElementById('px-user')?.value || '',
+    password: document.getElementById('px-pass')?.value || '',
+    api_key: document.getElementById('ws-key')?.value || '',
+    enabled: document.getElementById('px-on').checked,
+  };
+}
 async function saveProxy(){
-  const r = await API.post('/api/proxy', {text: document.getElementById('px-txt').value, enabled: document.getElementById('px-on').checked});
+  const r = await API.post('/api/proxy', _pxPayload());
   document.getElementById('px-msg').textContent = r.ok ? `💾 บันทึกแล้ว (${r.count||0} IP · ${r.enabled?'เปิด':'ปิด'})` : ('❌ ' + r.err);
+  document.getElementById('px-msg').style.color = r.ok && r.count ? '' : '#dc2626';
   loadProxy();
 }
 async function testProxy(){
   document.getElementById('px-msg').textContent = '⏳ กำลังทดสอบ Proxy...';
-  const r = await API.post('/api/proxy/test', {text: document.getElementById('px-txt').value});
-  if (!r.ok){ document.getElementById('px-msg').textContent = '❌ ' + (r.err||'ทดสอบไม่สำเร็จ'); return; }
+  document.getElementById('px-msg').style.color = '';
+  const r = await API.post('/api/proxy/test', _pxPayload());
+  if (!r.ok){ document.getElementById('px-msg').textContent = '❌ ' + (r.err||'ทดสอบไม่สำเร็จ'); document.getElementById('px-msg').style.color='#dc2626'; return; }
   const alive = r.alive||0, total = r.total||0;
   document.getElementById('px-msg').textContent = alive > 0
     ? `✅ ใช้งานได้ ${alive}/${total} IP (${(r.ips||[]).join(', ')})`
-    : `❌ Proxy ตาย/หมดโควต้าทั้งหมด (0/${total}) — กรุณาเปลี่ยน Proxy หรือปิดสวิตช์ Proxy`;
+    : `❌ Proxy ตาย/หมดโควต้าทั้งหมด (0/${total}) — กรุณาตรวจสอบ IP/รหัสผ่าน หรือปิดสวิตช์ Proxy`;
   document.getElementById('px-msg').style.color = alive > 0 ? '#16a34a' : '#dc2626';
+}
+async function syncWebshare(){
+  const key = (document.getElementById('ws-key')?.value || '').trim();
+  if (!key){ document.getElementById('px-msg').textContent = '❌ กรุณาใส่ Webshare API Token ก่อน'; return; }
+  document.getElementById('px-msg').textContent = '☁ กำลังดึงรายการ Proxy จาก Webshare...';
+  const r = await API.post('/api/proxy/webshare', {api_key: key, enabled: document.getElementById('px-on').checked});
+  document.getElementById('px-msg').textContent = r.ok ? `✅ ดึงจาก Webshare สำเร็จ ${r.count||0} IP` : ('❌ ' + (r.err||'ดึงไม่สำเร็จ'));
+  document.getElementById('px-msg').style.color = r.ok ? '#16a34a' : '#dc2626';
+  if (r.ok) loadProxy();
 }
 async function refreshDevices(){
   const mode = (document.getElementById('adb-mode')?.value) || 'auto';
@@ -508,10 +613,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if p == "/api/proxy":
-            text = str(body.get("text") or "")
+            raw_text = str(body.get("text") or "")
+            u = str(body.get("username") or "")
+            pw = str(body.get("password") or "")
+            ak = str(body.get("api_key") or "")
             enabled = bool(body.get("enabled", False))
             try:
-                proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=text)
+                norm_text, nu, npw = _normalize_proxy_text(raw_text, u, pw)
+                _save_webshare_auth(nu, npw, ak)
+                proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
                 if enabled:
                     proxy_bridge.start_proxy_watchdog(interval=15)
                 else:
@@ -525,11 +635,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if p == "/api/proxy/test":
-            text = str(body.get("text") or "")
+            raw_text = str(body.get("text") or "")
+            u = str(body.get("username") or "")
+            pw = str(body.get("password") or "")
             try:
-                specs = proxy_bridge.parse_proxy_list(text)
+                norm_text, _, _ = _normalize_proxy_text(raw_text, u, pw)
+                specs = proxy_bridge.parse_proxy_list(norm_text)
                 if not specs:
-                    self._send(200, json.dumps({"ok": False, "err": "ยังไม่มี Proxy ในช่อง"}).encode("utf-8"))
+                    self._send(200, json.dumps({"ok": False, "err": "ยังไม่มี Proxy ในช่อง (ใส่ IP:Port หรือ Username+Password ของ Webshare)"}).encode("utf-8"))
                     return
                 results = proxy_bridge.test_proxy_list(specs, max_workers=min(8, len(specs)))
                 ok_res = [r for r in results if r.get("ok")]
@@ -538,6 +651,24 @@ class Handler(BaseHTTPRequestHandler):
                     st_lbl = f"✅ {r.get('ip')} ({r.get('latency_ms')}ms)" if r.get("ok") else f"❌ {r.get('error') or 'fail'}"
                     _log(f"[ProxyTest] {r.get('proxy')}: {st_lbl}")
                 self._send(200, json.dumps({"ok": True, "alive": len(ok_res), "total": len(results), "ips": ips, "results": results}).encode("utf-8"))
+            except Exception as exc:
+                self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
+            return
+
+        if p == "/api/proxy/webshare":
+            ak = str(body.get("api_key") or "").strip()
+            enabled = bool(body.get("enabled", True))
+            try:
+                proxies = runner.sync_webshare_proxies(ak, out_path="")
+                ws_cur = _load_webshare_auth()
+                _save_webshare_auth(ws_cur.get("username", ""), ws_cur.get("password", ""), ak)
+                norm_text = "\n".join(proxies) + ("\n" if proxies else "")
+                proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
+                if enabled and proxies:
+                    proxy_bridge.start_proxy_watchdog(interval=15)
+                st = _read_proxy_state()
+                _log(f"[Webshare] ☁ ดึงสำเร็จ {len(proxies)} IP")
+                self._send(200, json.dumps({"ok": True, **st}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
             return
