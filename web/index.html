@@ -462,10 +462,10 @@
             <option value="0">ข้าม (ไม่ grind, ใช้ ruby/ตั๋วตั้งต้น)</option>
           </select>
         </div>
-        <div><label title="ติ๊กไว้ = เจอ HIT แล้วยังสุ่มต่อจนทรัพย์หมด (ครบทุกรอบ/หาตัวซ้ำ — มีผลเหนือปุ่ม ★ เอาตัว→ไปต่อ)">โหมดหาคู่เทพ</label>
-          <select id="rr-keep" onchange="renderPick()">
-            <option value="0" selected>หยุดทันทีเมื่อเจอเป้า</option>
-            <option value="1">สุ่มต่อจนหมด (ครบทุกรอบ / หาเทพเพิ่ม)</option>
+        <div><label title="เลือกโหมดเริ่มต้นสำหรับทุกตู้ · หรือกดปุ่ม ★ เอาตัว→ไปต่อ / ☆ สุ่มจนหมด แยกทีละตู้ด้านล่างได้เลย">โหมดหาคู่เทพ</label>
+          <select id="rr-keep" onchange="onRrKeepChange(this.value)">
+            <option value="0" selected>หยุดทันทีเมื่อเจอเป้า (หรือปรับแยกทีละตู้)</option>
+            <option value="1">สุ่มต่อจนหมดทุกตู้ (ครบทุกรอบ / หาเทพเพิ่ม)</option>
           </select>
         </div>
       </div>
@@ -3542,9 +3542,29 @@ function setPickTargets(i, csv){
   PICKED_LIST[i].targets = String(csv||'').split(',').map(s=>s.trim()).filter(Boolean);
   syncSave();
 }
+function onRrKeepChange(val){
+  const keepAll = (String(val) === '1');
+  if (Array.isArray(PICKED_LIST)){
+    PICKED_LIST.forEach(it => { if (it) it.star = !keepAll; });
+  }
+  syncSave();
+  settingsSave();
+  renderPick();
+}
+
 function togglePickStar(i){
   if (!PICKED_LIST[i]) return;
-  PICKED_LIST[i].star = (PICKED_LIST[i].star === false);
+  const keepSel = document.getElementById('rr-keep');
+  const wasForceAll = !!(keepSel && keepSel.value === '1');
+  if (wasForceAll){
+    PICKED_LIST.forEach((it, idx) => {
+      if (it) it.star = (idx === i);
+    });
+    keepSel.value = '0';
+    settingsSave();
+  } else {
+    PICKED_LIST[i].star = (PICKED_LIST[i].star === false);
+  }
   syncSave();
   renderPick();
 }
@@ -3596,11 +3616,11 @@ function renderPick(){
           <div style="color:#6b7684;font-size:11px;word-break:break-all">${g.groupId} / ${g.gachaId} · idx=${g.index||1} · x${g.count||1} · ${cost}</div>
         </div>
         <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-          <button class="small" data-bpick="${i}" title="กดเลือกตัวที่ต้องการจากตู้นี้"
+          <button type="button" class="small" data-bpick="${i}" title="กดเลือกตัวที่ต้องการจากตู้นี้"
                   style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap">🎯 เลือกตัว</button>
-          <button class="small" data-star="${i}" title="ติดดาว = เจอตัวที่เลือกแล้วเอาตัวไว้ ไปต่อตู้ถัดไปทันที | ไม่ติด = สุ่มตู้นี้ต่อจนหมด"
+          <button type="button" class="small" data-star="${i}" title="ติดดาว = เจอตัวที่เลือกแล้วเอาตัวไว้ ไปต่อตู้ถัดไปทันที | ไม่ติด = สุ่มตู้นี้ต่อจนหมด"
                   style="margin:0;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:11px;white-space:nowrap;${starStyle}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</button>
-          <button class="small ghost" data-rm="${i}"
+          <button type="button" class="small ghost" data-rm="${i}"
                   style="margin:0;padding:4px 8px;background:#fee2e2;color:#b91c1c;border:none;border-radius:6px;cursor:pointer">✕</button>
         </div>
       </div>
