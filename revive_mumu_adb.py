@@ -633,6 +633,46 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
     return True
 
 
+def _run_refresh_check_seq(serial: str, short: str, _emit) -> bool:
+    """Click `refresh.png` (if visible), wait for `check.png`, click it, then confirm `fikcheck/fixokk`."""
+    cur = _screencap_bgr(serial)
+    if cur is None:
+        return False
+    rpos = ImgSearchADB(cur, PIC_REFRESH, 0.80) if os.path.isfile(PIC_REFRESH) else []
+    if not rpos:
+        return False
+    _emit(f"[{serial}] ↻ {short}: กด Refresh -> Check...")
+    _tap(serial, rpos[0][0], rpos[0][1])
+    time.sleep(1.5)
+    chk_deadline = time.time() + 12.0
+    while time.time() < chk_deadline:
+        sub_img = _screencap_bgr(serial)
+        if sub_img is None:
+            time.sleep(0.6)
+            continue
+        chk_pos = (
+            (ImgSearchADB(sub_img, PIC_CHECK, 0.82) if os.path.isfile(PIC_CHECK) else [])
+            or (ImgSearchADB(sub_img, PIC_RETRY, 0.82) if os.path.isfile(PIC_RETRY) else [])
+        )
+        if chk_pos:
+            _emit(f"[{serial}] ✓ {short}: กด Check แล้วรอขั้นตอนถัดไป")
+            _tap(serial, chk_pos[0][0], chk_pos[0][1])
+            time.sleep(1.0)
+            aft = _screencap_bgr(serial)
+            if aft is not None:
+                for ok_fn in ("fikcheck.png", "fixokk.png", "ok1.png"):
+                    p_ok = os.path.join(ROOT, "bin", "pic", ok_fn)
+                    if os.path.isfile(p_ok):
+                        fpos = ImgSearchADB(aft, p_ok, 0.80)
+                        if fpos:
+                            _tap(serial, fpos[0][0], fpos[0][1])
+                            time.sleep(0.5)
+                            break
+            return True
+        time.sleep(0.7)
+    return True
+
+
 def _push_xml(serial: str, local_xml: str) -> bool:
     tmp_remote = "/sdcard/temp_revive_in.xml"
     r1 = _adb(serial, ["push", local_xml, tmp_remote], timeout=15.0)
@@ -797,6 +837,7 @@ def _process_one_on_mumu(
     black_since: Optional[float] = None
     seven_day_taps = 0
     idle_stuck_since: Optional[float] = None
+    guest_taps = 0
 
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -848,7 +889,6 @@ def _process_one_on_mumu(
         is_auth = (os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(img, PIC_AUTHFAIL, 0.85)) or (
             os.path.isfile(PIC_APPLE4) and ImgSearchADB(img, PIC_APPLE4, 0.85)
         )
-        is_refresh = os.path.isfile(PIC_REFRESH) and ImgSearchADB(img, PIC_REFRESH, 0.80)
         is_unknown = os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)
         is_check = (os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.82)) or (
             os.path.isfile(PIC_RETRY) and ImgSearchADB(img, PIC_RETRY, 0.82)
@@ -861,18 +901,34 @@ def _process_one_on_mumu(
                     _emit(f"[{serial}] ⚠️ {short}: เจอ authfail/401 — กำลังรอให้กดล็อกอินเองบนจอ MuMu...")
                 time.sleep(2.0)
                 continue
-            if not direct_only and net_swaps < 1 and proxy_pool:
-                net_swaps += 1
-                _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx, log_fn=log_fn)
-                pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.85)
+            if auth_fails >= 3:
+                return False, "MuMu แจ้ง authfail (401/AUTH_404 — ไอดีอาจถูกผูกขายหรือถูกลบแล้ว)"
+            _emit(f"[{serial}] ⚠️ {short}: เจอ Authentication failed ({auth_fails}/3) — กด OK -> Refresh -> Check...")
+            for ok_fn in ("fixokk.png", "ok1.png"):
+                p_ok = os.path.join(ROOT, "bin", "pic", ok_fn)
+                pos = ImgSearchADB(img, p_ok, 0.82) if os.path.isfile(p_ok) else []
                 if pos:
                     _tap(serial, pos[0][0], pos[0][1])
-                else:
-                    _tap(serial, 474, 358)
-                time.sleep(2.0)
-                continue
-            if auth_fails >= 3:
-                return False, "MuMu แจ้ง authfail (session 401 บนเครื่อง)"
+                    break
+            else:
+                _tap(serial, 474, 358)
+            time.sleep(0.8)
+            if not direct_only and (proxy_pool or _pb_enabled()):
+                _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx, log_fn=log_fn)
+            _run_refresh_check_seq(serial, short, _emit)
+            aft = _screencap_bgr(serial)
+            if aft is not None:
+                p_gl = os.path.join(ROOT, "bin", "pic", "Glogin.png")
+                if os.path.isfile(p_gl):
+                    gpos = ImgSearchADB(aft, p_gl, 0.82)
+                    if gpos:
+                        _tap(serial, gpos[0][0], gpos[0][1])
+                        guest_taps += 1
+                        time.sleep(1.0)
+            black_since = None
+            idle_stuck_since = None
+            time.sleep(1.5)
+            continue
 
         if is_unknown:
             if net_swaps >= max_swaps:
@@ -897,37 +953,7 @@ def _process_one_on_mumu(
             time.sleep(2.0)
             continue
 
-        if is_refresh:
-            _emit(f"[{serial}] ↻ {short}: กด Refresh -> Check...")
-            _tap(serial, is_refresh[0][0], is_refresh[0][1])
-            time.sleep(1.8)
-            chk_deadline = time.time() + 12.0
-            while time.time() < chk_deadline:
-                sub_img = _screencap_bgr(serial)
-                if sub_img is None:
-                    time.sleep(0.8)
-                    continue
-                chk_pos = (
-                    (ImgSearchADB(sub_img, PIC_CHECK, 0.82) if os.path.isfile(PIC_CHECK) else [])
-                    or (ImgSearchADB(sub_img, PIC_RETRY, 0.82) if os.path.isfile(PIC_RETRY) else [])
-                )
-                if chk_pos:
-                    _emit(f"[{serial}] ✓ {short}: กด Check แล้วรอขั้นตอนถัดไป")
-                    _tap(serial, chk_pos[0][0], chk_pos[0][1])
-                    time.sleep(1.2)
-                    aft = _screencap_bgr(serial)
-                    if aft is not None:
-                        p_fik = os.path.join(ROOT, "bin", "pic", "fikcheck.png")
-                        if os.path.isfile(p_fik):
-                            fpos = ImgSearchADB(aft, p_fik, 0.80)
-                            if fpos:
-                                _tap(serial, fpos[0][0], fpos[0][1])
-                                time.sleep(0.6)
-                    break
-                time.sleep(0.8)
-            black_since = None
-            idle_stuck_since = None
-            continue
+        # Title GUEST Login + LINE GAME Terms of Use (checkboxes + scroll + Agree) + normal popups
 
         if is_check:
             # Never force-stop on CHECK/RETRY — swap proxy cleanly and tap CHECK directly
@@ -951,10 +977,18 @@ def _process_one_on_mumu(
             idle_stuck_since = None
             continue
 
-        # Dismiss LINE GAME Terms of Use (checkboxes + scroll + Agree) + normal popups
         clicked = False
         if _handle_terms_screen(serial, img):
             clicked = True
+        if not clicked and guest_taps < 3:
+            p_gl = os.path.join(ROOT, "bin", "pic", "Glogin.png")
+            gpos = ImgSearchADB(img, p_gl, 0.82) if os.path.isfile(p_gl) else []
+            if gpos:
+                _emit(f"[{serial}] 🔑 {short}: กด GUEST Login...")
+                _tap(serial, gpos[0][0], gpos[0][1])
+                guest_taps += 1
+                clicked = True
+                time.sleep(1.2)
         if not clicked:
             p_a5 = os.path.join(ROOT, "bin", "pic", "apple_th5.png")
             if os.path.isfile(p_a5) and ImgSearchADB(img, p_a5, 0.85):
