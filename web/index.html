@@ -1947,6 +1947,33 @@
   </div>
 </div>
 
+<div class="modal" id="chk-all-modal">
+  <div class="mbox">
+    <div class="mhead">
+      <h3 id="chk-all-title">🦸 ตัวละครทั้งหมดในไอดี</h3>
+      <input id="chk-all-q" placeholder="🔍 ค้นหาชื่อ / code ในไอดีนี้..." style="width:240px" oninput="renderChkAllModal()">
+      <select id="chk-all-flt" style="width:auto" onchange="renderChkAllModal()">
+        <option value="all" selected>ทุกตัวในไอดี</option>
+        <option value="hit">⭐ เฉพาะที่ HIT</option>
+        <option value="team">🛡 เฉพาะในทีม</option>
+        <option value="u">เฉพาะ [u] UR</option>
+        <option value="e">เฉพาะ [e]</option>
+      </select>
+      <span class="muted" id="chk-all-cnt" style="font-size:12px">0 ตัว</span>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeChkAllModal()">✕</button>
+    </div>
+    <div class="mbody">
+      <div id="chk-all-grid" class="ugrid"></div>
+    </div>
+    <div class="mfoot">
+      <span class="muted" style="font-size:12px">คลิก "+ เพิ่มเป็นเป้า" ที่การ์ดเพื่อใส่เข้าเป้าหมายตรวจ</span>
+      <span style="flex:1"></span>
+      <button class="small ghost" style="margin:0" onclick="closeChkAllModal()">ปิด</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const API = {
   async get(url){ const r = await fetch(url, {cache:'no-store'}); return r.json() },
@@ -2875,7 +2902,7 @@ function unitForHero(code, rawName){
 }
 function nameFor(code){
   const u = CAT_MAP[String(code).toLowerCase()];
-  return u ? (u.name||u.title||code) : code;
+  return u ? (u.en||u.th||u.name||u.title||code) : code;
 }
 function imgFor(code){
   const u = CAT_MAP[String(code).toLowerCase()];
@@ -5933,6 +5960,7 @@ function renderCheckedRows(){
         r.filename, r.name, s.rsn,
         ...(r.hits||[]).map(h=>`${h.code} ${nameFor(h.code)||''}`),
         ...(r.team||[]).map(x=>`${x.code} ${nameFor(x.code)||''}`),
+        ...(r.codes||[]).map(c=>`${c} ${nameFor(c)||''}`),
       ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -5987,7 +6015,7 @@ function renderCheckedRows(){
       <td style="padding:6px 8px;white-space:nowrap"><b>${s.rsn||'-'}</b> <span class="muted">LV${s.level||0}</span></td>
       <td style="padding:6px 8px;white-space:nowrap"><b>💎 ${s.ruby??0}</b><div style="font-size:11.5px">${tkTxt}</div></td>
       <td style="padding:6px 8px;min-width:190px;max-width:270px">${teamTxt}</td>
-      <td style="padding:6px 8px;white-space:nowrap;font-weight:600">${(r.codes||[]).length} ตัว</td>
+      <td style="padding:6px 8px;white-space:nowrap"><button type="button" class="small ghost" style="margin:0;padding:3px 9px;white-space:nowrap" onclick="openChkAllModal('${r.id}')">👁 ${(r.codes||[]).length} ตัว</button></td>
       <td style="padding:6px 8px;min-width:130px">${hitTxt}</td>
       <td style="padding:6px 8px"><a class="pill g" style="text-decoration:none;white-space:nowrap" href="/api/check/xml?id=${r.id}">⬇ .xml</a></td>
       <td style="padding:6px 8px"><button class="small ghost" style="margin:0;padding:3px 8px" onclick="chkDelete('${r.id}')">🗑</button></td>
@@ -6000,6 +6028,97 @@ async function loadChecked(){
   const d = await API.get('/api/check/list').catch(()=>({rows:[]}));
   _chkRows = d.rows || [];
   renderCheckedRows();
+}
+
+let _chkModalRec = null;
+function openChkAllModal(cid){
+  const rec = (_chkRows || []).find(r => r.id === cid);
+  if (!rec) return;
+  _chkModalRec = rec;
+  const s = rec.snapshot || {};
+  const tEl = document.getElementById('chk-all-title');
+  if (tEl) tEl.textContent = `🦸 ${rec.filename || rec.name || cid} (${s.rsn || '-'} · LV${s.level || 0})`;
+  const qEl = document.getElementById('chk-all-q'); if (qEl) qEl.value = '';
+  const fEl = document.getElementById('chk-all-flt'); if (fEl) fEl.value = 'all';
+  document.getElementById('chk-all-modal').classList.add('on');
+  renderChkAllModal();
+}
+function closeChkAllModal(){
+  document.getElementById('chk-all-modal').classList.remove('on');
+}
+function addChkTargetFromModal(code){
+  const cl = String(code||'').trim();
+  if (!cl) return;
+  const cur = chkTargets();
+  if (!cur.some(x => x.toLowerCase() === cl.toLowerCase())){
+    cur.push(cl);
+    document.getElementById('chk-targets').value = cur.join(',');
+    settingsSave();
+    renderChkChips();
+    chkRematchAll();
+  }
+}
+function renderChkAllModal(){
+  const grid = document.getElementById('chk-all-grid');
+  if (!grid || !_chkModalRec) return;
+  const rec = _chkModalRec;
+  const codes = Array.from(new Set(rec.codes || []));
+  const hitSet = new Set((rec.hits || []).map(h => String(h.code||'').toLowerCase()));
+  const teamMap = {};
+  (rec.team || []).forEach(x => { if (x.code) teamMap[String(x.code).toLowerCase()] = x.level || 0; });
+  const q = (document.getElementById('chk-all-q')?.value || '').trim().toLowerCase();
+  const flt = document.getElementById('chk-all-flt')?.value || 'all';
+
+  let items = codes.map(code => {
+    const cl = String(code).toLowerCase();
+    const u = CAT_MAP[cl] || _chkFindUnit(cl) || {};
+    const en = u.en || u.name || code;
+    const th = u.th || '';
+    const img = u.img || imgFor(code) || '';
+    const form = (String(code).match(/^u\d+([a-z])-/i) || [])[1] || '';
+    const isHit = hitSet.has(cl);
+    const inTeam = Object.prototype.hasOwnProperty.call(teamMap, cl);
+    return {code, cl, en, th, img, form: form.toLowerCase(), isHit, inTeam, lv: teamMap[cl] || 0};
+  }).filter(it => {
+    if (flt === 'hit' && !it.isHit) return false;
+    if (flt === 'team' && !it.inTeam) return false;
+    if ((flt === 'u' || flt === 'e') && it.form !== flt) return false;
+    if (q && !`${it.code} ${it.en} ${it.th}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  items.sort((a, b) => {
+    if (a.isHit !== b.isHit) return a.isHit ? -1 : 1;
+    if (a.inTeam !== b.inTeam) return a.inTeam ? -1 : 1;
+    const na = +(String(a.code).match(/^u(\d+)/i)||[0,0])[1];
+    const nb = +(String(b.code).match(/^u(\d+)/i)||[0,0])[1];
+    return nb - na;
+  });
+
+  const cntEl = document.getElementById('chk-all-cnt');
+  if (cntEl) cntEl.textContent = `${items.length} / ${codes.length} ตัว`;
+  if (!items.length){
+    grid.innerHTML = '<div class="muted" style="padding:14px">ไม่พบตัวละครตามเงื่อนไข</div>';
+    return;
+  }
+  const curTargetSet = new Set(chkTargets().map(x => x.toLowerCase()));
+  grid.innerHTML = items.map(it => {
+    const border = it.isHit ? 'border:1.5px solid #16a34a;background:#f0fdf4' : (it.inTeam ? 'border:1px solid #3b82f6;background:#eff6ff' : '');
+    const badge = it.isHit ? '<span class="pill g" style="font-size:10px;padding:1px 6px">HIT</span>' : (it.inTeam ? `<span class="pill b" style="font-size:10px;padding:1px 6px">ทีม${it.lv?' Lv.'+it.lv:''}</span>` : '');
+    const added = curTargetSet.has(it.cl);
+    return `<div class="ucell" style="${border};cursor:default">
+      <img src="${it.img}" onerror="this.style.visibility='hidden'">
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:4px;overflow:hidden">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${it.en}</span>
+          ${it.form?`<span class="formtag ${it.form}">${it.form}</span>`:''}
+          ${badge}
+        </div>
+        <div class="sub">${it.th && it.th !== it.en ? it.th + ' · ' : ''}${it.code}</div>
+      </div>
+      <button type="button" class="small ${added?'ghost':''}" style="margin:0;padding:2px 7px;font-size:11px;white-space:nowrap" onclick="addChkTargetFromModal('${it.code.replace(/'/g,"\\'")}');renderChkAllModal()">${added?'✓ เป้าแล้ว':'+ เป้า'}</button>
+    </div>`;
+  }).join('');
 }
 
 </script>
