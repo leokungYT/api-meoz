@@ -746,8 +746,8 @@
           <div style="display:flex;justify-content:space-between;align-items:center">
             <label style="margin:0;font-size:12.5px">🎯 เป้าหมาย (<span id="chk-target-cnt">0</span> ตัว)</label>
             <div style="display:flex;align-items:center;gap:5px">
-              <span class="muted" style="font-size:11px">Workers (1–256)</span>
-              <input id="chk-workers" type="number" min="1" max="256" value="32" style="width:68px;padding:4px 6px;font-size:12px" title="จำนวนไฟล์ที่เช็คพร้อมกัน (สูงสุด 256 · ติด limit สลับ proxy อัตโนมัติ)">
+              <span class="muted" style="font-size:11px">Workers (1–1000)</span>
+              <input id="chk-workers" type="number" min="1" max="1000" value="32" style="width:72px;padding:4px 6px;font-size:12px" title="จำนวนไฟล์ที่เช็คพร้อมกัน (สูงสุด 1000 · ติด limit สลับ proxy อัตโนมัติ)">
             </div>
           </div>
           <div style="display:flex;gap:6px">
@@ -771,6 +771,18 @@
           <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่</button>
           <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 ZIP (HIT)</button>
           <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
+        </div>
+
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
+            <span style="font-size:11.5px;font-weight:700;color:#166534">📁 โฟลเดอร์แยกเก็บ HIT ตามชื่อฮีโร่ (เดี่ยว/คู่/ชุด)</span>
+            <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;color:#15803d;border-color:#86efac" onclick="openAccountsDir('CHECKED_HIT')">📂 เปิดโฟลเดอร์ HIT</button>
+          </div>
+          <div class="path-bar" style="margin-top:0">
+            <input id="chk-export-in" list="lgr-recent-paths" placeholder="เว้นว่าง = checked-hit\ หรือเลือก/วาง Path ปลายทาง" style="font-size:11.5px">
+            <button type="button" class="small ghost" onclick="browseFolderTo('chk-export-in','','chk-status')" title="เลือกโฟลเดอร์ปลายทาง">📁 เลือก...</button>
+            <button type="button" class="small" style="background:#15803d" onclick="chkExportHitsFolder()">💾 แยกเก็บ HIT</button>
+          </div>
         </div>
 
         <div id="chk-status" class="muted" style="font-size:12px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">ยังไม่มีไฟล์</div>
@@ -6114,10 +6126,32 @@ async function chkStopRun(){
   if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — กด "▶ เช็คที่รอ" เพื่อลุยต่อได้ตลอด';
 }
 
+async function chkExportHitsFolder(){
+  const inp = document.getElementById('chk-export-in');
+  const p = (inp ? inp.value : '').trim();
+  const st = document.getElementById('chk-status');
+  if (p) _rememberRecentPath(p);
+  if (st) st.textContent = 'กำลังคัดลอก & แยกโฟลเดอร์ HIT ตามชื่อฮีโร่...';
+  try{
+    const r = await API.post('/api/check/export_hits', {
+      path: p,
+      combo: _chkStockCombo || '',
+      code: _chkStockHero || '',
+    });
+    if (!r || !r.ok){
+      if (st) st.textContent = `แยกเก็บไม่สำเร็จ: ${(r && r.err) || '?'}`;
+      return;
+    }
+    if (st) st.textContent = `✅ แยกเก็บ HIT ${Number(r.exported||0).toLocaleString()} ไฟล์ ลงใน ${r.path}`;
+  }catch(e){
+    if (st) st.textContent = `แยกเก็บไม่สำเร็จ: ${e}`;
+  }
+}
+
 async function _chkRunAllPending(){
   const targets = chkTargets();
   const wEl = document.getElementById('chk-workers');
-  const workers = Math.max(1, Math.min(256, parseInt((wEl && wEl.value) || '32', 10) || 32));
+  const workers = Math.max(1, Math.min(1000, parseInt((wEl && wEl.value) || '32', 10) || 32));
   const st = document.getElementById('chk-status');
   st.textContent = `สั่งเช็คในฐานข้อมูล (${workers} workers)...`;
   const r = await API.post('/api/check/run_all', {targets, workers});

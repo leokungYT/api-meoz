@@ -360,6 +360,7 @@ ACCOUNTS_DIR = store.DEFAULT_DIR
 HIT_DIR = os.path.join(ACCOUNTS_DIR, "HIT")
 NORAND_DIR = os.path.join(ACCOUNTS_DIR, "NORANDOM")
 CHECKED_DIR = os.path.join(ACCOUNTS_DIR, "CHECKED")
+CHECKED_HIT_DIR = os.path.join(HERE, "checked-hit")
 CHECKED_DB = os.path.join(CHECKED_DIR, "_db.json")
 CHECKED_LOCK = threading.Lock()
 LOGIN_DIR = os.path.join(ACCOUNTS_DIR, "LOGIN_BATCH")
@@ -2797,6 +2798,77 @@ def _checked_db_flush() -> None:
         if _CHECKED_CACHE is not None and _CHECKED_DIRTY > 0:
             _checked_write_disk_locked(_CHECKED_CACHE)
 
+def _combo_folder_parts(combo_codes: list[str]) -> tuple[str, str]:
+    """Return ``('ranger(N)', '<Hero1>+<Hero2>')`` using readable catalog hero names."""
+    codes = [str(c).strip() for c in (combo_codes or []) if str(c).strip()]
+    if not codes:
+        return ("ranger(1)", "HIT")
+    try:
+        from lgrgs_api.client import catalog as _cat
+    except Exception:
+        _cat = None
+    names: list[str] = []
+    for c in codes:
+        nm = ""
+        if _cat is not None:
+            try:
+                rn = _cat.resolve_name(c) or {}
+                nm = str(rn.get("en") or rn.get("th") or "").strip()
+            except Exception:
+                nm = ""
+        if not nm:
+            nm = c
+        clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", nm).strip(" .")
+        if clean and clean not in names:
+            names.append(clean)
+    hero_dir = "+".join(names) or "HIT"
+    if len(hero_dir) > 120:
+        hero_dir = hero_dir[:120].rstrip(" +._")
+    return (f"ranger({len(codes)})", hero_dir)
+
+
+def _write_checked_hit_copy(rec: dict, dest_root: str) -> str:
+    """Copy a HIT record's XML into ``dest_root/ranger(N)/<HeroNames>/...xml`` cleanly."""
+    xp = rec.get("xml_path") or ""
+    if not xp or not os.path.isfile(xp):
+        return ""
+    cc = _rec_hit_combo_codes(rec)
+    if not cc:
+        return ""
+    grp_dir, hero_dir = _combo_folder_parts(cc)
+    target_dir = os.path.join(dest_root, grp_dir, hero_dir)
+    os.makedirs(target_dir, exist_ok=True)
+    uid = re.sub(r"[^A-Za-z0-9_\-]+", "", str((rec.get("snapshot") or {}).get("user_key") or (rec.get("snapshot") or {}).get("rsn") or rec.get("id") or "")[-8:]) or "uid"
+    base_tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", hero_dir)[:80]
+    fn = f"{base_tag}+[{uid}]+_LINE_COCOS_PREF_KEY.xml"
+    dest = os.path.join(target_dir, fn)
+    shutil.copyfile(xp, dest)
+    return dest
+
+
+def _export_checked_hits_folder(dest_root: str = "", combo_q: str = "", code_q: str = "") -> tuple[int, str]:
+    """Export all matching checked HIT records into hero-named subfolders under ``dest_root``."""
+    root = str(dest_root or "").strip().strip('"').strip("'") or CHECKED_HIT_DIR
+    wanted_combo = sorted({s.strip().lower() for s in combo_q.split(",") if s.strip()}) if combo_q else []
+    hero_code = str(code_q or "").strip().lower()
+    os.makedirs(root, exist_ok=True)
+    db = _checked_db_load()
+    cnt = 0
+    for rec in db.values():
+        cc = _rec_hit_combo_codes(rec)
+        if wanted_combo:
+            if cc != wanted_combo:
+                continue
+        elif hero_code:
+            if not any(str(c).lower() == hero_code for c in (rec.get("codes") or [])):
+                continue
+        elif not cc:
+            continue
+        if _write_checked_hit_copy(rec, root):
+            cnt += 1
+    return cnt, root
+
+
 def _rec_hit_combo_codes(rec: dict) -> list[str]:
     """Return sorted deduplicated lowercase hero codes hit by ``rec``."""
     return sorted({
@@ -3059,6 +3131,11 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None, wid: int
          "targets": list(targets or []), "hits": hits, "status": "done"},
         remove_keys=("err",),
     )
+    if hits:
+        try:
+            _write_checked_hit_copy(updated or rec, CHECKED_HIT_DIR)
+        except Exception:
+            pass
     if jid and wid:
         if hits:
             hc = ",".join(h.get("code") or "" for h in hits[:3])
@@ -4867,7 +4944,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             hero_slug = "+".join(_safe_slug(h) for h in hero_names) or "HIT"
             uid_part = _safe_slug(rsn or mid or xid[-6:])
             out_fn = f"{hero_slug}+[{uid_part}]+_LINE_COCOS_PREF_KEY.xml"
-            out_dir = XML_GACHA_HIT_DIR
+            _grp_n = len(hero_names) or 1
+            out_dir = os.path.join(XML_GACHA_HIT_DIR, f"ranger({_grp_n})", hero_slug[:80])
+            os.makedirs(out_dir, exist_ok=True)
             bucket = "HIT"
         else:
             out_fn = orig_fn
@@ -7983,13 +8062,12 @@ class Handler(BaseHTTPRequestHandler):
                     xp = rec.get("xml_path") or ""
                     if not os.path.exists(xp): continue
                     uid = (rec.get("snapshot", {}).get("user_key") or "")[-8:]
-                    tag = "+".join(cc) if wanted_combo or (not hero_code and cc) else (hero_code or "HIT")
-                    base = re.sub(r"[^A-Za-z0-9_\-+]+", "", f"{tag}+[{uid}]+") or rec.get("name", "hit")
+                    grp_dir, hero_dir = _combo_folder_parts(cc) if cc else ("ranger(1)", hero_code or "HIT")
+                    tag = hero_dir if (wanted_combo or (not hero_code and cc)) else (hero_code or "HIT")
+                    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", f"{tag}+[{uid}]+") or rec.get("name", "hit")
                     fn_xml = f"{base}_LINE_COCOS_PREF_KEY.xml"
                     if not wanted_combo and not hero_code and cc:
-                        folder_n = len(cc)
-                        sub = re.sub(r"[^A-Za-z0-9_\-+]+", "", "+".join(cc)) or "combo"
-                        arc = f"ranger({folder_n})/{sub}/{fn_xml}"
+                        arc = f"{grp_dir}/{hero_dir}/{fn_xml}"
                     else:
                         arc = fn_xml
                     if arc in used_names:
@@ -9644,12 +9722,23 @@ class Handler(BaseHTTPRequestHandler):
             _CHECK_STOP_EV.set()
             self._send(200, _json({"ok": True})); return
 
+        if path == "/api/check/export_hits":
+            dest_p = str(body.get("path") or "").strip()
+            combo_q = str(body.get("combo") or "").strip()
+            code_q = str(body.get("code") or "").strip()
+            try:
+                cnt, out_root = _export_checked_hits_folder(dest_p, combo_q=combo_q, code_q=code_q)
+                self._send(200, _json({"ok": True, "exported": cnt, "path": out_root}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240]}))
+            return
+
         if path == "/api/check/run_all":
             # start all pending/error rows in background, return job id
             raw_t = body.get("targets") or []
             if isinstance(raw_t, str):
                 raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
-            workers = max(1, min(256, int(body.get("workers") or 16)))
+            workers = max(1, min(1000, int(body.get("workers") or 32)))
             db = _checked_db_load()
             pending_ids = [cid for cid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
             if not pending_ids:
@@ -9896,6 +9985,7 @@ class Handler(BaseHTTPRequestHandler):
                     "NORANDOM": NORAND_DIR,
                     "MISS": NORAND_DIR,
                     "CHECKED": CHECKED_DIR,
+                    "CHECKED_HIT": CHECKED_HIT_DIR,
                     "XML_GACHA": XML_GACHA_DIR,
                     "XML_GACHA_HIT": XML_GACHA_HIT_DIR,
                     "XML_GACHA_NORANDOM": XML_GACHA_NORAND_DIR,
