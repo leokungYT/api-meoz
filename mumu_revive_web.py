@@ -193,16 +193,23 @@ _HTML = r"""<!doctype html>
         background:#f8fafc;cursor:pointer;transition:.15s}
   #drop:hover,#drop.drag{border-color:var(--acc);background:#eff6ff}
   textarea,input[type=number],input[type=text],input[type=password]{width:100%;border:1px solid #cbd5e1;border-radius:10px;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
-  button{border:0;border-radius:10px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;background:var(--acc);color:#fff}
+  button{border:0;border-radius:10px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;background:var(--acc);color:#fff;white-space:nowrap;transition:.12s}
+  button:hover{filter:brightness(.95)}
   button.ghost{background:#f1f5f9;color:#0f172a;border:1px solid #cbd5e1}
   button.ok{background:#16a34a}button.warn{background:#b45309}button.danger{background:#dc2626}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .muted{color:var(--mut);font-size:12px}
   label.sw{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;user-select:none}
-  pre.log{margin:0;height:230px;overflow:auto;background:#0b1120;color:#e2e8f0;padding:12px;border-radius:10px;font-size:12px;line-height:1.45;font-family:ui-monospace,Consolas,monospace}
+  pre.log{margin:0;height:320px;overflow:auto;background:#0b1120;color:#e2e8f0;padding:12px;border-radius:10px;font-size:12px;line-height:1.48;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+  .tbl-wrap{max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:10px}
   table{width:100%;border-collapse:collapse;font-size:13px}
-  th{text-align:left;padding:9px 8px;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line)}
-  td{padding:8px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
+  th{position:sticky;top:0;z-index:2;background:#f8fafc;text-align:left;padding:9px 10px;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line)}
+  td{padding:7px 10px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
+  tbody tr:hover{background:#f8fafc}
+  .tab{padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;cursor:pointer}
+  .tab.active{background:#0f172a;color:#fff;border-color:#0f172a}
+  .prog{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:8px 0 10px}
+  .prog > div{height:100%;background:linear-gradient(90deg,#16a34a,#2563eb);width:0%;transition:width .25s}
 </style>
 </head>
 <body>
@@ -296,11 +303,13 @@ _HTML = r"""<!doctype html>
           <label class="sw"><input type="checkbox" id="cfg-7day"><span>7-Day (กดรับ 7 วัน)</span></label>
           <label class="sw"><input type="checkbox" id="wait-manual"><span>เจอ 401/authfail หยุดรอเรากดล็อกอินเองบนจอ MuMu</span></label>
         </div>
-        <div class="row">
-          <button style="flex:2" onclick="startRun(false)">▶ เริ่มชุบเข้าเกม MuMu</button>
-          <button class="ok" style="flex:1.6" onclick="reviveApi()">⚡ ชุบผ่าน API ทันที (24 workers)</button>
+        <div class="row" style="margin-bottom:8px">
+          <button class="ok" style="flex:1.4" onclick="reviveApi()">⚡ ชุบผ่าน API ทันที (24 workers)</button>
+          <button style="flex:1" onclick="startRun(false)">▶ เริ่มชุบเข้าเกม MuMu</button>
           <button class="warn" onclick="stopRun()">⏹ หยุด</button>
-          <button class="ghost" onclick="prefilter404()">🧹 คัดกรอง AUTH_404 ทั้งคิว</button>
+        </div>
+        <div class="row">
+          <button class="ghost" onclick="prefilter404()">🧹 คัดกรอง AUTH_404</button>
           <button class="ghost" onclick="startRun(true)">🔁 รันใหม่ทั้งหมด</button>
           <button class="ok" onclick="window.location='/api/zip'">⬇ โหลด ZIP</button>
           <button class="danger" onclick="clearAll()">🗑 ล้างคิว</button>
@@ -338,13 +347,33 @@ _HTML = r"""<!doctype html>
   </div>
 
   <div class="card" style="margin-top:16px">
-    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
       <h2 style="margin:0">รายการไฟล์ (<span id="tbl-cnt">0</span>) → เก็บที่ <code id="help-dir">help-xml/</code></h2>
-      <button class="ghost" onclick="loadState()">↻ รีเฟรช</button>
+      <div class="row" style="gap:6px">
+        <span class="pill g" id="st-done">✔ 0</span>
+        <span class="pill y" id="st-pend">⏸ 0</span>
+        <span class="pill r" id="st-err">✗ 0</span>
+        <button class="ghost" style="padding:5px 10px;font-size:12px" onclick="loadState(true)">↻ รีเฟรช</button>
+      </div>
     </div>
-    <div style="overflow:auto">
+    <div class="prog"><div id="prog-bar"></div></div>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;gap:8px">
+      <div class="row" style="gap:6px" id="flt-tabs">
+        <button type="button" class="tab active" onclick="setFilter('all',this)">ทั้งหมด</button>
+        <button type="button" class="tab" onclick="setFilter('done',this)">✔ สำเร็จ</button>
+        <button type="button" class="tab" onclick="setFilter('pending',this)">⏸ รอคิว</button>
+        <button type="button" class="tab" onclick="setFilter('error',this)">✗ ไม่ผ่าน</button>
+      </div>
+      <div class="row" style="gap:6px;flex:1;justify-content:flex-end;min-width:220px">
+        <input type="text" id="q-search" placeholder="🔍 ค้นหาชื่อไฟล์ / RSN..." oninput="_page=1;renderTable()" style="max-width:230px;padding:6px 10px">
+        <button type="button" class="ghost" style="padding:5px 10px;font-size:12px" onclick="chgPage(-1)">◀</button>
+        <span class="muted" id="pg-info" style="min-width:68px;text-align:center">1 / 1</span>
+        <button type="button" class="ghost" style="padding:5px 10px;font-size:12px" onclick="chgPage(1)">▶</button>
+      </div>
+    </div>
+    <div class="tbl-wrap">
       <table>
-        <thead><tr><th>ไฟล์ (ชื่อเดิม)</th><th>จอ MuMu</th><th>ข้อมูลไอดี</th><th>สถานะ</th><th>.xml</th><th></th></tr></thead>
+        <thead><tr><th>ไฟล์ (ชื่อเดิม)</th><th>ช่องทาง</th><th>ข้อมูลไอดี</th><th>สถานะ</th><th>.xml</th><th></th></tr></thead>
         <tbody id="tbody"></tbody>
       </table>
     </div>
@@ -508,8 +537,56 @@ async function delOne(id){ await API.post('/api/delete',{id}); loadState(); }
 async function openDir(k){ await API.post('/api/open_dir',{kind:k}); }
 
 const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let _sig = '';
-async function loadState(){
+let _sig = '', _allRows = [], _flt = 'all', _page = 1;
+const _PAGE_SIZE = 50;
+function setFilter(f, btn){
+  _flt = f; _page = 1;
+  document.querySelectorAll('#flt-tabs .tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  renderTable();
+}
+function chgPage(d){ _page += d; renderTable(); }
+function renderTable(){
+  const rows = _allRows;
+  let cDone=0, cPend=0, cErr=0, cRun=0;
+  for (const r of rows){
+    if (r.status==='done') cDone++;
+    else if (r.status==='error') cErr++;
+    else if (r.status==='running') cRun++;
+    else cPend++;
+  }
+  document.getElementById('st-done').textContent = `✔ สำเร็จ ${cDone}`;
+  document.getElementById('st-pend').textContent = cRun ? `⏳ ${cRun} · รอ ${cPend}` : `⏸ รอ ${cPend}`;
+  document.getElementById('st-err').textContent = `✗ ไม่ผ่าน ${cErr}`;
+  const pct = rows.length ? Math.round(((cDone + cErr) / rows.length) * 100) : 0;
+  document.getElementById('prog-bar').style.width = pct + '%';
+
+  const q = (document.getElementById('q-search')?.value || '').trim().toLowerCase();
+  const filtered = rows.filter(r => {
+    if (_flt === 'done' && r.status !== 'done') return false;
+    if (_flt === 'error' && r.status !== 'error') return false;
+    if (_flt === 'pending' && r.status !== 'pending' && r.status !== 'running') return false;
+    if (q && !(String(r.filename||'').toLowerCase().includes(q) || String(r.rsn||'').toLowerCase().includes(q))) return false;
+    return true;
+  });
+  const totalPages = Math.max(1, Math.ceil(filtered.length / _PAGE_SIZE));
+  if (_page < 1) _page = 1;
+  if (_page > totalPages) _page = totalPages;
+  document.getElementById('pg-info').textContent = `${_page} / ${totalPages} (${filtered.length})`;
+  const slice = filtered.slice((_page - 1) * _PAGE_SIZE, _page * _PAGE_SIZE);
+
+  const stC = s => s==='done'?'g':(s==='running'?'b':(s==='error'?'r':'y'));
+  const stL = s => ({done:'✔ สำเร็จ', running:'⏳ กำลังรัน', error:'✗ ไม่ผ่าน', pending:'⏸ รอคิว'}[s]||s);
+  document.getElementById('tbody').innerHTML = slice.map(r => `<tr>
+    <td><b>${esc(r.filename)}</b></td>
+    <td><span class="muted">${esc(r.serial||'-')}</span></td>
+    <td>${r.rsn ? `<b>${esc(r.rsn)}</b> <span class="muted">LV${r.level||0} · 💎 ${r.ruby||0}</span>` : '<span class="muted">-</span>'}</td>
+    <td><span class="pill ${stC(r.status)}">${stL(r.status)}</span>${r.error?`<div class="muted" style="color:#dc2626">${esc(r.error)}</div>`:''}</td>
+    <td>${r.help_path?`<a class="pill g" href="/api/xml?id=${encodeURIComponent(r.id)}">⬇</a>`:'-'}</td>
+    <td><button class="danger" style="padding:3px 8px;font-size:11px" onclick="delOne('${encodeURIComponent(r.id)}')">🗑</button></td>
+  </tr>`).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px">ไม่พบรายการตามตัวกรอง — ลองเปลี่ยนแท็บหรือลากไฟล์ .zip / .xml ลงด้านบน</td></tr>';
+}
+async function loadState(force){
   const d = await API.get('/api/state').catch(()=>null);
   if (!d) return;
   const rows = d.rows || [], logs = d.logs || [];
@@ -517,20 +594,12 @@ async function loadState(){
   document.getElementById('tbl-cnt').textContent = rows.length;
   if (d.help_dir) document.getElementById('help-dir').textContent = d.help_dir;
   const sig = [rows.length, d.active?1:0, logs.length, rows.map(r=>`${r.id}:${r.status}:${r.serial}:${r.rsn}:${r.level}:${r.ruby}:${r.error}`).join(',')].join('|');
-  if (sig === _sig) return;
+  if (!force && sig === _sig) return;
   _sig = sig;
-  const stC = s => s==='done'?'g':(s==='running'?'b':(s==='error'?'r':'y'));
-  const stL = s => ({done:'✔ สำเร็จ', running:'⏳ กำลังเข้าเกม', error:'✗ ไม่ผ่าน', pending:'⏸ รอคิว'}[s]||s);
-  document.getElementById('tbody').innerHTML = rows.map(r => `<tr>
-    <td><b>${esc(r.filename)}</b></td>
-    <td><span class="muted">${esc(r.serial||'-')}</span></td>
-    <td>${r.rsn ? `<b>${esc(r.rsn)}</b> <span class="muted">LV${r.level||0} · 💎 ${r.ruby||0}</span>` : '<span class="muted">-</span>'}</td>
-    <td><span class="pill ${stC(r.status)}">${stL(r.status)}</span>${r.error?`<div class="muted" style="color:#dc2626">${esc(r.error)}</div>`:''}</td>
-    <td>${r.help_path?`<a class="pill g" href="/api/xml?id=${encodeURIComponent(r.id)}">⬇</a>`:'-'}</td>
-    <td><button class="danger" style="padding:3px 8px;font-size:11px" onclick="delOne('${encodeURIComponent(r.id)}')">🗑</button></td>
-  </tr>`).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลาก .zip หรือ .xml ลงด้านบน</td></tr>';
+  _allRows = rows;
+  renderTable();
   const le = document.getElementById('logs');
-  le.textContent = logs.length ? logs.join('\n') : 'พร้อมทำงาน — โยนไฟล์ .zip / .xml แล้วกด "▶ เริ่มชุบเข้าเกม MuMu"';
+  le.textContent = logs.length ? logs.join('\n') : 'พร้อมทำงาน — โยนไฟล์ .zip / .xml แล้วกด "⚡ ชุบผ่าน API ทันที"';
   le.scrollTop = le.scrollHeight;
   document.getElementById('log-cnt').textContent = `${logs.length} บรรทัด`;
 }
