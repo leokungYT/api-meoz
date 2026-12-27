@@ -138,31 +138,57 @@ def _stage_one(xml_text: str, filename: str) -> dict:
     }
     with _LOCK:
         _ROWS[rid] = rec
+        _SEEN_PATHS.add(os.path.abspath(staged))
     return dict(rec)
 
 
-def _sync_from_mumu_in() -> None:
-    os.makedirs(mumu.MUMU_IN_DIR, exist_ok=True)
-    with _LOCK:
-        known = {os.path.abspath(r["src_path"]) for r in _ROWS.values() if r.get("src_path")}
-    for fp in mumu.iter_mumu_in_xmls():
-        if os.path.abspath(fp) in known:
-            continue
-        fn = os.path.basename(fp)
-        try:
-            txt = open(fp, "r", encoding="utf-8", errors="replace").read()
-            parsed = web_app._parse_pref_xml(txt)
-            if not parsed:
+_SYNC_LOCK = threading.Lock()
+_SEEN_PATHS: set[str] = set()
+_LAST_SYNC_TS = [0.0]
+
+
+def _sync_from_mumu_in(force: bool = False) -> None:
+    now = time.monotonic()
+    if not force and (now - _LAST_SYNC_TS[0]) < 4.0:
+        return
+    if not _SYNC_LOCK.acquire(blocking=force):
+        return
+    try:
+        if not force and (time.monotonic() - _LAST_SYNC_TS[0]) < 4.0:
+            return
+        os.makedirs(mumu.MUMU_IN_DIR, exist_ok=True)
+        files = mumu.iter_mumu_in_xmls()
+        new_rows: Dict[str, dict] = {}
+        base_ts = time.time()
+        for fp in files:
+            absp = os.path.abspath(fp)
+            if absp in _SEEN_PATHS:
                 continue
-            rid = f"mw_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
-            with _LOCK:
-                _ROWS[rid] = {
+            _SEEN_PATHS.add(absp)
+            fn = os.path.basename(fp)
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read(8192)
+                m_u = web_app._XML_UDID_RE.search(txt) or web_app._XML_UDID2_RE.search(txt)
+                if not m_u or ("_ENC_LF_AC_KEY" not in txt and "_LF_AC_KEY" not in txt and "LF_AC" not in txt):
+                    continue
+                udid = m_u.group(1).strip()
+                if len(udid) != 32:
+                    continue
+                rid = f"mw_{int(base_ts*1000)}_{uuid.uuid4().hex[:6]}"
+                new_rows[rid] = {
                     "id": rid, "filename": fn, "src_path": fp, "help_path": "",
-                    "udid": parsed["udid"], "serial": "", "rsn": "", "level": 0, "ruby": 0,
-                    "status": "pending", "error": "", "saved_at": os.path.getmtime(fp),
+                    "udid": udid, "serial": "", "rsn": "", "level": 0, "ruby": 0,
+                    "status": "pending", "error": "", "saved_at": base_ts,
                 }
-        except Exception:
-            pass
+            except Exception:
+                pass
+        if new_rows:
+            with _LOCK:
+                _ROWS.update(new_rows)
+        _LAST_SYNC_TS[0] = time.monotonic()
+    finally:
+        _SYNC_LOCK.release()
 
 
 _HTML = r"""<!doctype html>
@@ -674,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if p == "/api/state":
-            _sync_from_mumu_in()
+            _sync_from_mumu_in(force=False)
             with _LOCK:
                 rows = sorted(_ROWS.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
                 logs = list(_LOGS[-150:])
@@ -873,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 added = mumu._stage_into_in_dir([fp])
-                _sync_from_mumu_in()
+                _sync_from_mumu_in(force=True)
                 self._send(200, json.dumps({"ok": True, "added": added}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
@@ -891,6 +917,7 @@ class Handler(BaseHTTPRequestHandler):
                 recs = list(_ROWS.values())
                 _ROWS.clear()
                 _LOGS.clear()
+                _SEEN_PATHS.clear()
             for r in recs:
                 sp = r.get("src_path") or ""
                 if sp and os.path.isfile(sp):
@@ -1210,6 +1237,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
 
+class _ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8775)
@@ -1217,13 +1248,23 @@ def main() -> int:
     args = ap.parse_args()
     os.makedirs(web_app.HELP_XML_DIR, exist_ok=True)
     os.makedirs(mumu.MUMU_IN_DIR, exist_ok=True)
-    _sync_backbone_on_boot()
-    _sync_from_mumu_in()
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    srv = _ReusableHTTPServer(("127.0.0.1", args.port), Handler)
     url = f"http://127.0.0.1:{args.port}"
     print(f"[MuMu Revive Web] {url}", flush=True)
+
+    def _boot_bg():
+        try:
+            _sync_backbone_on_boot()
+        except Exception:
+            pass
+        try:
+            _sync_from_mumu_in(force=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=_boot_bg, daemon=True).start()
     if not args.no_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
