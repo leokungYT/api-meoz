@@ -742,8 +742,8 @@
           <div style="display:flex;justify-content:space-between;align-items:center">
             <label style="margin:0;font-size:12.5px">🎯 เป้าหมาย (<span id="chk-target-cnt">0</span> ตัว)</label>
             <div style="display:flex;align-items:center;gap:5px">
-              <span class="muted" style="font-size:11px">Workers</span>
-              <input id="chk-workers" type="number" min="1" max="64" value="8" style="width:62px;padding:4px 6px;font-size:12px" title="จำนวนไฟล์ที่เช็คพร้อมกัน">
+              <span class="muted" style="font-size:11px">Workers (1–256)</span>
+              <input id="chk-workers" type="number" min="1" max="256" value="32" style="width:68px;padding:4px 6px;font-size:12px" title="จำนวนไฟล์ที่เช็คพร้อมกัน (สูงสุด 256 · ติด limit สลับ proxy อัตโนมัติ)">
             </div>
           </div>
           <div style="display:flex;gap:6px">
@@ -763,6 +763,7 @@
 
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button type="button" class="small" style="margin:0;flex:1" onclick="_chkRunAllPending()">▶ เช็คที่รอ</button>
+          <button type="button" class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="chkStopRun()">⏹ หยุด</button>
           <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่</button>
           <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 ZIP (HIT)</button>
           <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
@@ -5798,24 +5799,33 @@ setTimeout(function(){
   });
 }, 50);
 
+let _chkPollTimer = null;
+async function chkStopRun(){
+  await API.post('/api/check/stop', {}).catch(()=>null);
+  const st = document.getElementById('chk-status');
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — กด "▶ เช็คที่รอ" เพื่อลุยต่อได้ตลอด';
+}
+
 async function _chkRunAllPending(){
   const targets = chkTargets();
   const wEl = document.getElementById('chk-workers');
-  const workers = Math.max(1, Math.min(64, parseInt((wEl && wEl.value) || '8', 10) || 8));
+  const workers = Math.max(1, Math.min(256, parseInt((wEl && wEl.value) || '32', 10) || 32));
   const st = document.getElementById('chk-status');
   st.textContent = `สั่งเช็คในฐานข้อมูล (${workers} workers)...`;
   const r = await API.post('/api/check/run_all', {targets, workers});
   if (!r.ok){ st.textContent = `ล้มเหลว: ${r.err||'?'}`; return; }
   if (r.started === 0){ st.textContent = r.msg || 'ไม่มีรายการ'; return; }
   const jid = r.job_id;
-  const iv = setInterval(async ()=>{
+  const pxTxt = r.proxy_count ? ` · Proxy ${r.proxy_count} IP (สลับเมื่อติด limit)` : '';
+  if (_chkPollTimer) clearInterval(_chkPollTimer);
+  _chkPollTimer = setInterval(async ()=>{
     const j = await API.get('/api/job?id='+jid).catch(()=>null);
     loadChecked();
     if (!j) return;
     const p = j.progress || {};
-    st.textContent = `รัน ${p.done||0}/${p.total||r.started} · hit=${p.hits||0} · miss=${p.misses||0}`;
+    st.textContent = `รัน ${p.done||0}/${p.total||r.started} (${workers}w${pxTxt}) · hit=${p.hits||0} · miss=${p.misses||0}`;
     if (j.state === 'done' || j.state === 'error'){
-      clearInterval(iv);
+      clearInterval(_chkPollTimer); _chkPollTimer = null;
       st.textContent = `เสร็จ · hit=${(j.result||{}).hit||0} · ok=${(j.result||{}).ok||0} · fail=${(j.result||{}).fail||0}`;
       loadChecked();
     }

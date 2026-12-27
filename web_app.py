@@ -845,10 +845,13 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
     return True
 
 def _is_ipban(exc) -> bool:
-    """IP-level block: 403 forbidden, 429 rate-limit, 451 legal — all mean rotate."""
+    """IP-level block: 403 forbidden, 429 rate-limit, 405/451 limit — all mean rotate proxy."""
     s = str(exc).lower()
-    for marker in ("errorcode=403", "errorcode=429", "errorcode=451",
-                   " 403 ", " 429 ", " 451 ", "forbidden", "too many requests"):
+    for marker in ("errorcode=403", "errorcode=429", "errorcode=451", "errorcode=405",
+                   "http 403", "http 429", "http 451", "http 405",
+                   " 403 ", " 429 ", " 451 ", "forbidden", "too many requests",
+                   "rate limit", "ratelimit", "rate-limit", "limit exceeded",
+                   "access denied"):
         if marker in s:
             return True
     return False
@@ -2729,21 +2732,69 @@ def _parse_pref_xml(text: str):
     if len(udid) != 32 or not lf: return None
     return {"udid": udid, "LF_AC": lf, "nation": nation}
 
+_CHECK_STOP_EV = threading.Event()
+_CHECKED_CACHE: dict | None = None
+_CHECKED_DIRTY = 0
+_CHECKED_LAST_FLUSH = 0.0
+
+
+def _checked_write_disk_locked(db: dict) -> None:
+    global _CHECKED_DIRTY, _CHECKED_LAST_FLUSH
+    os.makedirs(CHECKED_DIR, exist_ok=True)
+    tmp = CHECKED_DB + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CHECKED_DB)
+    _CHECKED_DIRTY = 0
+    _CHECKED_LAST_FLUSH = time.monotonic()
+
+
+def _checked_load_locked() -> dict:
+    global _CHECKED_CACHE
+    if _CHECKED_CACHE is not None:
+        return _CHECKED_CACHE
+    try:
+        with open(CHECKED_DB, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        _CHECKED_CACHE = data if isinstance(data, dict) else {}
+    except Exception:
+        _CHECKED_CACHE = {}
+    return _CHECKED_CACHE
+
+
 def _checked_db_load():
     with CHECKED_LOCK:
-        try:
-            with open(CHECKED_DB, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return dict(_checked_load_locked())
+
 
 def _checked_db_save(db):
+    global _CHECKED_CACHE
     with CHECKED_LOCK:
-        os.makedirs(CHECKED_DIR, exist_ok=True)
-        tmp = CHECKED_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(db, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, CHECKED_DB)
+        _CHECKED_CACHE = dict(db or {})
+        _checked_write_disk_locked(_CHECKED_CACHE)
+
+
+def _checked_db_update(cid: str, patch: dict, *, remove_keys=(), flush: bool = False) -> dict | None:
+    global _CHECKED_DIRTY
+    with CHECKED_LOCK:
+        db = _checked_load_locked()
+        rec = db.get(cid)
+        if not rec:
+            return None
+        rec.update(patch)
+        for rk in remove_keys:
+            rec.pop(rk, None)
+        _CHECKED_DIRTY += 1
+        now = time.monotonic()
+        if flush or _CHECKED_DIRTY >= 25 or (now - _CHECKED_LAST_FLUSH) >= 1.5:
+            _checked_write_disk_locked(db)
+        return dict(rec)
+
+
+def _checked_db_flush() -> None:
+    with CHECKED_LOCK:
+        if _CHECKED_CACHE is not None and _CHECKED_DIRTY > 0:
+            _checked_write_disk_locked(_CHECKED_CACHE)
 
 def _rec_hit_combo_codes(rec: dict) -> list[str]:
     """Return sorted deduplicated lowercase hero codes hit by ``rec``."""
@@ -2849,7 +2900,9 @@ def _account_units(
         for u in (col or {}).get("masterCollections") or []:
             uc = u.get("unitCode") if isinstance(u, dict) else None
             if uc and uc not in seen: seen.add(uc); codes.append(uc)
-    except Exception: pass
+    except Exception as _col_exc:
+        if _is_ipban(_col_exc) or _is_transient(_col_exc):
+            raise
     tickets = {"premium": 0, "classic": 0, "event": 0, "total": 0}
     try:
         item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
@@ -2912,7 +2965,7 @@ def _stage_hero_xml(xml_text: str, filename: str):
     db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
     return rec
 
-def _run_pending_check(cid: str, targets, proxy_bal=None):
+def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None):
     """Process one pending db row: login/revive + enumerate + match. Updates db."""
     db = _checked_db_load(); rec = db.get(cid)
     if not rec: raise ValueError("no such id")
@@ -2933,7 +2986,9 @@ def _run_pending_check(cid: str, targets, proxy_bal=None):
                       cookies={"LF_AC": lf, "guestCookie": lf, "udid": rec["udid"]},
                       device_id=rec["udid"], user_type="GUEST")
         store.save(acc, CHECKED_DIR)
+
     px = proxy_bal.acquire() if proxy_bal is not None else None
+    pool_size = len(proxy_bal) if proxy_bal is not None else 0
     if px is None and proxy_bal is None:
         try:
             _ps, _pk = _resolve_proxy_source()
@@ -2943,9 +2998,12 @@ def _run_pending_check(cid: str, targets, proxy_bal=None):
                     px = _pool[hash(cid) % len(_pool)]
         except Exception:
             px = None
-    # login + auto-revive + enumerate with Proxy/VPN retry
+    # Aggressive retry budget on limit/IP-ban/transient errors: keep rotating proxies instead of giving up at 4 tries.
+    max_attempts = max(20, min(80, pool_size + 12)) if pool_size > 0 else 6
     try:
-        for attempt in range(4):
+        for attempt in range(max_attempts):
+            if stop_ev is not None and stop_ev.is_set():
+                raise RuntimeError("หยุดโดยผู้ใช้")
             try:
                 codes, team, snap = _account_units(
                     name, CHECKED_DIR, proxy=px,
@@ -2956,32 +3014,38 @@ def _run_pending_check(cid: str, targets, proxy_bal=None):
                     proxy_bal.report_ok(px)
                 break
             except Exception as exc:
-                if proxy_bal is not None and attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
-                    px = proxy_bal.swap(px, failed=True)
-                    continue
-                if _is_ipban(exc) and attempt < 3:
-                    _rotate_ip(f"hero-check:{name}")
-                    continue
-                # keep stub row + error
-                db = _checked_db_load()
-                rec = db.get(cid) or rec
-                rec["status"] = "error"
-                rec["err"] = str(exc)[:300]
-                rec["snapshot"] = {"err": str(exc)[:120]}
-                db[cid] = rec; _checked_db_save(db)
+                is_limit = _is_ipban(exc)
+                is_net = _is_transient(exc)
+                if attempt < (max_attempts - 1) and (is_limit or is_net):
+                    if proxy_bal is not None and pool_size > 0:
+                        px = proxy_bal.swap(px, failed=True)
+                        if is_limit and attempt >= 6:
+                            time.sleep(min(2.0, 0.25 * (attempt - 5)))
+                        continue
+                    if is_limit:
+                        _rotate_ip(f"hero-check:{name}")
+                        time.sleep(1.5)
+                        continue
+                    if is_net:
+                        time.sleep(1.0)
+                        continue
+                _checked_db_update(cid, {
+                    "status": "error",
+                    "err": str(exc)[:300],
+                    "snapshot": {"err": str(exc)[:120]},
+                })
                 raise
     finally:
         if proxy_bal is not None and px:
             proxy_bal.release(px)
     hits = _match_hits(codes, list(targets or []))
-    db = _checked_db_load()
-    rec = db.get(cid) or rec
-    rec.update({"codes": codes, "team": team, "snapshot": snap,
-                "targets": list(targets or []), "hits": hits,
-                "status": "done"})
-    rec.pop("err", None)
-    db[cid] = rec; _checked_db_save(db)
-    return rec
+    updated = _checked_db_update(
+        cid,
+        {"codes": codes, "team": team, "snapshot": snap,
+         "targets": list(targets or []), "hits": hits, "status": "done"},
+        remove_keys=("err",),
+    )
+    return updated or rec
 
 def _run_hero_check(xml_text: str, filename: str, targets):
     """Parse XML -> make Account -> login/revive+enumerate -> match. Proxy/VPN rotate retry."""
@@ -9410,16 +9474,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json({"ok": False, "id": cid, "err": str(exc)[:300]}))
             return
 
+        if path == "/api/check/stop":
+            _CHECK_STOP_EV.set()
+            self._send(200, _json({"ok": True})); return
+
         if path == "/api/check/run_all":
             # start all pending/error rows in background, return job id
             raw_t = body.get("targets") or []
             if isinstance(raw_t, str):
                 raw_t = [s.strip() for s in raw_t.split(",") if s.strip()]
-            workers = max(1, int(body.get("workers") or 4))
+            workers = max(1, min(256, int(body.get("workers") or 16)))
             db = _checked_db_load()
             pending_ids = [cid for cid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
             if not pending_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องเช็ค"})); return
+            _CHECK_STOP_EV.clear()
             jid = _job_new("hero_check", {"count": len(pending_ids), "workers": workers})
             _chk_pool = []
             try:
@@ -9428,7 +9497,7 @@ class Handler(BaseHTTPRequestHandler):
                     _chk_pool = runner.load_proxy_pool(_ps)
             except Exception:
                 _chk_pool = []
-            _chk_bal = _ProxyBalancer(_chk_pool, cooldown_sec=10.0, mint_per_gateway=max(10, workers)) if _chk_pool else None
+            _chk_bal = _ProxyBalancer(_chk_pool, cooldown_sec=8.0, mint_per_gateway=max(16, workers)) if _chk_pool else None
 
             def _run_all():
                 import queue as _q
@@ -9437,11 +9506,11 @@ class Handler(BaseHTTPRequestHandler):
                 done = {"n": 0, "ok": 0, "fail": 0, "hit": 0}
                 lk = threading.Lock()
                 def _w():
-                    while True:
+                    while not _CHECK_STOP_EV.is_set():
                         try: cid = q.get_nowait()
                         except Exception: return
                         try:
-                            rec = _run_pending_check(cid, list(raw_t), proxy_bal=_chk_bal)
+                            rec = _run_pending_check(cid, list(raw_t), proxy_bal=_chk_bal, stop_ev=_CHECK_STOP_EV)
                             with lk:
                                 done["n"] += 1; done["ok"] += 1
                                 if rec.get("hits"): done["hit"] += 1
@@ -9457,12 +9526,13 @@ class Handler(BaseHTTPRequestHandler):
                                                  "done": done["n"], "hits": done["hit"],
                                                  "misses": done["n"] - done["hit"]}
                 ts = []
-                for _ in range(workers):
+                for _ in range(min(workers, len(pending_ids))):
                     t = threading.Thread(target=_w, daemon=True); t.start(); ts.append(t)
                 for t in ts: t.join()
+                _checked_db_flush()
                 _job_done(jid, result=done)
             threading.Thread(target=_run_all, daemon=True).start()
-            self._send(202, _json({"ok": True, "job_id": jid, "started": len(pending_ids)}))
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(pending_ids), "workers": workers, "proxy_count": len(_chk_pool)}))
             return
 
         if path == "/api/check/upload":
