@@ -535,7 +535,8 @@
   </div>
 
   <div>
-    <div class="card" id="bn-card" data-page="reroll" style="display:none">
+  <div id="rr-bn-slot" data-page="reroll">
+    <div class="card" id="bn-card" style="display:none">
       <div class="flex" style="justify-content:space-between">
         <h2 style="border:none;padding:0;margin:0">🎪 ตู้ที่เปิดอยู่</h2>
         <div class="flex">
@@ -546,6 +547,7 @@
       </div>
       <div id="bn-list" class="muted" style="margin-top:10px;max-height:560px;overflow:auto">(เลือกบัญชีแล้วกดโหลด)</div>
     </div>
+  </div>
 
     <div class="card" data-page="accounts">
       <div class="topbar" style="flex-wrap:wrap;gap:10px;align-items:center">
@@ -1742,11 +1744,16 @@
         <datalist id="lgr-recent-paths"></datalist>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
-          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
-            <b style="font-size:13px;color:#0f172a">🎪 ตู้ที่จะสุ่ม (ซิงก์ร่วมกับ Auto Reroll)</b>
-            <button type="button" class="small ghost" style="margin:0;padding:4px 10px" onclick="showTab('reroll'); openBanners();">🎪 เลือก / แก้ตู้กาชา</button>
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+            <b style="font-size:13px;color:#0f172a">🎪 ตู้ที่จะสุ่ม (แยกอิสระเฉพาะหน้านี้)</b>
+            <div class="flex" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="small" style="margin:0;padding:4px 10px" onclick="xgOpenBanners()">🎪 + เพิ่มตู้กาชา</button>
+              <button type="button" class="small ghost" style="margin:0;padding:4px 9px" onclick="xgCopyRerollBanners()" title="คัดลอกชุดตู้และดาวจาก Auto Reroll">📋 ดึงตู้จาก Reroll</button>
+              <button type="button" class="small ghost" style="margin:0;padding:4px 9px;color:#b91c1c" onclick="xgClearBanners()">✕ ล้างตู้</button>
+            </div>
           </div>
-          <div id="xg-picked-banners" class="muted" style="font-size:12px">(ยังไม่ได้เลือกตู้ — กดปุ่ม "เลือก / แก้ตู้กาชา")</div>
+          <div id="xg-picked-banners" class="muted" style="font-size:12px">(ยังไม่ได้เลือกตู้ — กดปุ่ม "🎪 + เพิ่มตู้กาชา" หรือ "📋 ดึงตู้จาก Reroll")</div>
+          <div id="xg-bn-slot" style="margin-top:8px"></div>
         </div>
 
         <div style="margin-top:12px">
@@ -1803,7 +1810,7 @@
           </div>
           <div style="flex:1;min-width:160px">
             <label title="เลือกไปตู้ถัดไป = เจอเป้าตู้หลักแล้วไปสุ่มตู้รองต่อ | สุ่มซ้ำตู้แรก = สุ่มตู้หลักจนทรัพย์หมด">โหมดหาคู่เทพ</label>
-            <select id="xg-keep-rolling" onchange="xgRenderPickedBanners()">
+            <select id="xg-keep-rolling" onchange="onXgKeepChange(this.value)">
               <option value="0" selected>เอาตัวแล้วไปตู้ถัดไป (ตามดาว ★ แต่ละตู้)</option>
               <option value="1">สุ่มซ้ำตู้แรกจนทรัพย์หมด (ไม่ข้ามไปตู้รอง)</option>
             </select>
@@ -3181,6 +3188,15 @@ function openBannerPicker(i){
   renderPicker();
   _maybeAutoSyncCatalog();
 }
+function openXgBannerPicker(i){
+  if (!XG_PICKED_LIST[i]) return;
+  TP_MODE = 'xg_banner';
+  TP_BANNER_IDX = i;
+  TP_SEL = new Set((XG_PICKED_LIST[i].targets || []).map(s=>String(s).trim().toLowerCase()).filter(Boolean));
+  document.getElementById('tp-modal').classList.add('on');
+  renderPicker();
+  _maybeAutoSyncCatalog();
+}
 function closeTargetPicker(){ document.getElementById('tp-modal').classList.remove('on'); }
 function clearPickerSelection(){ TP_SEL = new Set(); renderPicker(); }
 function applyPicker(){
@@ -3210,6 +3226,13 @@ function applyPicker(){
     PICKED_LIST[TP_BANNER_IDX].targets = vals;
     syncSave();
     renderPick();
+    closeTargetPicker();
+    return;
+  }
+  if (TP_MODE === 'xg_banner' && TP_BANNER_IDX >= 0 && XG_PICKED_LIST[TP_BANNER_IDX]){
+    XG_PICKED_LIST[TP_BANNER_IDX].targets = vals;
+    syncSave();
+    xgRenderPickedBanners();
     closeTargetPicker();
     return;
   }
@@ -3322,8 +3345,9 @@ let BN_SEL = null;   // currently-highlighted option key
 
 // ---- cross-tab + cross-page state sync (localStorage-backed) ----
 const SYNC_KEYS = {banners:'ar_banners', picked:'ar_picked', sel:'ar_bn_sel',
-                   list:'ar_picked_list', settings:'ar_settings', chk:'ar_chk_settings'};
+                   list:'ar_picked_list', xg_list:'ar_xg_picked_list', settings:'ar_settings', chk:'ar_chk_settings'};
 window.PICKED_LIST = window.PICKED_LIST || [];   // [{g, targets:[]}]
+window.XG_PICKED_LIST = window.XG_PICKED_LIST || [];
 let _uiSaveTimer = null;
 function _collectAllSettings(){
   const dump = {};
@@ -3345,6 +3369,7 @@ function serverStateSave(){
           picked: PICKED_G || null,
           sel: BN_SEL || '',
           list: PICKED_LIST || [],
+          xg_list: XG_PICKED_LIST || [],
           settings: _collectAllSettings(),
           hero_presets: _loadHeroPresets(),
         }),
@@ -3357,16 +3382,14 @@ async function serverStatePull(force){
     const r = await fetch('/api/ui-state', {cache:'no-store'});
     if (!r.ok) return;
     const st = await r.json();
-    const hasServer = st && ((Array.isArray(st.list) && st.list.length) || (Array.isArray(st.banners) && st.banners.length) || (st.settings && Object.keys(st.settings).length));
+    const hasServer = st && ((Array.isArray(st.list) && st.list.length) || (Array.isArray(st.xg_list) && st.xg_list.length) || (Array.isArray(st.banners) && st.banners.length) || (st.settings && Object.keys(st.settings).length));
     const isPrimary = (location.port === '8770' || !location.port);
     if (!hasServer){
-      // First time: push port 8770's existing localStorage setup to shared file
       if (isPrimary) serverStateSave();
       return;
     }
-    const localEmpty = (!PICKED_LIST || !PICKED_LIST.length) && (!BANNERS || !BANNERS.length);
+    const localEmpty = (!PICKED_LIST || !PICKED_LIST.length) && (!XG_PICKED_LIST || !XG_PICKED_LIST.length) && (!BANNERS || !BANNERS.length);
     if (!force && isPrimary && !localEmpty){
-      // Port 8770 already has local setup; keep shared file in sync
       serverStateSave();
       return;
     }
@@ -3374,11 +3397,14 @@ async function serverStatePull(force){
     if (st.picked) PICKED_G = st.picked;
     if (st.sel != null) BN_SEL = st.sel || null;
     if (Array.isArray(st.list)) PICKED_LIST = st.list;
+    if (Array.isArray(st.xg_list)) XG_PICKED_LIST = st.xg_list;
+    else if (!XG_PICKED_LIST.length && PICKED_LIST.length) XG_PICKED_LIST = JSON.parse(JSON.stringify(PICKED_LIST));
     try{
       localStorage.setItem(SYNC_KEYS.banners, JSON.stringify(BANNERS));
       localStorage.setItem(SYNC_KEYS.picked,  JSON.stringify(PICKED_G));
       localStorage.setItem(SYNC_KEYS.sel,     BN_SEL || '');
       localStorage.setItem(SYNC_KEYS.list,    JSON.stringify(PICKED_LIST));
+      localStorage.setItem(SYNC_KEYS.xg_list, JSON.stringify(XG_PICKED_LIST));
     }catch(e){}
     if (st.settings && typeof st.settings === 'object'){
       Object.keys(st.settings).forEach(id=>{
@@ -3396,6 +3422,7 @@ async function serverStatePull(force){
     if (typeof renderChips === 'function') renderChips();
     if (typeof renderChkChips === 'function') renderChkChips();
     if (typeof renderPick === 'function') renderPick();
+    if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
     if (typeof renderBanners === 'function' && BANNERS.length) renderBanners();
     if (force){
       const btn = document.querySelector('button[onclick="serverStatePull(true)"]');
@@ -3410,6 +3437,7 @@ function syncSave(){
     localStorage.setItem(SYNC_KEYS.picked,  JSON.stringify(PICKED_G));
     localStorage.setItem(SYNC_KEYS.sel,     BN_SEL || '');
     localStorage.setItem(SYNC_KEYS.list,    JSON.stringify(PICKED_LIST));
+    localStorage.setItem(SYNC_KEYS.xg_list, JSON.stringify(XG_PICKED_LIST));
   }catch(e){}
   serverStateSave();
 }
@@ -3419,10 +3447,14 @@ function syncHydrate(){
     const p = JSON.parse(localStorage.getItem(SYNC_KEYS.picked)  || 'null');
     const s = localStorage.getItem(SYNC_KEYS.sel) || '';
     const l = JSON.parse(localStorage.getItem(SYNC_KEYS.list) || '[]');
+    const rawXl = localStorage.getItem(SYNC_KEYS.xg_list);
+    const xl = rawXl !== null ? JSON.parse(rawXl || '[]') : null;
     if (Array.isArray(b) && b.length) BANNERS = b;
     if (p) PICKED_G = p;
     BN_SEL = s || null;
     if (Array.isArray(l)) PICKED_LIST = l;
+    if (Array.isArray(xl)) XG_PICKED_LIST = xl;
+    else if (Array.isArray(l) && l.length) XG_PICKED_LIST = JSON.parse(JSON.stringify(l));
   }catch(e){}
 }
 
@@ -3582,10 +3614,20 @@ let OPT_MAP = {};
 let PICKED_G = null;
 
 function _pickKey(g){ return (g.groupId||'')+'|'+(g.gachaId||'')+'|'+(g.index||1); }
+let _bnTarget = 'reroll';
 function pickOption(g){
-  PICKED_G = g;
   BN_SEL = _pickKey(g);
   const k = BN_SEL;
+  if (_bnTarget === 'xmlgacha'){
+    if (!XG_PICKED_LIST.some(x=>_pickKey(x.g)===k)){
+      XG_PICKED_LIST.push({g:g, targets:[], star:true});
+    }
+    syncSave();
+    if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
+    renderBanners();
+    return;
+  }
+  PICKED_G = g;
   if (!PICKED_LIST.some(x=>_pickKey(x.g)===k)){
     PICKED_LIST.push({g:g, targets:[], star:true});
   }
@@ -3593,7 +3635,6 @@ function pickOption(g){
   setVal('rr-group', g.groupId||'');
   setVal('rr-gacha', g.gachaId||'');
   setVal('rr-index', g.index||1);
-  // Keep "all" (All in) if the user already chose it; only auto-switch when not in All-in.
   const curPay = (document.getElementById('rr-pay')||{}).value;
   if (curPay !== 'all'){
     setVal('rr-pay', (g.needTicket || g.needEventTicket || g.needClassicTicket) ? 'ticket' : 'ruby');
@@ -3620,31 +3661,57 @@ function setPickTargets(i, csv){
   PICKED_LIST[i].targets = String(csv||'').split(',').map(s=>s.trim()).filter(Boolean);
   syncSave();
 }
-function onRrKeepChange(val){
+function _setKeepAllForList(list, keepSelId, val, saveAndRender){
   const keepAll = (String(val) === '1');
-  if (Array.isArray(PICKED_LIST)){
-    PICKED_LIST.forEach(it => { if (it) it.star = !keepAll; });
+  if (Array.isArray(list)){
+    list.forEach(it => { if (it) it.star = !keepAll; });
   }
   syncSave();
   settingsSave();
-  renderPick();
+  saveAndRender();
 }
-
-function togglePickStar(i){
-  if (!PICKED_LIST[i]) return;
-  const keepSel = document.getElementById('rr-keep');
+function _toggleStarInList(list, keepSelId, i, saveAndRender){
+  if (!list[i]) return;
+  const keepSel = document.getElementById(keepSelId);
   const wasForceAll = !!(keepSel && keepSel.value === '1');
   if (wasForceAll){
-    PICKED_LIST.forEach((it, idx) => {
+    list.forEach((it, idx) => {
       if (it) it.star = (idx === i);
     });
     keepSel.value = '0';
     settingsSave();
   } else {
-    PICKED_LIST[i].star = (PICKED_LIST[i].star === false);
+    list[i].star = (list[i].star === false);
   }
   syncSave();
-  renderPick();
+  saveAndRender();
+}
+function onRrKeepChange(val){ _setKeepAllForList(PICKED_LIST, 'rr-keep', val, renderPick); }
+function togglePickStar(i){ _toggleStarInList(PICKED_LIST, 'rr-keep', i, renderPick); }
+function onXgKeepChange(val){ _setKeepAllForList(XG_PICKED_LIST, 'xg-keep-rolling', val, xgRenderPickedBanners); }
+function xgTogglePickStar(i){ _toggleStarInList(XG_PICKED_LIST, 'xg-keep-rolling', i, xgRenderPickedBanners); }
+function xgRemovePickAt(i){
+  XG_PICKED_LIST.splice(i, 1);
+  syncSave(); xgRenderPickedBanners(); renderBanners();
+}
+function xgSetPickTargets(i, csv){
+  if (!XG_PICKED_LIST[i]) return;
+  XG_PICKED_LIST[i].targets = String(csv||'').split(',').map(s=>s.trim()).filter(Boolean);
+  syncSave();
+}
+function xgCopyRerollBanners(){
+  XG_PICKED_LIST = JSON.parse(JSON.stringify(PICKED_LIST || []));
+  const rrKeep = document.getElementById('rr-keep')?.value;
+  const xgKeep = document.getElementById('xg-keep-rolling');
+  if (xgKeep && rrKeep != null){ xgKeep.value = rrKeep; settingsSave(); }
+  syncSave();
+  xgRenderPickedBanners();
+}
+function xgClearBanners(){
+  XG_PICKED_LIST = [];
+  syncSave();
+  xgRenderPickedBanners();
+  renderBanners();
 }
 
 function _isBannerExpired(g){
@@ -3659,18 +3726,27 @@ function _isBannerExpired(g){
   return false;
 }
 
-function renderPick(){
-  const el = document.getElementById('rr-pick');
-  if (!PICKED_LIST.length){
-    el.innerHTML = '<span class="ph">ยังไม่ได้เลือก — กด "🎪 เลือกตู้" (เลือก 2 ตู้ได้ = ตู้หลัก→ตู้รอง)</span>';
+function _renderBannerChain(cfg){
+  const el = document.getElementById(cfg.elId);
+  if (!el) return;
+  const list = cfg.list || [];
+  if (!list.length){
+    el.innerHTML = cfg.emptyHtml;
     return;
   }
   el.innerHTML = '';
   el.style.display = 'flex';
   el.style.flexDirection = 'column';
   el.style.gap = '6px';
-  PICKED_LIST.forEach((item, i)=>{
-    const g = item.g;
+  const keepSel = document.getElementById(cfg.keepSelId);
+  const forceAll = !!(keepSel && keepSel.value === '1');
+  if (forceAll && list.length > 1 && cfg.warnForceAllHtml){
+    const w = document.createElement('div');
+    w.innerHTML = cfg.warnForceAllHtml;
+    el.appendChild(w.firstElementChild);
+  }
+  list.forEach((item, i)=>{
+    const g = item.g || {};
     const parts = [];
     if (g.needEventTicket) parts.push(g.needEventTicket+' ตั๋วอีเวนต์');
     if (g.needTicket) parts.push(g.needTicket+' ตั๋ว');
@@ -3680,15 +3756,18 @@ function renderPick(){
     const cost = parts.length ? parts.join(' / ') : 'free';
     const img = g.bg ? `<img src="${g.bg}" style="width:38px;height:38px;object-fit:cover;border-radius:6px" onerror="this.style.display='none'">` : '';
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#f8fafc;width:100%;box-sizing:border-box';
+    row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff;width:100%;box-sizing:border-box';
     const roleLbl = i===0 ? 'ตู้หลัก' : (i===1 ? 'ตู้รอง' : `ตู้ ${i+1}`);
-    const roleColor = i===0 ? '#2563eb' : (i===1 ? '#9333ea' : '#64748b');
-    const forceAll = (document.getElementById('rr-keep')?.value === '1');
+    const roleColor = _isBannerExpired(g) ? '#dc2626' : (i===0 ? '#2563eb' : (i===1 ? '#9333ea' : '#64748b'));
     const isStar = !forceAll && (item.star !== false);
     const starStyle = isStar
       ? 'background:#fef3c7;color:#b45309;border:1px solid #f59e0b;font-weight:700'
       : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1';
     const tgts = item.targets || [];
+    const feat = Array.isArray(g.featured) ? g.featured.map(x => String(x || '').toLowerCase()) : [];
+    const swapWarn = (tgts.length && feat.length && !tgts.some(c => feat.some(f => f.includes(String(c).toLowerCase()) || String(c).toLowerCase().includes(f))))
+      ? ' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ เป้าประจำตู้นี้ไม่อยู่ในหน้าตู้ (เช็คว่าสลับตู้ไหม)</span>'
+      : '';
     const chipsHtml = tgts.length
       ? tgts.map((c, ci)=>{
           const im = imgFor(c);
@@ -3702,8 +3781,8 @@ function renderPick(){
                     padding:4px 6px;border-radius:6px;font-size:11px">${roleLbl}</div>
         ${img}
         <div style="flex:1;min-width:120px">
-          <div style="font-weight:600;color:#1f2937;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.name||g.groupId}${_isBannerExpired(g)?' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ หมดอายุ/ปิดแล้ว</span>':''}</div>
-          <div style="color:#6b7684;font-size:11px;word-break:break-all">${g.groupId} / ${g.gachaId} · idx=${g.index||1} · x${g.count||1} · ${cost}</div>
+          <div style="font-weight:600;color:#1f2937;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_escHtml(g.name||g.groupId||'?')}${_isBannerExpired(g)?' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ หมดอายุ/ปิดแล้ว</span>':''}${swapWarn}</div>
+          <div style="color:#6b7684;font-size:11px;word-break:break-all">${_escHtml(g.groupId||'')} / ${_escHtml(g.gachaId||'')} · idx=${g.index||1} · x${g.count||1} · ${cost}</div>
         </div>
         <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
           <button type="button" class="small" data-bpick="${i}" title="กดเลือกตัวที่ต้องการจากตู้นี้"
@@ -3721,20 +3800,35 @@ function renderPick(){
              style="width:100%;font-size:11px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;box-sizing:border-box">`;
     el.appendChild(row);
   });
-  el.querySelectorAll('button[data-bpick]').forEach(b=>b.onclick=()=>openBannerPicker(+b.dataset.bpick));
-  el.querySelectorAll('button[data-star]').forEach(b=>b.onclick=()=>togglePickStar(+b.dataset.star));
-  el.querySelectorAll('button[data-rm]').forEach(b=>b.onclick=()=>removePickAt(+b.dataset.rm));
+  el.querySelectorAll('button[data-bpick]').forEach(b=>b.onclick=()=>cfg.onPickTarget(+b.dataset.bpick));
+  el.querySelectorAll('button[data-star]').forEach(b=>b.onclick=()=>cfg.onToggleStar(+b.dataset.star));
+  el.querySelectorAll('button[data-rm]').forEach(b=>b.onclick=()=>cfg.onRemove(+b.dataset.rm));
   el.querySelectorAll('[data-brm]').forEach(ch=>ch.onclick=()=>{
     const [bi, ci] = ch.dataset.brm.split(':').map(Number);
-    if (PICKED_LIST[bi] && Array.isArray(PICKED_LIST[bi].targets)){
-      PICKED_LIST[bi].targets.splice(ci, 1);
-      syncSave(); renderPick();
-    }
+    cfg.onRemoveChip(bi, ci);
   });
   el.querySelectorAll('input.rr-pick-targets').forEach(inp=>{
-    inp.oninput = ()=>setPickTargets(+inp.dataset.i, inp.value);
+    inp.oninput = ()=>cfg.onEditTargets(+inp.dataset.i, inp.value);
   });
-  if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
+}
+
+function renderPick(){
+  _renderBannerChain({
+    elId: 'rr-pick',
+    list: PICKED_LIST,
+    keepSelId: 'rr-keep',
+    emptyHtml: '<span class="ph">ยังไม่ได้เลือก — กด "🎪 เลือกตู้" (เลือก 2 ตู้ได้ = ตู้หลัก→ตู้รอง)</span>',
+    onPickTarget: openBannerPicker,
+    onToggleStar: togglePickStar,
+    onRemove: removePickAt,
+    onRemoveChip: (bi, ci)=>{
+      if (PICKED_LIST[bi] && Array.isArray(PICKED_LIST[bi].targets)){
+        PICKED_LIST[bi].targets.splice(ci, 1);
+        syncSave(); renderPick();
+      }
+    },
+    onEditTargets: setPickTargets,
+  });
 }
 
 function clearPick(){
@@ -3744,13 +3838,30 @@ function clearPick(){
   renderPick(); renderBanners();
 }
 
-function openBanners(){
-  document.getElementById('bn-card').style.display = '';
-  document.getElementById('bn-card').scrollIntoView({behavior:'smooth',block:'start'});
+function _mountBnCardTo(slotId, targetMode){
+  _bnTarget = targetMode;
+  const card = document.getElementById('bn-card');
+  const slot = document.getElementById(slotId);
+  if (card && slot){
+    if (card.parentElement !== slot) slot.appendChild(card);
+    card.style.display = '';
+    card.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
   if (!BANNERS.length) loadBanners();
 }
+function openBanners(){ _mountBnCardTo('rr-bn-slot', 'reroll'); }
+function xgOpenBanners(){
+  const card = document.getElementById('bn-card');
+  const slot = document.getElementById('xg-bn-slot');
+  if (card && slot && card.parentElement === slot && card.style.display !== 'none'){
+    card.style.display = 'none';
+    return;
+  }
+  _mountBnCardTo('xg-bn-slot', 'xmlgacha');
+}
 function closeBanners(){
-  document.getElementById('bn-card').style.display = 'none';
+  const card = document.getElementById('bn-card');
+  if (card) card.style.display = 'none';
 }
 
 function targetList(){
@@ -4787,41 +4898,23 @@ function xgCopyRerollTargets(){
   xgRenderChips();
 }
 function xgRenderPickedBanners(){
-  const box = document.getElementById('xg-picked-banners');
-  if (!box) return;
-  const list = (window.PICKED_LIST && window.PICKED_LIST.length)
-    ? window.PICKED_LIST
-    : (PICKED_G ? [{g: PICKED_G, targets: []}] : []);
-  if (!list.length){
-    box.innerHTML = '<span class="muted">(ยังไม่ได้เลือกตู้ — กดปุ่ม "เลือก / แก้ตู้กาชา" ด้านขวา เพื่อเลือกตู้ที่จะสุ่ม)</span>';
-    return;
-  }
-  const keepEl = document.getElementById('xg-keep-rolling');
-  const forceAll = keepEl && keepEl.value === '1';
-  const warnHtml = (forceAll && list.length > 1)
-    ? '<div style="margin-bottom:6px;padding:6px 8px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;font-size:11.5px">⚠ โหมดหาคู่เทพถูกตั้งเป็น <b>"สุ่มซ้ำตู้แรกจนทรัพย์หมด"</b> — ถ้าอยากให้เจอเป้าแล้วไปตู้รอง ให้เปลี่ยนเป็น <b>"เอาตัวแล้วไปตู้ถัดไป"</b></div>'
-    : '';
-  box.innerHTML = warnHtml + list.map((it, i) => {
-    const g = it.g || {};
-    const role = i === 0 ? 'ตู้หลัก' : `ตู้รอง ${i}`;
-    const dead = _isBannerExpired(g);
-    const bg = dead ? '#dc2626' : (i === 0 ? '#2563eb' : '#64748b');
-    const cost = g.ticket ? `🎫 ${g.ticket}` : (g.ruby ? `💎 ${g.ruby}` : '');
-    const deadBadge = dead ? ' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ หมดอายุ/ปิดแล้ว (ข้ามอัตโนมัติ)</span>' : '';
-    const isStar = !forceAll && (it.star !== false);
-    const starBadge = `<span class="pill" style="font-size:10px;padding:1px 6px;${isStar ? 'background:#fef3c7;color:#b45309' : 'background:#f1f5f9;color:#475569'}">${isStar ? '★ เอาตัว→ไปต่อ' : '☆ สุ่มจนหมด'}</span>`;
-    const bt = Array.isArray(it.targets) ? it.targets.filter(Boolean) : [];
-    const feat = Array.isArray(g.featured) ? g.featured.map(x => String(x || '').toLowerCase()) : [];
-    const swapWarn = (bt.length && feat.length && !bt.some(c => feat.some(f => f.includes(String(c).toLowerCase()) || String(c).toLowerCase().includes(f))))
-      ? ' <span class="pill r" style="font-size:10px;padding:1px 6px">⚠ เป้าประจำตู้นี้ไม่อยู่ในหน้าตู้ (เช็คว่าสลับตู้ไหม)</span>'
-      : '';
-    const btHtml = bt.length ? ` <span class="muted" style="font-size:11px">· 🎯 ${_escHtml(bt.join(','))}</span>` : '';
-    return `<div style="display:flex;align-items:center;gap:6px;margin:4px 0;flex-wrap:wrap">
-      <span class="pill" style="background:${bg};color:#fff;font-size:11px">${role}</span>
-      <b>${_escHtml(g.name || g.groupId || '?')}</b>${deadBadge}${starBadge}${swapWarn}
-      <span class="muted" style="font-size:11px">${_escHtml(g.groupId || '')} / ${_escHtml(g.gachaId || '')} · x${g.count || 1} · ${cost}</span>${btHtml}
-    </div>`;
-  }).join('');
+  _renderBannerChain({
+    elId: 'xg-picked-banners',
+    list: XG_PICKED_LIST,
+    keepSelId: 'xg-keep-rolling',
+    emptyHtml: '<span class="muted">(ยังไม่ได้เลือกตู้ — กดปุ่ม "🎪 + เพิ่มตู้กาชา" หรือ "📋 ดึงตู้จาก Reroll")</span>',
+    warnForceAllHtml: '<div style="margin-bottom:4px;padding:6px 8px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;font-size:11.5px">⚠ โหมดหาคู่เทพถูกตั้งเป็น <b>"สุ่มซ้ำตู้แรกจนทรัพย์หมด"</b> — คลิก <b>★ เอาตัว→ไปต่อ</b> บนการ์ดตู้ หรือเปลี่ยนเป็น <b>"เอาตัวแล้วไปตู้ถัดไป"</b></div>',
+    onPickTarget: openXgBannerPicker,
+    onToggleStar: xgTogglePickStar,
+    onRemove: xgRemovePickAt,
+    onRemoveChip: (bi, ci)=>{
+      if (XG_PICKED_LIST[bi] && Array.isArray(XG_PICKED_LIST[bi].targets)){
+        XG_PICKED_LIST[bi].targets.splice(ci, 1);
+        syncSave(); xgRenderPickedBanners();
+      }
+    },
+    onEditTargets: xgSetPickTargets,
+  });
 }
 
 async function xgHandleFiles(files){
@@ -4853,11 +4946,9 @@ async function xgHandleFiles(files){
 }
 
 async function xgStartRun(rerunAll){
-  const list = (window.PICKED_LIST && window.PICKED_LIST.length)
-    ? window.PICKED_LIST
-    : (PICKED_G ? [{g: PICKED_G, targets: [], star: true}] : []);
+  const list = (window.XG_PICKED_LIST && window.XG_PICKED_LIST.length) ? window.XG_PICKED_LIST : [];
   if (!list.length){
-    alert('ยังไม่ได้เลือกตู้กาชา — กดปุ่ม "🎪 เลือก / แก้ตู้กาชา" ก่อนครับ');
+    alert('ยังไม่ได้เลือกตู้กาชา — กดปุ่ม "🎪 + เพิ่มตู้กาชา" หรือ "📋 ดึงตู้จาก Reroll" ก่อนครับ');
     return;
   }
   const liveList = list.filter(it => !_isBannerExpired(it && it.g));
