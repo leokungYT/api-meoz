@@ -730,9 +730,9 @@
         </div>
 
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px">
-          <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px">⚡ นำเข้าจาก Path โฟลเดอร์โดยตรง (เร็วสุดสำหรับ 10k–100k+ ไฟล์)</div>
+          <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px">⚡ นำเข้า Path โฟลเดอร์ (เจาะทะลุทุกซับโฟลเดอร์ + .zip ซ้อน)</div>
           <div style="display:flex;gap:6px">
-            <input id="chk-path-in" placeholder="เช่น C:\Users\...\backup-id หรือ C:\...\set.zip" style="flex:1;min-width:0;font-size:12px">
+            <input id="chk-path-in" placeholder="วาง Path เช่น C:\Users\...\Set 6 12-22 (หลาย Path คั่นด้วย ; )" style="flex:1;min-width:0;font-size:12px">
             <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="chkImportPath()">📂 นำเข้า Path</button>
           </div>
         </div>
@@ -760,8 +760,9 @@
         </div>
 
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่ทั้งหมด</button>
-          <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 โหลด ZIP (HIT)</button>
+          <button type="button" class="small" style="margin:0;flex:1" onclick="_chkRunAllPending()">▶ เช็คที่รอ</button>
+          <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่</button>
+          <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 ZIP (HIT)</button>
           <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
         </div>
 
@@ -851,35 +852,8 @@
         ['dragleave','dragend','drop'].forEach(ev=>z.addEventListener(ev, e=>{
           e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
         }));
-        async function collectEntries(entry, out){
-          if (!entry) return;
-          if (entry.isFile){
-            await new Promise(res=>entry.file(f=>{
-              if (/\.(xml|zip)$/i.test(f.name)) out.push(f);
-              res();
-            }, ()=>res()));
-          } else if (entry.isDirectory){
-            var rd = entry.createReader();
-            var readAll = ()=>new Promise(res=>rd.readEntries(async ents=>{
-              if (!ents || !ents.length){ res(); return; }
-              for (var i=0;i<ents.length;i++) await collectEntries(ents[i], out);
-              await readAll();
-              res();
-            }, ()=>res()));
-            await readAll();
-          }
-        }
         z.addEventListener('drop', async e=>{
-          var items = e.dataTransfer && e.dataTransfer.items;
-          var collected = [];
-          if (items && items.length && items[0].webkitGetAsEntry){
-            for (var i=0;i<items.length;i++){
-              var ent = items[i].webkitGetAsEntry();
-              if (ent) await collectEntries(ent, collected);
-            }
-          } else {
-            collected = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f=>/\.(xml|zip)$/i.test(f.name));
-          }
+          var collected = window._collectDropFiles ? await window._collectDropFiles(e.dataTransfer) : Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f=>/\.(xml|zip)$/i.test(f.name));
           if (collected.length && window.chkAutoRun) window.chkAutoRun(collected);
         });
       })();
@@ -914,6 +888,10 @@
           <input id="fm-file" type="file" accept=".xml,.zip" multiple style="display:none"
                  onchange="fmHandleFiles(this.files); this.value=''">
         </label>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <input id="fm-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('farm','fm-path-in','fm-status',loadFarm)">📂 นำเข้า Path</button>
+        </div>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
@@ -1120,6 +1098,10 @@
           <input id="pv-file" type="file" accept=".xml,.zip" multiple style="display:none"
                  onchange="pvHandleFiles(this.files); this.value=''">
         </label>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <input id="pv-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;background:#8b5cf6;white-space:nowrap" onclick="importPathFor('pvp','pv-path-in','pv-status',loadPvp)">📂 นำเข้า Path</button>
+        </div>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -1269,6 +1251,10 @@
           <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('rv-dir').click()">📁 เลือกทั้งโฟลเดอร์</button>
           <button type="button" class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="openAccountsDir('HELP_XML')">📂 เปิดโฟลเดอร์ help-xml</button>
         </div>
+        <div class="row" style="gap:6px;margin-top:6px">
+          <input id="rv-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;background:#d97706;white-space:nowrap" onclick="importPathFor('revive','rv-path-in','rv-status',loadRevive)">📂 นำเข้า Path</button>
+        </div>
         <div class="muted" style="font-size:11.5px;margin-top:6px">📁 เก็บไฟล์ที่ชุบแล้วอัตโนมัติใน: <code id="rv-help-dir">help-xml/</code> (คงชื่อไฟล์เดิมทุกไฟล์)</div>
 
         <div class="row" style="gap:8px;margin-top:12px;align-items:end;flex-wrap:wrap">
@@ -1365,6 +1351,10 @@
           <div id="lg-drop-hint" style="font-size:12px;color:#64748b">รับไฟล์กลับเป็น ZIP พร้อมชื่อที่อัปเดตยอดตั๋ว/รูบี้แล้ว · คงเนื้อหา XML เดิม 100%</div>
           <input id="lg-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <input id="lg-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('login_batch','lg-path-in','lg-status',loadLoginBatch)">📂 นำเข้า Path</button>
+        </div>
 
         <div class="row" style="gap:8px;margin-top:12px">
           <button type="button" class="small" style="flex:1;margin:0;background:#0ea5e9;color:#fff" onclick="lgApplyPreset('fast')"
@@ -1572,6 +1562,10 @@
           <div style="font-size:12px;color:#64748b">ระบบจะจัดทีม 1 บนเซิร์ฟเวอร์จริงให้ แล้วโหลดไฟล์ .xml ออกมาได้ครบทุกไอดี</div>
           <input id="tm-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <input id="tm-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('team_show','tm-path-in','tm-status',loadTeamShow)">📂 นำเข้า Path</button>
+        </div>
 
         <div class="row" style="gap:10px;margin-top:12px;align-items:center;flex-wrap:wrap">
           <div style="flex:1;min-width:140px">
@@ -1668,6 +1662,10 @@
           <div style="font-size:12px;color:#64748b">ไม่สร้างไอดีใหม่ · ใช้ไฟล์ XML เดิมสุ่มตรง ๆ แล้วคัดแยกเป็น HIT กับ NORANDOM</div>
           <input id="xg-file" type="file" accept=".xml,.zip" multiple style="display:none">
         </label>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <input id="xg-path-in" placeholder="⚡ วาง Path โฟลเดอร์ (เจาะทะลุทุกโฟลเดอร์ย่อย + .zip ซ้อน) เช่น C:\Users\...\Set 6 12-22" style="flex:1;min-width:0;font-size:12px">
+          <button type="button" class="small" style="margin:0;white-space:nowrap" onclick="importPathFor('xml_gacha','xg-path-in','xg-status',loadXmlGacha)">📂 นำเข้า Path</button>
+        </div>
 
         <div style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
           <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
@@ -4275,8 +4273,8 @@ function renderLoginBatch(){
   ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
     e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
   }));
-  z.addEventListener('drop', e => {
-    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  z.addEventListener('drop', async e => {
+    const fs = await _collectDropFiles(e.dataTransfer);
     if (fs.length) lgHandleFiles(fs);
   });
 })();
@@ -4586,8 +4584,8 @@ function renderTeamShow(){
   ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
     e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
   }));
-  z.addEventListener('drop', e => {
-    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  z.addEventListener('drop', async e => {
+    const fs = await _collectDropFiles(e.dataTransfer);
     if (fs.length) tmHandleFiles(fs);
   });
 })();
@@ -4905,8 +4903,8 @@ function renderXmlGacha(){
   ['dragleave','dragend','drop'].forEach(ev => z.addEventListener(ev, e => {
     e.preventDefault(); e.stopPropagation(); z.classList.remove('drag');
   }));
-  z.addEventListener('drop', e => {
-    const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  z.addEventListener('drop', async e => {
+    const fs = await _collectDropFiles(e.dataTransfer);
     if (fs.length) xgHandleFiles(fs);
   });
 })();
@@ -5560,6 +5558,56 @@ function renderFarm(){
     : '');
 }
 
+window._collectDropFiles = async function(dt){
+  const items = dt && dt.items;
+  const out = [];
+  async function collect(entry){
+    if (!entry) return;
+    if (entry.isFile){
+      await new Promise(res => entry.file(f => {
+        if (/\.(xml|zip)$/i.test(f.name || '')) out.push(f);
+        res();
+      }, () => res()));
+    } else if (entry.isDirectory){
+      const rd = entry.createReader();
+      const readAll = () => new Promise(res => rd.readEntries(async ents => {
+        if (!ents || !ents.length){ res(); return; }
+        for (let i = 0; i < ents.length; i++) await collect(ents[i]);
+        await readAll();
+        res();
+      }, () => res()));
+      await readAll();
+    }
+  }
+  if (items && items.length && items[0].webkitGetAsEntry){
+    for (let i = 0; i < items.length; i++){
+      const ent = items[i].webkitGetAsEntry();
+      if (ent) await collect(ent);
+    }
+    return out;
+  }
+  return Array.from((dt && dt.files) || []).filter(f => /\.(xml|zip)$/i.test(f.name || ''));
+};
+
+window.importPathFor = async function(kind, inputId, statusId, loadFn){
+  const inp = document.getElementById(inputId);
+  const st = document.getElementById(statusId);
+  const p = (inp ? inp.value : '').trim();
+  if (!p){ if (st) st.textContent = 'กรุณาวาง Path โฟลเดอร์หรือไฟล์ .zip / .xml ก่อน'; return; }
+  if (st) st.textContent = `กำลังสแกนเจาะลึกทุกซับโฟลเดอร์ + .zip จาก: ${p} ...`;
+  try{
+    const r = await API.post(`/api/${kind}/import_path`, {path: p});
+    if (!r || !r.ok){
+      if (st) st.textContent = `นำเข้าไม่สำเร็จ: ${(r && r.err) || '?'}`;
+      return;
+    }
+    if (st) st.textContent = `✅ นำเข้าจาก Path สำเร็จ ${Number(r.added||0).toLocaleString()} ไฟล์ (ข้าม/เสีย ${r.failed||0})`;
+    if (typeof loadFn === 'function') await loadFn();
+  }catch(e){
+    if (st) st.textContent = `นำเข้าไม่สำเร็จ: ${e}`;
+  }
+};
+
 (function wireReviveAndPvpDrop(){
   [['fm-drop', fmHandleFiles], ['pv-drop', pvHandleFiles], ['rv-drop', rvHandleFiles]].forEach(([id, fn]) => {
     const dz = document.getElementById(id);
@@ -5567,7 +5615,10 @@ function renderFarm(){
     dz.dataset.wired = '1';
     ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
     ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
-    dz.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) fn(e.dataTransfer.files); });
+    dz.addEventListener('drop', async e => {
+      const fs = await window._collectDropFiles(e.dataTransfer);
+      if (fs.length) fn(fs);
+    });
   });
 })();
 

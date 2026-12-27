@@ -3165,7 +3165,7 @@ def _format_login_xml_name(orig_name: str, tickets: int | None, ruby: int | None
     return f"{tk}Tk_{rb}Rb_{clean}"
 
 
-def _login_stage_xml(xml_text: str, filename: str) -> dict:
+def _login_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
@@ -3198,6 +3198,8 @@ def _login_stage_xml(xml_text: str, filename: str) -> dict:
         "elapsed_ms": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     with LOGIN_LOCK:
         try:
             with open(LOGIN_DB, "r", encoding="utf-8") as fh:
@@ -3214,8 +3216,10 @@ def _login_stage_xml(xml_text: str, filename: str) -> dict:
     return rec
 
 
-def _login_extract_zip(raw_bytes: bytes) -> list[tuple[str, str]]:
+def _login_extract_zip(raw_bytes: bytes, _depth: int = 0) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
+    if _depth > 5:
+        return out
     with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
         for info in zf.infolist():
             if info.is_dir():
@@ -3223,14 +3227,132 @@ def _login_extract_zip(raw_bytes: bytes) -> list[tuple[str, str]]:
             fn = info.filename.replace("\\", "/")
             if "/__MACOSX/" in f"/{fn}" or os.path.basename(fn).startswith("._"):
                 continue
-            if not fn.lower().endswith(".xml"):
-                continue
-            try:
-                text = zf.read(info).decode("utf-8", errors="replace")
-            except Exception:
-                continue
-            out.append((os.path.basename(fn), text))
+            low = fn.lower()
+            if low.endswith(".zip"):
+                try:
+                    out.extend(_login_extract_zip(zf.read(info), _depth + 1))
+                except Exception:
+                    continue
+            elif low.endswith(".xml"):
+                try:
+                    text = zf.read(info).decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                out.append((os.path.basename(fn), text))
     return out
+
+
+def _collect_xmls_from_path(raw_path: str) -> list[tuple[str, str, str, bool]]:
+    """Recursively drill through folders (following symlinks) and nested .zip files."""
+    from urllib.parse import unquote
+    parts = [p.strip().strip('"').strip("'") for p in re.split(r"[\r\n;]+", str(raw_path or "")) if p.strip()]
+    resolved: list[str] = []
+    for p in parts:
+        if p.lower().startswith("file:///"):
+            p = unquote(p[8:]).replace("/", os.sep)
+        if not p or not os.path.exists(p):
+            raise FileNotFoundError(f"ไม่พบ Path: {p}")
+        resolved.append(p)
+    if not resolved:
+        raise FileNotFoundError("กรุณาระบุ Path โฟลเดอร์หรือไฟล์ .zip / .xml")
+
+    out: list[tuple[str, str, str, bool]] = []
+    seen_dirs: set[str] = set()
+    for fp in resolved:
+        if os.path.isdir(fp):
+            for dp, dns, fns in os.walk(fp, followlinks=True):
+                real_dp = os.path.realpath(dp)
+                if real_dp in seen_dirs:
+                    dns[:] = []
+                    continue
+                seen_dirs.add(real_dp)
+                dns[:] = sorted(d for d in dns if d not in ("__MACOSX", ".git"))
+                for fn in sorted(fns):
+                    if fn.startswith("._"):
+                        continue
+                    full = os.path.join(dp, fn)
+                    low = fn.lower()
+                    if low.endswith(".xml"):
+                        try:
+                            txt = open(full, "r", encoding="utf-8", errors="replace").read()
+                            out.append((txt, fn, full, True))
+                        except Exception:
+                            pass
+                    elif low.endswith(".zip"):
+                        try:
+                            for zfn, ztxt in _login_extract_zip(open(full, "rb").read()):
+                                out.append((ztxt, zfn, "", False))
+                        except Exception:
+                            pass
+        elif fp.lower().endswith(".zip"):
+            for zfn, ztxt in _login_extract_zip(open(fp, "rb").read()):
+                out.append((ztxt, zfn, "", False))
+        elif fp.lower().endswith(".xml"):
+            out.append((open(fp, "r", encoding="utf-8", errors="replace").read(), os.path.basename(fp), fp, True))
+    return out
+
+
+def _stage_json_batch(items: list[tuple[str, str, str, bool]], stage_fn, db_path: str, lock) -> tuple[int, int]:
+    """Batch-stage many XML items into a JSON-dict DB in a single atomic write."""
+    new_recs: dict[str, dict] = {}
+    ok_n, fail_n = 0, 0
+    for xml_text, filename, _, _ in items:
+        try:
+            rec = stage_fn(xml_text, filename, persist=False)
+            new_recs[rec["id"]] = rec
+            ok_n += 1
+        except Exception:
+            fail_n += 1
+    if new_recs:
+        with lock:
+            try:
+                with open(db_path, "r", encoding="utf-8") as fh:
+                    db = json.load(fh)
+                if not isinstance(db, dict):
+                    db = {}
+            except Exception:
+                db = {}
+            db.update(new_recs)
+            os.makedirs(os.path.dirname(db_path), exist_ok=True)
+            tmp = db_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(db, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, db_path)
+    return ok_n, fail_n
+
+
+def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
+    """Drill into ``raw_path`` and batch-stage all XMLs for the requested tab queue."""
+    items = _collect_xmls_from_path(raw_path)
+    if kind == "check":
+        return _stage_hero_xml_many(items)
+    if kind == "farm":
+        new_recs: dict[str, dict] = {}
+        ok_n, fail_n = 0, 0
+        for xml_text, filename, _, _ in items:
+            try:
+                rec = _farm_stage_xml(xml_text, filename, persist=False)
+                new_recs[rec["id"]] = rec
+                ok_n += 1
+            except Exception:
+                fail_n += 1
+        if new_recs:
+            with FARM_LOCK:
+                db = _farm_load_locked()
+                db.update(new_recs)
+                _farm_write_disk_locked(db)
+        return ok_n, fail_n
+    table = {
+        "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
+        "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
+        "xml_gacha": (_xg_stage_xml, XML_GACHA_DB, XML_GACHA_LOCK),
+        "login_batch": (_login_stage_xml, LOGIN_DB, LOGIN_LOCK),
+        "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
+    }
+    if kind not in table:
+        raise ValueError(f"unknown queue kind: {kind}")
+    st_fn, db_p, lk = table[kind]
+    return _stage_json_batch(items, st_fn, db_p, lk)
 
 
 def _find_tuto_classic_banner(overview_rows, chain, targets):
@@ -3633,7 +3755,7 @@ def _team_db_update(tid: str, patch: dict) -> dict | None:
         return dict(rec)
 
 
-def _team_stage_xml(xml_text: str, filename: str) -> dict:
+def _team_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
@@ -3658,6 +3780,8 @@ def _team_stage_xml(xml_text: str, filename: str) -> dict:
         "elapsed_ms": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     with TEAM_LOCK:
         try:
             with open(TEAM_DB, "r", encoding="utf-8") as fh:
@@ -4039,7 +4163,7 @@ def _xg_db_update(xid: str, patch: dict) -> dict | None:
         return dict(rec)
 
 
-def _xg_stage_xml(xml_text: str, filename: str) -> dict:
+def _xg_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
@@ -4076,6 +4200,8 @@ def _xg_stage_xml(xml_text: str, filename: str) -> dict:
         "elapsed_ms": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     with XML_GACHA_LOCK:
         try:
             with open(XML_GACHA_DB, "r", encoding="utf-8") as fh:
@@ -4858,7 +4984,7 @@ def _farm_pick_team5(owned_units: list[dict], mode: str = "low_first") -> tuple[
     return deck_slots, codes
 
 
-def _farm_stage_xml(xml_text: str, filename: str) -> dict:
+def _farm_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
@@ -4893,6 +5019,8 @@ def _farm_stage_xml(xml_text: str, filename: str) -> dict:
         "elapsed_ms": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     with FARM_LOCK:
         db = _farm_load_locked()
         db[fid] = rec
@@ -9212,29 +9340,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, _json({"ok": False, "err": str(exc)[:300], "filename": filename}))
             return
 
-        if path == "/api/check/import_path":
-            fp = str(body.get("path") or "").strip().strip('"')
-            if not fp or not os.path.exists(fp):
-                self._send(200, _json({"ok": False, "err": f"ไม่พบ Path: {fp}"})); return
+        _IMPORT_PATH_ROUTES = {
+            "/api/check/import_path": "check",
+            "/api/farm/import_path": "farm",
+            "/api/pvp/import_path": "pvp",
+            "/api/revive/import_path": "revive",
+            "/api/xml_gacha/import_path": "xml_gacha",
+            "/api/login_batch/import_path": "login_batch",
+            "/api/team_show/import_path": "team_show",
+        }
+        if path in _IMPORT_PATH_ROUTES:
+            fp = str(body.get("path") or "")
             try:
-                batch_items: list[tuple[str, str, str, bool]] = []
-                if os.path.isdir(fp):
-                    for dp, dns, fns in os.walk(fp):
-                        dns[:] = [d for d in dns if d not in ("_done", "_failed", "_dead_404") and not d.startswith(".")]
-                        for fn in sorted(fns):
-                            full = os.path.join(dp, fn)
-                            if fn.lower().endswith(".xml"):
-                                batch_items.append((open(full, "r", encoding="utf-8", errors="replace").read(), fn, full, True))
-                            elif fn.lower().endswith(".zip"):
-                                for zfn, ztxt in _login_extract_zip(open(full, "rb").read()):
-                                    batch_items.append((ztxt, zfn, "", False))
-                elif fp.lower().endswith(".zip"):
-                    for zfn, ztxt in _login_extract_zip(open(fp, "rb").read()):
-                        batch_items.append((ztxt, zfn, "", False))
-                elif fp.lower().endswith(".xml"):
-                    batch_items.append((open(fp, "r", encoding="utf-8", errors="replace").read(), os.path.basename(fp), fp, True))
-                ok_n, fail_n = _stage_hero_xml_many(batch_items)
+                ok_n, fail_n = _import_path_for_kind(_IMPORT_PATH_ROUTES[path], fp)
                 self._send(200, _json({"ok": True, "added": ok_n, "failed": fail_n}))
+            except FileNotFoundError as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)}))
             except Exception as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)[:300]}))
             return
@@ -9778,7 +9899,7 @@ def _rv_db_update(rid: str, patch: dict, flush: bool = False) -> dict | None:
         return dict(rec)
 
 
-def _rv_stage_xml(xml_text: str, filename: str) -> dict:
+def _rv_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
@@ -9801,6 +9922,8 @@ def _rv_stage_xml(xml_text: str, filename: str) -> dict:
         "ruby": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     db = _rv_db_load()
     db[rid] = rec
     _rv_db_save(db)
@@ -9907,7 +10030,7 @@ def _pvp_db_update(pid: str, patch: dict, flush: bool = False) -> dict | None:
         return dict(rec)
 
 
-def _pvp_stage_xml(xml_text: str, filename: str) -> dict:
+def _pvp_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
     """Store an uploaded _LINE_COCOS_PREF_KEY.xml and queue it for pvp grind."""
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
@@ -9943,6 +10066,8 @@ def _pvp_stage_xml(xml_text: str, filename: str) -> dict:
         "elapsed_ms": 0,
         "error": "",
     }
+    if not persist:
+        return rec
     db = _pvp_db_load()
     db[pid] = rec
     _pvp_db_save(db)
