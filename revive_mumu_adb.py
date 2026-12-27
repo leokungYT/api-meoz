@@ -1,0 +1,534 @@
+# -*- coding: utf-8 -*-
+"""MuMu ADB Auto-Reviver (`REVIVE_MUMU_ADB.bat`).
+
+Watches `mumu-revive-in/` (or staged paths), pushes `_LINE_COCOS_PREF_KEY.xml` to
+every online MuMu emulator in parallel, launches LINE Rangers until `mainstate.png`
+appears (auto-dismissing popups & rotating proxy on network errors, or optionally
+waiting for manual login), then pulls the refreshed `_LINE_COCOS_PREF_KEY.xml`
+back out into `help-xml/<original_filename>.xml`.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import web_app
+from lgrgs_api.client.api import LgrgsApi
+from lgrgs_api.flows import runner
+from src.automation.proxy_bridge import is_enabled as _pb_enabled, rotate_for_device as _pb_rotate
+from src.imaging import ImgSearchADB
+
+ADB_EXE = os.path.join(ROOT, "bin", "adb", "adb.exe")
+if not os.path.isfile(ADB_EXE):
+    ADB_EXE = "adb"
+
+PKG = "com.linecorp.LGRGS"
+ACT = "com.linecorp.LGRGS/.LineRangersAdr"
+PREFS_REMOTE = f"/data/data/{PKG}/shared_prefs/_LINE_COCOS_PREF_KEY.xml"
+MUMU_IN_DIR = os.path.join(ROOT, "mumu-revive-in")
+
+PIC_MAINSTATE = os.path.join(ROOT, "bin", "pic", "mainstate.png")
+PIC_AUTHFAIL = os.path.join(ROOT, "bin", "pic", "authfail.png")
+PIC_APPLE4 = os.path.join(ROOT, "bin", "pic", "apple_th4.png")
+PIC_SALE = os.path.join(ROOT, "bin", "pic", "sale.png")
+PIC_CHECK = os.path.join(ROOT, "bin", "pic", "check.png")
+PIC_UNKNOWN = os.path.join(ROOT, "bin", "pic", "unknow_error.png")
+
+_DISMISS_PICS = (
+    os.path.join(ROOT, "bin", "pic", "ok1.png"),
+    os.path.join(ROOT, "bin", "pic", "accept.png"),
+    os.path.join(ROOT, "bin", "pic", "accept2.png"),
+    os.path.join(ROOT, "bin", "pic", "close_adv.png"),
+    os.path.join(ROOT, "bin", "pic", "X.png"),
+    os.path.join(ROOT, "bin", "pic", "Xdowload.png"),
+    os.path.join(ROOT, "bin", "pic", "DSTD.png"),
+)
+
+_POPUP_TAPS = (
+    (os.path.join(ROOT, "bin", "pic", "apple_th2.png"), (892, 482)),
+    (os.path.join(ROOT, "bin", "pic", "apple.png"), (892, 482)),
+    (os.path.join(ROOT, "bin", "pic", "apple_th3.png"), (478, 406)),
+)
+
+
+def _nowin():
+    if os.name == "nt":
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        return si
+    return None
+
+
+def _adb(serial: Optional[str], args: List[str], timeout: float = 20.0) -> subprocess.CompletedProcess:
+    cmd = [ADB_EXE] + (["-s", serial] if serial else []) + args
+    return subprocess.run(cmd, capture_output=True, timeout=timeout, startupinfo=_nowin())
+
+
+def discover_mumu_devices() -> List[str]:
+    """Find and connect running MuMu 12 ADB devices (`127.0.0.1:16384+`)."""
+    ports: List[int] = []
+    try:
+        out = subprocess.check_output("netstat -an -p tcp", shell=True, text=True, timeout=5, startupinfo=_nowin())
+        for m in re.finditer(r"127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING", out):
+            p = int(m.group(1))
+            if p >= 16384 and (p - 16384) % 32 == 0:
+                ports.append(p)
+    except Exception:
+        pass
+    for p in sorted(set(ports))[:16]:
+        try:
+            _adb(None, ["connect", f"127.0.0.1:{p}"], timeout=3.0)
+        except Exception:
+            pass
+
+    online: List[str] = []
+    try:
+        res = _adb(None, ["devices"], timeout=5.0)
+        txt = res.stdout.decode("utf-8", "replace")
+        for line in txt.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device" and "7555" not in parts[0]:
+                online.append(parts[0])
+    except Exception:
+        pass
+    return online
+
+
+def _screencap_bgr(serial: str) -> Optional[np.ndarray]:
+    """Grab a fast PNG screencap over ADB stdout without writing temp files to sdcard."""
+    try:
+        r = _adb(serial, ["exec-out", "screencap", "-p"], timeout=10.0)
+        if r.returncode != 0 or not r.stdout:
+            return None
+        arr = np.frombuffer(r.stdout, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return img
+    except Exception:
+        return None
+
+
+def _tap(serial: str, x: int, y: int) -> None:
+    try:
+        _adb(serial, ["shell", "input", "tap", str(int(x)), str(int(y))], timeout=5.0)
+    except Exception:
+        pass
+
+
+def _push_xml(serial: str, local_xml: str) -> bool:
+    tmp_remote = "/sdcard/temp_revive_in.xml"
+    r1 = _adb(serial, ["push", local_xml, tmp_remote], timeout=15.0)
+    if r1.returncode != 0:
+        return False
+    r2 = _adb(serial, ["shell", f"su -c 'mkdir -p /data/data/{PKG}/shared_prefs && cp {tmp_remote} {PREFS_REMOTE} && chmod 660 {PREFS_REMOTE}'"], timeout=10.0)
+    return r2.returncode == 0
+
+
+def _pull_xml(serial: str, local_dest: str) -> bool:
+    tmp_remote = "/sdcard/temp_revive_out.xml"
+    r1 = _adb(serial, ["shell", f"su -c 'cp {PREFS_REMOTE} {tmp_remote} && chmod 644 {tmp_remote}'"], timeout=10.0)
+    if r1.returncode != 0:
+        return False
+    r2 = _adb(serial, ["pull", tmp_remote, local_dest], timeout=15.0)
+    if r2.returncode != 0 or not os.path.isfile(local_dest):
+        return False
+    try:
+        root = ET.parse(local_dest).getroot()
+        return root.tag == "map" and len(root) > 0
+    except Exception:
+        return False
+
+
+def _rotate_mumu_proxy(serial: str, reason: str, proxy_pool: List[str], idx_ref: List[int]) -> None:
+    """Rotate MuMu proxy via proxy_bridge (if enabled), ExpressVPN, or plain HTTP proxy fallback."""
+    if _pb_enabled():
+        try:
+            chosen = _pb_rotate(serial, reason=reason, force=True)
+            if chosen:
+                print(f"[{serial}] 🌐 ProxyBridge -> {chosen}", flush=True)
+                return
+        except Exception:
+            pass
+    # Fallback: non-auth host:port proxy via Android global setting
+    plain = [px for px in proxy_pool if "@" not in px and px.startswith("http://")]
+    if plain:
+        pick = plain[idx_ref[0] % len(plain)]
+        idx_ref[0] += 1
+        hp = pick.split("://", 1)[-1].strip("/")
+        try:
+            _adb(serial, ["shell", "settings", "put", "global", "http_proxy", hp], timeout=5.0)
+            print(f"[{serial}] 🌐 ADB http_proxy -> {hp}", flush=True)
+            return
+        except Exception:
+            pass
+    if web_app.VPN_CLI:
+        web_app._rotate_ip(f"mumu_revive:{serial}:{reason}")
+
+
+def _verify_api_snapshot(xml_path: str, proxy_bal) -> Tuple[str, int, int]:
+    """Quick HTTP `/home` check after MuMu login to read rsn/level/ruby (auto-swapping proxies on net errors)."""
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = web_app._parse_pref_xml(fh.read())
+    if not parsed:
+        return "", 0, 0
+    px = proxy_bal.acquire() if proxy_bal is not None else None
+    try:
+        max_try = 4 if proxy_bal is not None else 1
+        for att in range(max_try):
+            try:
+                api = LgrgsApi(proxy=px, timeout=12.0, retries=0 if proxy_bal else 1)
+                api.load_cookies({"LF_AC": parsed["LF_AC"], "guestCookie": parsed["LF_AC"], "udid": parsed["udid"]})
+                home = api.call("GET", "/home")
+                pl = (home or {}).get("player") or {}
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                return str(pl.get("rsn") or ""), int(pl.get("level") or 0), web_app._extract_ruby_balance(home or {})
+            except Exception as exc:
+                if proxy_bal is not None and att < max_try - 1 and (web_app._is_ipban(exc) or web_app._is_transient(exc)):
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                return "", 0, 0
+    finally:
+        if proxy_bal is not None and px:
+            proxy_bal.release(px)
+    return "", 0, 0
+
+
+def _move_unique(src: str, dest_dir: str) -> None:
+    os.makedirs(dest_dir, exist_ok=True)
+    base = os.path.basename(src)
+    dst = os.path.join(dest_dir, base)
+    if os.path.exists(dst):
+        stem, ext = os.path.splitext(base)
+        dst = os.path.join(dest_dir, f"{stem}_{int(time.time())}{ext}")
+    try:
+        shutil.move(src, dst)
+    except OSError:
+        pass
+
+
+def _process_one_on_mumu(
+    serial: str,
+    item_path: str,
+    orig_name: str,
+    *,
+    wait_sec: int,
+    wait_manual: bool,
+    proxy_pool: List[str],
+    proxy_bal,
+    proxy_idx: List[int],
+    save_lock: threading.Lock,
+) -> Tuple[bool, str]:
+    """Push one XML to MuMu, enter game until lobby (`mainstate`), pull fresh XML to `help-xml/`."""
+    short = orig_name[:34]
+    print(f"[{serial}] ▶ เข้าเกม: {short}", flush=True)
+    _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
+    _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx)
+
+    if not _push_xml(serial, item_path):
+        return False, "adb push/su shared_prefs ไม่สำเร็จ"
+
+    _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+    deadline = time.time() + max(30, int(wait_sec))
+    net_swaps = 0
+    auth_fails = 0
+    entered_lobby = False
+    recheck_launched = False
+
+    while time.time() < deadline:
+        img = _screencap_bgr(serial)
+        if img is None:
+            time.sleep(1.5)
+            continue
+
+        if os.path.isfile(PIC_MAINSTATE) and ImgSearchADB(img, PIC_MAINSTATE, 0.85):
+            entered_lobby = True
+            break
+
+        if os.path.isfile(PIC_SALE) and ImgSearchADB(img, PIC_SALE, 0.88):
+            _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+            time.sleep(1.0)
+            _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+            continue
+
+        # Network / auth error detection
+        is_auth = (os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(img, PIC_AUTHFAIL, 0.85)) or (
+            os.path.isfile(PIC_APPLE4) and ImgSearchADB(img, PIC_APPLE4, 0.85)
+        )
+        is_net = (os.path.isfile(PIC_UNKNOWN) and ImgSearchADB(img, PIC_UNKNOWN, 0.85)) or (
+            os.path.isfile(PIC_CHECK) and ImgSearchADB(img, PIC_CHECK, 0.85)
+        )
+
+        if is_auth:
+            auth_fails += 1
+            if wait_manual:
+                if auth_fails == 1:
+                    print(f"[{serial}] ⚠️ {short}: เจอหน้า authfail/401 — กำลังรอให้กดล็อกอินเองบนจอ MuMu...", flush=True)
+                time.sleep(2.0)
+                continue
+            if net_swaps < 1 and proxy_pool:
+                net_swaps += 1
+                _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx)
+                pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.85)
+                if pos:
+                    _tap(serial, pos[0][0], pos[0][1])
+                else:
+                    _tap(serial, 474, 358)
+                time.sleep(2.0)
+                continue
+            if auth_fails >= 3:
+                return False, "MuMu แจ้ง authfail (session 401 บนเครื่อง)"
+
+        if is_net and net_swaps < 3:
+            net_swaps += 1
+            print(f"[{serial}] 🔄 {short}: เจอปัญหาเน็ต — สลับ Proxy แล้วกดลองใหม่ ({net_swaps}/3)", flush=True)
+            _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx)
+            for p_net in (PIC_CHECK, PIC_UNKNOWN):
+                pos = ImgSearchADB(img, p_net, 0.85) if os.path.isfile(p_net) else []
+                if pos:
+                    _tap(serial, pos[0][0], pos[0][1])
+                    break
+            time.sleep(2.0)
+            continue
+
+        # Dismiss normal popups / TOS / download dialog
+        clicked = False
+        for pic_p, xy in _POPUP_TAPS:
+            if os.path.isfile(pic_p) and ImgSearchADB(img, pic_p, 0.85):
+                _tap(serial, xy[0], xy[1])
+                clicked = True
+                break
+        if not clicked:
+            for pic_p in _DISMISS_PICS:
+                if os.path.isfile(pic_p):
+                    pos = ImgSearchADB(img, pic_p, 0.85)
+                    if pos:
+                        _tap(serial, pos[0][0], pos[0][1])
+                        clicked = True
+                        break
+
+        # Relaunch if app dropped to Android launcher
+        if not clicked and not recheck_launched:
+            try:
+                f_res = _adb(serial, ["shell", "dumpsys window | grep mCurrentFocus"], timeout=5.0)
+                ftxt = f_res.stdout.decode("utf-8", "replace").lower()
+                if "launcher" in ftxt:
+                    recheck_launched = True
+                    _adb(serial, ["shell", f"am start -n {ACT}"], timeout=8.0)
+            except Exception:
+                pass
+
+        time.sleep(1.8)
+
+    if not entered_lobby:
+        _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+        return False, f"เข้าหน้าหลักไม่ทันภายใน {wait_sec}s"
+
+    # Give game 1.5s to flush new LF_AC into SharedPreferences, then force-stop & pull
+    time.sleep(1.5)
+    _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
+    time.sleep(0.5)
+
+    fd, tmp_pulled = tempfile.mkstemp(prefix="mumu_out_", suffix=".xml")
+    os.close(fd)
+    try:
+        if not _pull_xml(serial, tmp_pulled):
+            return False, "adb pull _LINE_COCOS_PREF_KEY.xml หลังเข้าเกมไม่สำเร็จ"
+        parsed = web_app._parse_pref_xml(open(tmp_pulled, encoding="utf-8", errors="replace").read())
+        if not parsed:
+            return False, "ไฟล์ที่ดึงออกมาอ่าน LF_AC / UDID ไม่ได้"
+        rsn, lv, rb = _verify_api_snapshot(tmp_pulled, proxy_bal)
+        with save_lock:
+            dest = web_app._save_help_xml_copy(tmp_pulled, orig_name, parsed["udid"], xid=f"mumu_{int(time.time())}")
+        info_txt = f" · {rsn} LV{lv} · 💎 {rb} Rb" if rsn else ""
+        return True, f"เก็บเข้า help-xml/{os.path.basename(dest)}{info_txt}"
+    finally:
+        if os.path.isfile(tmp_pulled):
+            try:
+                os.remove(tmp_pulled)
+            except OSError:
+                pass
+
+
+def _stage_into_in_dir(paths: List[str]) -> int:
+    """Copy or extract user-dropped `.xml`/`.zip`/folder items into `mumu-revive-in/` preserving names."""
+    os.makedirs(MUMU_IN_DIR, exist_ok=True)
+    added = 0
+    for raw_p in paths:
+        p = os.path.abspath(raw_p.strip().strip('"'))
+        if not os.path.exists(p) or os.path.abspath(p) == os.path.abspath(MUMU_IN_DIR):
+            continue
+        if os.path.isdir(p):
+            for dp, dns, fns in os.walk(p):
+                dns[:] = [d for d in dns if d not in ("_done", "_failed")]
+                for fn in sorted(fns):
+                    fp = os.path.join(dp, fn)
+                    if fn.lower().endswith(".xml"):
+                        shutil.copy2(fp, os.path.join(MUMU_IN_DIR, fn))
+                        added += 1
+                    elif fn.lower().endswith(".zip"):
+                        added += _extract_zip_to_in(fp)
+        elif p.lower().endswith(".zip"):
+            added += _extract_zip_to_in(p)
+        elif p.lower().endswith(".xml"):
+            shutil.copy2(p, os.path.join(MUMU_IN_DIR, os.path.basename(p)))
+            added += 1
+    return added
+
+
+def _extract_zip_to_in(zip_path: str) -> int:
+    added = 0
+    with open(zip_path, "rb") as fh:
+        for fn, txt in web_app._login_extract_zip(fh.read()):
+            dest = os.path.join(MUMU_IN_DIR, os.path.basename(fn))
+            with open(dest, "w", encoding="utf-8") as out_f:
+                out_f.write(txt)
+            added += 1
+    return added
+
+
+def run_mumu_watch(
+    inputs: List[str],
+    *,
+    watch: bool = True,
+    wait_sec: int = 120,
+    wait_manual: bool = False,
+    use_proxy: bool = True,
+) -> Tuple[int, int]:
+    os.makedirs(MUMU_IN_DIR, exist_ok=True)
+    os.makedirs(web_app.HELP_XML_DIR, exist_ok=True)
+    if inputs:
+        staged = _stage_into_in_dir(inputs)
+        print(f"[STAGE] นำเข้า {staged} ไฟล์ลง {MUMU_IN_DIR}", flush=True)
+
+    devices = discover_mumu_devices()
+    if not devices:
+        print("[!] ไม่พบจอ MuMu ADB ที่เปิดอยู่! กรุณาเปิด MuMu แล้วลองใหม่ (port 16384+)", flush=True)
+        return 0, 0
+
+    proxy_pool: List[str] = []
+    if use_proxy:
+        src_path, _kind = web_app._resolve_proxy_source()
+        if src_path and os.path.isfile(src_path):
+            proxy_pool = runner.load_proxy_pool(src_path)
+    proxy_bal = web_app._ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=max(10, len(devices))) if proxy_pool else None
+
+    print(
+        f"=== MuMu ADB REVIVER: {len(devices)} จอ ({', '.join(devices)}) | "
+        f"Watch: {MUMU_IN_DIR} -> {web_app.HELP_XML_DIR} | Proxy: {len(proxy_pool)} ===",
+        flush=True,
+    )
+
+    q: queue.Queue[str] = queue.Queue()
+    claimed: set[str] = set()
+    claim_lock = threading.Lock()
+    save_lock = threading.Lock()
+    stop_ev = threading.Event()
+    stats = {"ok": 0, "fail": 0}
+    report_lines: List[str] = []
+    proxy_idx = [0]
+
+    def _scan_queue() -> int:
+        n = 0
+        for fn in sorted(os.listdir(MUMU_IN_DIR)):
+            fp = os.path.join(MUMU_IN_DIR, fn)
+            if not os.path.isfile(fp) or not fn.lower().endswith(".xml"):
+                continue
+            with claim_lock:
+                if fp not in claimed:
+                    claimed.add(fp)
+                    q.put(fp)
+                    n += 1
+        return n
+
+    _scan_queue()
+
+    def _dev_worker(serial: str) -> None:
+        while not stop_ev.is_set():
+            try:
+                fp = q.get(timeout=1.5)
+            except queue.Empty:
+                if not watch:
+                    return
+                continue
+            orig_name = os.path.basename(fp)
+            ok, msg = _process_one_on_mumu(
+                serial, fp, orig_name,
+                wait_sec=wait_sec, wait_manual=wait_manual,
+                proxy_pool=proxy_pool, proxy_bal=proxy_bal, proxy_idx=proxy_idx,
+                save_lock=save_lock,
+            )
+            with save_lock:
+                if ok:
+                    stats["ok"] += 1
+                    _move_unique(fp, os.path.join(MUMU_IN_DIR, "_done"))
+                    report_lines.append(f"[OK] {orig_name} | {msg}")
+                    print(f"[{serial}] ✅ {orig_name}: {msg}", flush=True)
+                else:
+                    stats["fail"] += 1
+                    _move_unique(fp, os.path.join(MUMU_IN_DIR, "_failed"))
+                    report_lines.append(f"[FAIL] {orig_name} | {msg}")
+                    print(f"[{serial}] ❌ {orig_name}: {msg}", flush=True)
+                rep_path = os.path.join(web_app.HELP_XML_DIR, "_mumu_revive_report.txt")
+                with open(rep_path, "w", encoding="utf-8") as rf:
+                    rf.write(f"MuMu Revive Report: OK={stats['ok']}, FAIL={stats['fail']}\n" + ("=" * 60) + "\n")
+                    rf.write("\n".join(report_lines) + "\n")
+
+    workers = [threading.Thread(target=_dev_worker, args=(d,), daemon=True) for d in devices]
+    for w in workers:
+        w.start()
+
+    try:
+        if watch:
+            print(f"[WATCH] กำลังเฝ้าโฟลเดอร์ {MUMU_IN_DIR} (โยน .xml เพิ่มได้ตลอด · กด Ctrl+C เพื่อหยุด)", flush=True)
+            while not stop_ev.is_set():
+                added = _scan_queue()
+                if added:
+                    print(f"[WATCH] พบไฟล์ใหม่ +{added} ไฟล์ เข้าคิว MuMu แล้ว", flush=True)
+                time.sleep(2.0)
+        else:
+            for w in workers:
+                w.join()
+    except KeyboardInterrupt:
+        print("\n[STOP] หยุดเฝ้าโฟลเดอร์แล้ว", flush=True)
+        stop_ev.set()
+
+    return stats["ok"], stats["fail"]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Push XML to MuMu, enter LINE Rangers, pull fresh XML to help-xml/")
+    ap.add_argument("inputs", nargs="*", help="Optional files/folders/ZIPs to copy into mumu-revive-in/")
+    ap.add_argument("--once", action="store_true", help="Exit after current queue finishes instead of watching continuously")
+    ap.add_argument("--wait-sec", type=int, default=120, help="Seconds to wait for mainstate per account")
+    ap.add_argument("--wait-manual", action="store_true", help="On authfail/401 wait on MuMu screen so you can log in manually")
+    ap.add_argument("--no-proxy", action="store_true", help="Disable proxy rotation")
+    args = ap.parse_args()
+    run_mumu_watch(
+        list(args.inputs),
+        watch=not args.once,
+        wait_sec=args.wait_sec,
+        wait_manual=args.wait_manual,
+        use_proxy=not args.no_proxy,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
