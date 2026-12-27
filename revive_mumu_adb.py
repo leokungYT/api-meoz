@@ -10,6 +10,7 @@ back out into `help-xml/<original_filename>.xml`.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import queue
 import re
@@ -21,6 +22,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import cv2
 import numpy as np
@@ -32,6 +34,8 @@ if ROOT not in sys.path:
 import web_app
 from lgrgs_api.client.api import LgrgsApi
 from lgrgs_api.flows import runner
+from src import config as src_cfg
+from src.automation import proxy_bridge as _pb
 from src.automation.proxy_bridge import is_enabled as _pb_enabled, rotate_for_device as _pb_rotate
 from src.imaging import ImgSearchADB
 
@@ -204,6 +208,133 @@ def build_webshare_backbone_lines(
     ips = resolve_webshare_backbone_ips()
     uq, pq = _q(u, safe="-._~"), _q(p, safe="-._~")
     return [f"http://{uq}-{i}:{pq}@{ips[(i - st) % len(ips)]}:{use_port}" for i in range(st, st + cnt)]
+
+
+def login_cfg_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(src_cfg.PROXY_LIST_PATH)), "mumu_login_config.json")
+
+
+def default_login_cfg() -> dict:
+    cfg = {
+        "direct_game_only": False,
+        "username": "",
+        "password": "",
+        "ip_start": 1,
+        "ip_count": 1000,
+        "ws_port": 0,
+        "api_key": "",
+        "custom_text": "",
+        "black_screen_timeout": 8,
+        "wait_sec": 120,
+        "max_net_swaps": 5,
+        "claim_7day": False,
+        "wait_manual": False,
+    }
+    lgr_cfg = os.path.join(os.path.dirname(ROOT), "LGR", "configmain.json")
+    if os.path.isfile(lgr_cfg):
+        try:
+            with open(lgr_cfg, "r", encoding="utf-8", errors="replace") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                cfg["username"] = clean_webshare_base_user(d.get("webshare_username") or "")
+                cfg["password"] = str(d.get("webshare_password") or "").strip()
+                cfg["ip_start"] = max(1, int(d.get("webshare_ip_start") or 1))
+                cfg["ip_count"] = max(1, min(5000, int(d.get("webshare_ip_count") or 1000)))
+                cfg["black_screen_timeout"] = max(0, int(d.get("black_screen_timeout") or 8))
+                cfg["claim_7day"] = bool(int(d.get("7day") or 0))
+        except Exception:
+            pass
+    return cfg
+
+
+def load_mumu_login_config() -> dict:
+    p = login_cfg_path()
+    base = default_login_cfg()
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                base.update(d)
+        except Exception:
+            pass
+    return base
+
+
+def save_mumu_login_config(updates: dict) -> dict:
+    cur = load_mumu_login_config()
+    cur.update(updates)
+    p = login_cfg_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(cur, fh, ensure_ascii=False, indent=2)
+    return cur
+
+
+def build_proxy_pool_text(
+    custom_text: str,
+    username: str,
+    password: str,
+    ip_start: int = 1,
+    ip_count: int = 1000,
+    ws_port: int = 0,
+) -> Tuple[str, str, str, int]:
+    """Build Webshare Backbone lines (`user-1..N`) or normalize user-supplied `custom_text`."""
+    u = clean_webshare_base_user(username)
+    pw = (password or "").strip()
+    raw_lines = [
+        ln.strip() for ln in (custom_text or "").splitlines()
+        if ln.strip() and not ln.strip().startswith(("#", ";"))
+    ]
+    parsed_pairs = [(ln, _pb.parse_proxy_line(ln)) for ln in raw_lines]
+    valid_pairs = [(ln, sp) for ln, sp in parsed_pairs if sp is not None]
+
+    if valid_pairs:
+        out_lines: List[str] = []
+        uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
+        for idx, (ln, spec) in enumerate(valid_pairs):
+            if not spec.user and u and pw:
+                user_part = f"{uq}-{max(1, int(ip_start or 1)) + idx}" if "webshare.io" in spec.host.lower() else uq
+                out_lines.append(f"{spec.scheme}://{user_part}:{pq}@{spec.host}:{spec.port}")
+            else:
+                out_lines.append(ln)
+        return ("\n".join(out_lines) + "\n"), u, pw, len(out_lines)
+
+    if u and pw:
+        bb_lines = build_webshare_backbone_lines(
+            u, pw, ip_start=ip_start, ip_count=ip_count, port=ws_port
+        )
+        return ("\n".join(bb_lines) + ("\n" if bb_lines else "")), u, pw, len(bb_lines)
+
+    return "", u, pw, 0
+
+
+def sync_backbone_proxy_file() -> None:
+    """Replace stale single `p.webshare.io:80` or empty `proxy.txt` with full Webshare Backbone pool."""
+    try:
+        lc = load_mumu_login_config()
+        if lc.get("direct_game_only") or lc.get("custom_text") or not (lc.get("username") and lc.get("password")):
+            return
+        cur_txt = ""
+        try:
+            with open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace") as fh:
+                cur_txt = fh.read()
+        except OSError:
+            pass
+        cur_specs = _pb.parse_proxy_list(cur_txt)
+        is_stale_single = len(cur_specs) <= 1 and (
+            not cur_specs or ("webshare.io" in cur_specs[0].host.lower() and not re.search(r"-\d+$", cur_specs[0].user))
+        )
+        if is_stale_single:
+            norm_text, _, _, cnt = build_proxy_pool_text(
+                "", lc["username"], lc["password"],
+                int(lc.get("ip_start") or 1), int(lc.get("ip_count") or 1000), int(lc.get("ws_port") or 0),
+            )
+            if cnt > 0:
+                _pb.save_proxy_settings({"enabled": "1"}, proxy_list_text=norm_text)
+                print(f"[Webshare] Auto-built {cnt} Backbone proxies into proxy.txt", flush=True)
+    except Exception:
+        pass
 
 
 def _nowin():
@@ -736,16 +867,30 @@ def run_mumu_watch(
         print("[!] ไม่พบจอ MuMu ADB ที่เปิดอยู่! กรุณาเปิด MuMu แล้วลองใหม่ (port 16384+)", flush=True)
         return 0, 0
 
+    lc = load_mumu_login_config()
+    sync_backbone_proxy_file()
+    eff_wait_sec = max(30, int(wait_sec or lc.get("wait_sec") or 120))
+    eff_wait_manual = bool(wait_manual or lc.get("wait_manual", False))
+    black_timeout = max(0, int(lc.get("black_screen_timeout") if "black_screen_timeout" in lc else 8))
+    max_swaps = max(1, int(lc.get("max_net_swaps") or 5))
+    claim_7day = bool(lc.get("claim_7day", False))
+    direct_only = (not use_proxy) or bool(lc.get("direct_game_only", False))
+
     proxy_pool: List[str] = []
-    if use_proxy:
-        src_path, _kind = web_app._resolve_proxy_source()
-        if src_path and os.path.isfile(src_path):
-            proxy_pool = runner.load_proxy_pool(src_path)
+    if not direct_only:
+        _pb.save_proxy_settings({"enabled": "1"})
+        _pb.start_proxy_watchdog(interval=15)
+        if os.path.isfile(src_cfg.PROXY_LIST_PATH):
+            proxy_pool = runner.load_proxy_pool(src_cfg.PROXY_LIST_PATH)
+    else:
+        _pb.get_proxy_manager().disable_all("cli direct mode")
+        for s in devices:
+            _clear_mumu_proxy(s)
     proxy_bal = web_app._ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=max(10, len(devices))) if proxy_pool else None
 
     print(
-        f"=== MuMu ADB REVIVER: {len(devices)} จอ ({', '.join(devices)}) | "
-        f"Watch: {MUMU_IN_DIR} -> {web_app.HELP_XML_DIR} | Proxy: {len(proxy_pool)} ===",
+        f"=== MuMu ADB REVIVER (Web Config): {len(devices)} จอ ({', '.join(devices)}) | "
+        f"Proxy: {len(proxy_pool)} ({lc.get('username') or 'custom'}) | จอดำ: {black_timeout}s | 7day: {claim_7day} ===",
         flush=True,
     )
 
@@ -784,9 +929,11 @@ def run_mumu_watch(
             orig_name = os.path.basename(fp)
             ok, msg = _process_one_on_mumu(
                 serial, fp, orig_name,
-                wait_sec=wait_sec, wait_manual=wait_manual,
+                wait_sec=eff_wait_sec, wait_manual=eff_wait_manual,
                 proxy_pool=proxy_pool, proxy_bal=proxy_bal, proxy_idx=proxy_idx,
                 save_lock=save_lock,
+                black_screen_timeout=black_timeout, max_net_swaps=max_swaps,
+                claim_7day=claim_7day, direct_only=direct_only,
             )
             with save_lock:
                 if ok:

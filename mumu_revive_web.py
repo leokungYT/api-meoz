@@ -56,106 +56,11 @@ def _log(msg: str) -> None:
         pass
 
 
-def _login_cfg_path() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(src_cfg.PROXY_LIST_PATH)), "mumu_login_config.json")
-
-
-def _default_login_cfg() -> dict:
-    cfg = {
-        "direct_game_only": False,
-        "username": "",
-        "password": "",
-        "ip_start": 1,
-        "ip_count": 1000,
-        "ws_port": 0,  # 0 = auto (3128 -> 9999 -> 80)
-        "api_key": "",
-        "custom_text": "",
-        "black_screen_timeout": 8,
-        "wait_sec": 120,
-        "max_net_swaps": 5,
-        "claim_7day": False,
-        "wait_manual": False,
-    }
-    # If running alongside user's sibling LGR folder and no config saved yet, seed initial Webshare/login settings
-    lgr_cfg = os.path.join(os.path.dirname(ROOT), "LGR", "configmain.json")
-    if os.path.isfile(lgr_cfg):
-        try:
-            with open(lgr_cfg, "r", encoding="utf-8", errors="replace") as fh:
-                d = json.load(fh)
-            if isinstance(d, dict):
-                cfg["username"] = mumu.clean_webshare_base_user(d.get("webshare_username") or "")
-                cfg["password"] = str(d.get("webshare_password") or "").strip()
-                cfg["ip_start"] = max(1, int(d.get("webshare_ip_start") or 1))
-                cfg["ip_count"] = max(1, min(5000, int(d.get("webshare_ip_count") or 1000)))
-                cfg["black_screen_timeout"] = max(0, int(d.get("black_screen_timeout") or 8))
-                cfg["claim_7day"] = bool(int(d.get("7day") or 0))
-        except Exception:
-            pass
-    return cfg
-
-
-def _load_login_cfg() -> dict:
-    p = _login_cfg_path()
-    base = _default_login_cfg()
-    if os.path.isfile(p):
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-            if isinstance(d, dict):
-                base.update(d)
-        except Exception:
-            pass
-    return base
-
-
-def _save_login_cfg(updates: dict) -> dict:
-    cur = _load_login_cfg()
-    cur.update(updates)
-    p = _login_cfg_path()
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as fh:
-        json.dump(cur, fh, ensure_ascii=False, indent=2)
-    return cur
-
-
-def _build_proxy_pool_text(
-    custom_text: str,
-    username: str,
-    password: str,
-    ip_start: int = 1,
-    ip_count: int = 1000,
-    ws_port: int = 0,
-) -> Tuple[str, str, str, int]:
-    """Build Webshare Backbone lines (`user-1..N`) or normalize user-supplied `custom_text`."""
-    u = mumu.clean_webshare_base_user(username)
-    pw = (password or "").strip()
-    raw_lines = [
-        ln.strip() for ln in (custom_text or "").splitlines()
-        if ln.strip() and not ln.strip().startswith(("#", ";"))
-    ]
-    # Drop old junk plaintext user/pass lines if pasted without host:port
-    parsed_pairs = [(ln, proxy_bridge.parse_proxy_line(ln)) for ln in raw_lines]
-    valid_pairs = [(ln, sp) for ln, sp in parsed_pairs if sp is not None]
-
-    if valid_pairs:
-        out_lines: List[str] = []
-        uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
-        for idx, (ln, spec) in enumerate(valid_pairs):
-            if not spec.user and u and pw:
-                # Webshare backbone host gets -i suffix; static IPs keep base user
-                user_part = f"{uq}-{max(1, int(ip_start or 1)) + idx}" if "webshare.io" in spec.host.lower() else uq
-                out_lines.append(f"{spec.scheme}://{user_part}:{pq}@{spec.host}:{spec.port}")
-            else:
-                out_lines.append(ln)
-        return ("\n".join(out_lines) + "\n"), u, pw, len(out_lines)
-
-    if u and pw:
-        bb_lines = mumu.build_webshare_backbone_lines(
-            u, pw, ip_start=ip_start, ip_count=ip_count, port=ws_port
-        )
-        return ("\n".join(bb_lines) + ("\n" if bb_lines else "")), u, pw, len(bb_lines)
-
-    return "", u, pw, 0
+_default_login_cfg = mumu.default_login_cfg
+_load_login_cfg = mumu.load_mumu_login_config
+_save_login_cfg = mumu.save_mumu_login_config
+_build_proxy_pool_text = mumu.build_proxy_pool_text
+_sync_backbone_on_boot = mumu.sync_backbone_proxy_file
 
 
 def _read_proxy_state() -> dict:
@@ -906,9 +811,8 @@ class Handler(BaseHTTPRequestHandler):
             px_state = _read_proxy_state()
             px_pool = []
             if px_state["enabled"] and not direct_only:
-                src_p, _ = web_app._resolve_proxy_source()
-                if src_p and os.path.isfile(src_p):
-                    px_pool = runner.load_proxy_pool(src_p)
+                if os.path.isfile(src_cfg.PROXY_LIST_PATH):
+                    px_pool = runner.load_proxy_pool(src_cfg.PROXY_LIST_PATH)
                 if not px_pool:
                     _log("⚠️ เปิดใช้ Proxy อยู่แต่ยังไม่มี Proxy ในรายการ — จะล้าง Proxy บน MuMu แล้วเข้าตรง")
             else:
@@ -986,34 +890,6 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(404, b"not found", "text/plain")
-
-
-def _sync_backbone_on_boot() -> None:
-    """Replace stale single `p.webshare.io:80` or empty `proxy.txt` with full Webshare Backbone pool."""
-    try:
-        lc = _load_login_cfg()
-        if lc.get("direct_game_only") or lc.get("custom_text") or not (lc.get("username") and lc.get("password")):
-            return
-        cur_txt = ""
-        try:
-            with open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace") as fh:
-                cur_txt = fh.read()
-        except OSError:
-            pass
-        cur_specs = proxy_bridge.parse_proxy_list(cur_txt)
-        is_stale_single = len(cur_specs) <= 1 and (
-            not cur_specs or ("webshare.io" in cur_specs[0].host.lower() and not re.search(r"-\d+$", cur_specs[0].user))
-        )
-        if is_stale_single:
-            norm_text, _, _, cnt = _build_proxy_pool_text(
-                "", lc["username"], lc["password"],
-                int(lc.get("ip_start") or 1), int(lc.get("ip_count") or 1000), int(lc.get("ws_port") or 0),
-            )
-            if cnt > 0:
-                proxy_bridge.save_proxy_settings({"enabled": "1"}, proxy_list_text=norm_text)
-                print(f"[Webshare] Auto-built {cnt} Backbone proxies into proxy.txt", flush=True)
-    except Exception:
-        pass
 
 
 def main() -> int:
