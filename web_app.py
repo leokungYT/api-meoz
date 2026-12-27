@@ -360,6 +360,7 @@ HIT_DIR = os.path.join(ACCOUNTS_DIR, "HIT")
 NORAND_DIR = os.path.join(ACCOUNTS_DIR, "NORANDOM")
 CHECKED_DIR = os.path.join(ACCOUNTS_DIR, "CHECKED")
 CHECKED_DB = os.path.join(CHECKED_DIR, "_db.json")
+CHECKED_LOCK = threading.Lock()
 LOGIN_DIR = os.path.join(ACCOUNTS_DIR, "LOGIN_BATCH")
 LOGIN_DB = os.path.join(LOGIN_DIR, "_db.json")
 TEAM_DIR = os.path.join(ACCOUNTS_DIR, "TEAM_SHOW")
@@ -2728,18 +2729,20 @@ def _parse_pref_xml(text: str):
     return {"udid": udid, "LF_AC": lf, "nation": nation}
 
 def _checked_db_load():
-    try:
-        with open(CHECKED_DB, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    with CHECKED_LOCK:
+        try:
+            with open(CHECKED_DB, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
 
 def _checked_db_save(db):
-    os.makedirs(CHECKED_DIR, exist_ok=True)
-    tmp = CHECKED_DB + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, CHECKED_DB)
+    with CHECKED_LOCK:
+        os.makedirs(CHECKED_DIR, exist_ok=True)
+        tmp = CHECKED_DB + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(db, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CHECKED_DB)
 
 def _match_hits(codes, targets):
     """targets: list[str] (substring-insensitive match on unit codes)."""
@@ -2754,33 +2757,36 @@ def _match_hits(codes, targets):
                 break
     return hits
 
-def _account_units(name: str, directory: str = None):
-    """Login + /home + /collection -> (codes_all, team_slots, snapshot).
-
-    An XML export carries the permanent ``guestCookie`` only. On ``/login`` the
-    server may still 401 because it also wants a live ``cc`` from the Trident
-    refresh token, which the XML does not store. Workaround: first try to use
-    LF_AC as a live session cookie against ``/home`` directly (works when the
-    XML is freshish). Only if that 401s do we fall back to ``/login``.
-    """
-    from lgrgs_api.client.api import LgrgsApi, ApiError
+def _account_units(
+    name: str,
+    directory: str = None,
+    proxy: str | None = None,
+    xml_path: str = "",
+    nation: str = "TH",
+    lock=None,
+):
+    """Login/revive (with Trident + cc+guestCookie fallback) + /home + /collection -> (codes_all, team_slots, snapshot)."""
+    from lgrgs_api.client.api import LgrgsApi
     acc = store.load(name, directory or store.DEFAULT_DIR)
     if acc is None: raise FileNotFoundError(name)
-    api = LgrgsApi()
+    api = LgrgsApi(proxy=proxy, timeout=(15.0 if proxy else 30.0), retries=(0 if proxy else 2))
     api.load_cookies(acc.cookies)
     lr = None
-    try:
-        lr = api.login()
-    except ApiError as exc:
-        # 401 at /login on a stale guestCookie — try reading /home directly
-        if str(exc.code) not in ("401", "403"): raise
-    # refresh cookies (LF_AC rotated on success)
+    udid = str(acc.device_id or acc.cookies.get("udid") or "").strip()
+    orig_lf = str(acc.cookies.get("LF_AC") or acc.cookies.get("guestCookie") or "").strip()
+    home, new_lf = _login_or_revive_xml(
+        api, udid, orig_lf, nation=nation or "TH", proxy=proxy, xml_path=xml_path, lock=lock
+    )
+    lr = api.login_result
+    # refresh cookies (LF_AC rotated/revived on success)
     try:
         for k, v in api.dump_cookies().items():
             if k in store.KEEP_COOKIES: acc.cookies[k] = v
+        if new_lf:
+            acc.cookies["LF_AC"] = new_lf
+            acc.cookies["guestCookie"] = new_lf
         store.save(acc, directory or store.DEFAULT_DIR)
     except Exception: pass
-    home = api.call("GET", "/home")
     seen = set(); codes = []; team = []
     teams = (home or {}).get("playerUnitTeams") or {}
     if isinstance(teams, dict):
@@ -2838,7 +2844,8 @@ def _account_units(name: str, directory: str = None):
         snap = {
             "user_key": _s(player.get("userKey")), "mid": _s(player.get("mid")),
             "rsn": _s(player.get("rsn")), "level": _n(player.get("level")),
-            "ruby": _n(player.get("ruby")), "coin": _n(player.get("coin")),
+            "ruby": max(_n(player.get("ruby")), _n(_extract_ruby_balance(home or {}))),
+            "coin": _n(player.get("coin")),
             "guild": "", "last_stage": _s(player.get("lastStageCode")),
             "tickets": tickets,
         }
@@ -2867,8 +2874,8 @@ def _stage_hero_xml(xml_text: str, filename: str):
     db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
     return rec
 
-def _run_pending_check(cid: str, targets):
-    """Process one pending db row: login + enumerate + match. Updates db."""
+def _run_pending_check(cid: str, targets, proxy_bal=None):
+    """Process one pending db row: login/revive + enumerate + match. Updates db."""
     db = _checked_db_load(); rec = db.get(cid)
     if not rec: raise ValueError("no such id")
     # build & save Account (only if not already present)
@@ -2888,23 +2895,46 @@ def _run_pending_check(cid: str, targets):
                       cookies={"LF_AC": lf, "guestCookie": lf, "udid": rec["udid"]},
                       device_id=rec["udid"], user_type="GUEST")
         store.save(acc, CHECKED_DIR)
-    # login + enumerate with VPN retry
-    for attempt in range(4):
+    px = proxy_bal.acquire() if proxy_bal is not None else None
+    if px is None and proxy_bal is None:
         try:
-            codes, team, snap = _account_units(name, CHECKED_DIR)
-            break
-        except Exception as exc:
-            if _is_ipban(exc) and attempt < 3:
-                _rotate_ip(f"hero-check:{name}")
-                continue
-            # keep stub row + error
-            db = _checked_db_load()
-            rec = db.get(cid) or rec
-            rec["status"] = "error"
-            rec["err"] = str(exc)[:300]
-            rec["snapshot"] = {"err": str(exc)[:120]}
-            db[cid] = rec; _checked_db_save(db)
-            raise
+            _ps, _pk = _resolve_proxy_source()
+            if _pk != "none":
+                _pool = runner.load_proxy_pool(_ps)
+                if _pool:
+                    px = _pool[hash(cid) % len(_pool)]
+        except Exception:
+            px = None
+    # login + auto-revive + enumerate with Proxy/VPN retry
+    try:
+        for attempt in range(4):
+            try:
+                codes, team, snap = _account_units(
+                    name, CHECKED_DIR, proxy=px,
+                    xml_path=rec.get("xml_path") or "",
+                    nation=rec.get("nation") or "TH",
+                )
+                if proxy_bal is not None and px:
+                    proxy_bal.report_ok(px)
+                break
+            except Exception as exc:
+                if proxy_bal is not None and attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                    px = proxy_bal.swap(px, failed=True)
+                    continue
+                if _is_ipban(exc) and attempt < 3:
+                    _rotate_ip(f"hero-check:{name}")
+                    continue
+                # keep stub row + error
+                db = _checked_db_load()
+                rec = db.get(cid) or rec
+                rec["status"] = "error"
+                rec["err"] = str(exc)[:300]
+                rec["snapshot"] = {"err": str(exc)[:120]}
+                db[cid] = rec; _checked_db_save(db)
+                raise
+    finally:
+        if proxy_bal is not None and px:
+            proxy_bal.release(px)
     hits = _match_hits(codes, list(targets or []))
     db = _checked_db_load()
     rec = db.get(cid) or rec
@@ -2916,7 +2946,7 @@ def _run_pending_check(cid: str, targets):
     return rec
 
 def _run_hero_check(xml_text: str, filename: str, targets):
-    """Parse XML -> make Account -> login+enumerate -> match. VPN rotate on 403."""
+    """Parse XML -> make Account -> login/revive+enumerate -> match. Proxy/VPN rotate retry."""
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่มี _UDID หรือ LF_AC)")
@@ -2924,14 +2954,9 @@ def _run_hero_check(xml_text: str, filename: str, targets):
     short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
     cid = f"chk_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
     name = f"chk_{short[:40]}_{cid[-6:]}"
-    # persist xml file
     xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
     with open(xml_path, "w", encoding="utf-8") as f:
         f.write(xml_text)
-    # build & save Account
-    # NOTE: the decrypted "LF_AC" from the XML is actually the permanent
-    # guestCookie; set BOTH so api.login can mint a fresh session cookie,
-    # mirroring what import_from_capture does on a captured login flow.
     from lgrgs_api.flows.session import Account
     acc = Account(
         name=name,
@@ -2944,12 +2969,23 @@ def _run_hero_check(xml_text: str, filename: str, targets):
         user_type="GUEST",
     )
     store.save(acc, CHECKED_DIR)
-    # login + enumerate with VPN rotate retry
+    px_pool = []
+    try:
+        _ps, _pk = _resolve_proxy_source()
+        if _pk != "none":
+            px_pool = runner.load_proxy_pool(_ps)
+    except Exception:
+        px_pool = []
     for attempt in range(4):
+        px = px_pool[(attempt + hash(cid)) % len(px_pool)] if px_pool else None
         try:
-            codes, team, snap = _account_units(name, CHECKED_DIR)
+            codes, team, snap = _account_units(
+                name, CHECKED_DIR, proxy=px, xml_path=xml_path, nation=parsed["nation"]
+            )
             break
         except Exception as exc:
+            if px_pool and attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
+                continue
             if _is_ipban(exc) and attempt < 3:
                 _rotate_ip(f"hero-check:{short}")
                 continue
@@ -4090,9 +4126,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
         refreshed_lf = ""
 
         def _try_auto_get_lf_ac():
-            """Fast HTTP-only auto-refresh of expired LF_AC (no disk scan!):
+            """Fast HTTP-only auto-refresh of expired LF_AC:
             1) GET /login (rotates LF_AC if guestCookie still accepted)
-            2) Trident POST /auth/v3.5/check/GUEST(udid) -> cc -> /login (API-minted XMLs)
+            2) Trident check/GUEST(udid) -> cc -> /login
+            3) cc + guestCookie fallback (revives pre-Trident XMLs like 808ccc62)
             """
             from lgrgs_api.client import guest as _guest
             # 1) Direct /login
@@ -4104,14 +4141,14 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             except Exception as _e1:
                 if _is_ipban(_e1) or _is_transient(_e1):
                     raise
-            # 2) Trident check/GUEST by udid
+            # 2) Trident check/GUEST by udid + 3) cc+guestCookie combo via _revive_guest_session
             try:
-                _auth = _guest.guest_check(udid, proxy=px_ref[0])
-                if _auth and _auth.cc:
-                    _lres = _guest.guest_login_cc(_auth.cc, nation_code=nation, proxy=px_ref[0])
-                    _nlf = _lres.get("lf_ac") or ""
-                    if _nlf:
-                        return _nlf, _auth.cc
+                _rev = _revive_guest_session(
+                    api, udid, nation=nation, proxy=px_ref[0], xml_path="", orig_lf=lf
+                )
+                if _rev:
+                    _cc = api.dump_cookies().get("cc") or ""
+                    return _rev, _cc
             except Exception as _e2:
                 if _is_ipban(_e2) or _is_transient(_e2):
                     raise
@@ -4130,7 +4167,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     api.load_cookies(_jar)
                     home = api.call("GET", home_ep)
                 else:
-                    raise RuntimeError("401: LF_AC หมดอายุและกู้ผ่าน API ไม่ได้ (ไฟล์เก่าจากอีมูฯ ต้องล็อกอินใน MuMu แล้วดึง XML ใหม่)")
+                    raise RuntimeError("401: LF_AC หมดอายุและกู้ไม่ได้ทั้ง Trident check/GUEST และ cc+guestCookie (บัญชีถูกขาย/ลบแล้ว)")
             else:
                 raise
         if not isinstance(home, dict):
@@ -9064,6 +9101,15 @@ class Handler(BaseHTTPRequestHandler):
             if not pending_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องเช็ค"})); return
             jid = _job_new("hero_check", {"count": len(pending_ids), "workers": workers})
+            _chk_pool = []
+            try:
+                _ps, _pk = _resolve_proxy_source()
+                if _pk != "none":
+                    _chk_pool = runner.load_proxy_pool(_ps)
+            except Exception:
+                _chk_pool = []
+            _chk_bal = _ProxyBalancer(_chk_pool, cooldown_sec=10.0, mint_per_gateway=max(10, workers)) if _chk_pool else None
+
             def _run_all():
                 import queue as _q
                 q = _q.Queue()
@@ -9075,7 +9121,7 @@ class Handler(BaseHTTPRequestHandler):
                         try: cid = q.get_nowait()
                         except Exception: return
                         try:
-                            rec = _run_pending_check(cid, list(raw_t))
+                            rec = _run_pending_check(cid, list(raw_t), proxy_bal=_chk_bal)
                             with lk:
                                 done["n"] += 1; done["ok"] += 1
                                 if rec.get("hits"): done["hit"] += 1
