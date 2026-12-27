@@ -53,19 +53,157 @@ PIC_UNKNOWN = os.path.join(ROOT, "bin", "pic", "unknow_error.png")
 
 _DISMISS_PICS = (
     os.path.join(ROOT, "bin", "pic", "ok1.png"),
+    os.path.join(ROOT, "bin", "pic", "ok2.png"),
+    os.path.join(ROOT, "bin", "pic", "ok3.png"),
+    os.path.join(ROOT, "bin", "pic", "ok4.png"),
+    os.path.join(ROOT, "bin", "pic", "ok5.png"),
+    os.path.join(ROOT, "bin", "pic", "ok7.png"),
+    os.path.join(ROOT, "bin", "pic", "okbrown.png"),
+    os.path.join(ROOT, "bin", "pic", "oklogin.png"),
     os.path.join(ROOT, "bin", "pic", "accept.png"),
     os.path.join(ROOT, "bin", "pic", "accept2.png"),
+    os.path.join(ROOT, "bin", "pic", "acceptall.png"),
+    os.path.join(ROOT, "bin", "pic", "agree.png"),
+    os.path.join(ROOT, "bin", "pic", "allterm.png"),
     os.path.join(ROOT, "bin", "pic", "close_adv.png"),
     os.path.join(ROOT, "bin", "pic", "X.png"),
+    os.path.join(ROOT, "bin", "pic", "X1.png"),
+    os.path.join(ROOT, "bin", "pic", "X2.png"),
     os.path.join(ROOT, "bin", "pic", "Xdowload.png"),
     os.path.join(ROOT, "bin", "pic", "DSTD.png"),
+    os.path.join(ROOT, "bin", "pic", "skip.png"),
+    os.path.join(ROOT, "bin", "pic", "skip1.png"),
+    os.path.join(ROOT, "bin", "pic", "pop1.png"),
+    os.path.join(ROOT, "bin", "pic", "pop2.png"),
+    os.path.join(ROOT, "bin", "pic", "pop3.png"),
+    os.path.join(ROOT, "bin", "pic", "pop4.png"),
+    os.path.join(ROOT, "bin", "pic", "pop5.png"),
+    os.path.join(ROOT, "bin", "pic", "bonus_ok.png"),
+    os.path.join(ROOT, "bin", "pic", "bonus_ok2.png"),
+    os.path.join(ROOT, "bin", "pic", "exit_note.png"),
+    os.path.join(ROOT, "bin", "pic", "retry.png"),
 )
 
 _POPUP_TAPS = (
     (os.path.join(ROOT, "bin", "pic", "apple_th2.png"), (892, 482)),
     (os.path.join(ROOT, "bin", "pic", "apple.png"), (892, 482)),
     (os.path.join(ROOT, "bin", "pic", "apple_th3.png"), (478, 406)),
+    (os.path.join(ROOT, "bin", "pic", "endgame.png"), (407, 358)),
+    (os.path.join(ROOT, "bin", "pic", "comeback.png"), (841, 47)),
+    (os.path.join(ROOT, "bin", "pic", "exit_note.png"), (923, 35)),
+    (os.path.join(ROOT, "bin", "pic", "Puzzleok.png"), (477, 431)),
 )
+
+_SEVEN_DAY_PICS = (
+    os.path.join(ROOT, "bin", "pic", "7days.png"),
+    os.path.join(ROOT, "bin", "pic", "7days1.png"),
+    os.path.join(ROOT, "bin", "pic", "7days2.png"),
+    os.path.join(ROOT, "bin", "pic", "7daystop.png"),
+    os.path.join(ROOT, "bin", "pic", "7daystop2.png"),
+)
+
+_WEBSHARE_FALLBACK_IPS = (
+    "23.81.42.155", "23.81.44.13", "72.46.86.41", "72.46.86.5",
+    "23.106.231.9", "173.234.67.227", "23.81.44.12", "180.149.230.245",
+)
+_WEBSHARE_PORT_CACHE: Dict[Tuple[str, str], int] = {}
+
+
+def clean_webshare_base_user(user: str) -> str:
+    """Strip `-1..-99999` or `-rotate` suffix from a Webshare username (LGR/login.py style)."""
+    u = str(user or "").strip()
+    if not u:
+        return ""
+    return re.sub(r"-(?:rotate|\d+)$", "", u, flags=re.IGNORECASE).strip()
+
+
+def resolve_webshare_backbone_ips() -> List[str]:
+    """Resolve `p.webshare.io` A-records with hardcoded LGR fallback IPs."""
+    import socket as _sock
+    ips: List[str] = []
+    try:
+        for info in _sock.getaddrinfo("p.webshare.io", 80, _sock.AF_INET, _sock.SOCK_STREAM):
+            ip = info[4][0]
+            if ip and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips if ips else list(_WEBSHARE_FALLBACK_IPS)
+
+
+def pick_best_webshare_port(username: str, password: str, ip_index: int = 1, timeout_sec: float = 3.5) -> int:
+    """Parallel-probe Webshare Backbone ports (3128, 9999, 80) via real CONNECT (LGR/login.py style)."""
+    import base64 as _b64
+    import concurrent.futures as _cf
+    import socket as _sock
+
+    u = clean_webshare_base_user(username)
+    p = str(password or "").strip()
+    if not u or not p:
+        return 3128
+    ck = (u, p)
+    if ck in _WEBSHARE_PORT_CACHE:
+        return _WEBSHARE_PORT_CACHE[ck]
+
+    tok = _b64.b64encode(f"{u}-{max(1, int(ip_index))}:{p}".encode("utf-8")).decode("ascii")
+    req = (
+        "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\n"
+        "Host: rangers-api.line-apps.com:443\r\n"
+        f"Proxy-Authorization: Basic {tok}\r\n\r\n"
+    ).encode("ascii")
+
+    def _probe(port: int):
+        t0 = time.monotonic()
+        s = None
+        try:
+            s = _sock.create_connection(("p.webshare.io", port), timeout=timeout_sec)
+            s.settimeout(timeout_sec)
+            s.sendall(req)
+            first = s.recv(512).decode("latin-1", "replace").split("\r\n", 1)[0]
+            if " 200 " in first:
+                return port, int((time.monotonic() - t0) * 1000)
+        except Exception:
+            pass
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        return None
+
+    hits = {}
+    with _cf.ThreadPoolExecutor(max_workers=3) as ex:
+        for res in ex.map(_probe, (3128, 9999, 80)):
+            if res:
+                hits[res[0]] = res[1]
+    for pref in (3128, 9999, 80):
+        if pref in hits:
+            _WEBSHARE_PORT_CACHE[ck] = pref
+            return pref
+    return 3128
+
+
+def build_webshare_backbone_lines(
+    username: str,
+    password: str,
+    *,
+    ip_start: int = 1,
+    ip_count: int = 1000,
+    port: int = 0,
+) -> List[str]:
+    """Generate `http://<base_user>-<i>:<pass>@<resolved_ip>:<port>` lines (LGR/login.py Backbone style)."""
+    from urllib.parse import quote as _q
+    u = clean_webshare_base_user(username)
+    p = str(password or "").strip()
+    if not u or not p:
+        return []
+    st = max(1, int(ip_start or 1))
+    cnt = max(1, min(5000, int(ip_count or 1000)))
+    use_port = int(port) if int(port or 0) > 0 else pick_best_webshare_port(u, p, ip_index=st)
+    ips = resolve_webshare_backbone_ips()
+    uq, pq = _q(u, safe="-._~"), _q(p, safe="-._~")
+    return [f"http://{uq}-{i}:{pq}@{ips[(i - st) % len(ips)]}:{use_port}" for i in range(st, st + cnt)]
 
 
 def _nowin():
@@ -192,7 +330,11 @@ def _push_xml(serial: str, local_xml: str) -> bool:
     r1 = _adb(serial, ["push", local_xml, tmp_remote], timeout=15.0)
     if r1.returncode != 0:
         return False
-    r2 = _adb(serial, ["shell", f"su -c 'mkdir -p /data/data/{PKG}/shared_prefs && cp {tmp_remote} {PREFS_REMOTE} && chmod 660 {PREFS_REMOTE}'"], timeout=10.0)
+    r2 = _adb(
+        serial,
+        ["shell", f"su -c 'mkdir -p /data/data/{PKG}/shared_prefs && chmod 777 /data/data/{PKG}/shared_prefs && cp {tmp_remote} {PREFS_REMOTE} && chmod 660 {PREFS_REMOTE} && rm -f {tmp_remote}'"],
+        timeout=10.0,
+    )
     return r2.returncode == 0
 
 
@@ -314,6 +456,10 @@ def _process_one_on_mumu(
     log_fn=None,
     stop_ev=None,
     detail_out: Optional[Dict[str, object]] = None,
+    black_screen_timeout: int = 8,
+    max_net_swaps: int = 5,
+    claim_7day: bool = False,
+    direct_only: bool = False,
 ) -> Tuple[bool, str]:
     """Push one XML to MuMu, enter game until lobby (`mainstate`), pull fresh XML to `help-xml/`."""
     def _emit(m: str) -> None:
@@ -325,7 +471,10 @@ def _process_one_on_mumu(
     short = orig_name[:34]
     _emit(f"[{serial}] ▶ เข้าเกม: {short}")
     _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=8.0)
-    _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx, log_fn=log_fn)
+    if direct_only:
+        _clear_mumu_proxy(serial)
+    else:
+        _rotate_mumu_proxy(serial, "next_account", proxy_pool, proxy_idx, log_fn=log_fn)
 
     if not _push_xml(serial, item_path):
         return False, "adb push/su shared_prefs ไม่สำเร็จ"
@@ -333,9 +482,12 @@ def _process_one_on_mumu(
     _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
     deadline = time.time() + max(30, int(wait_sec))
     net_swaps = 0
+    max_swaps = max(1, int(max_net_swaps or 5))
     auth_fails = 0
     entered_lobby = False
     recheck_launched = False
+    black_since: Optional[float] = None
+    seven_day_taps = 0
 
     while time.time() < deadline:
         if stop_ev is not None and stop_ev.is_set():
@@ -346,7 +498,34 @@ def _process_one_on_mumu(
             time.sleep(1.5)
             continue
 
+        # Black-screen watchdog (LGR/login.py black_screen_timeout)
+        if int(black_screen_timeout or 0) > 0 and float(np.mean(img)) < 8.0:
+            if black_since is None:
+                black_since = time.monotonic()
+            elif time.monotonic() - black_since >= int(black_screen_timeout):
+                _emit(f"[{serial}] ⚫ {short}: จอดำเกิน {black_screen_timeout}s — รีเปิดเกมใหม่")
+                black_since = None
+                _adb(serial, ["shell", f"am force-stop {PKG}"], timeout=6.0)
+                time.sleep(0.8)
+                _adb(serial, ["shell", f"am start -n {ACT}"], timeout=10.0)
+                time.sleep(2.0)
+                continue
+        else:
+            black_since = None
+
         if os.path.isfile(PIC_MAINSTATE) and ImgSearchADB(img, PIC_MAINSTATE, 0.85):
+            if claim_7day and seven_day_taps < 6:
+                hit_7 = False
+                for p7 in _SEVEN_DAY_PICS:
+                    pos7 = ImgSearchADB(img, p7, 0.85) if os.path.isfile(p7) else []
+                    if pos7:
+                        _tap(serial, pos7[0][0], pos7[0][1])
+                        seven_day_taps += 1
+                        hit_7 = True
+                        time.sleep(1.0)
+                        break
+                if hit_7:
+                    continue
             entered_lobby = True
             break
 
@@ -371,7 +550,7 @@ def _process_one_on_mumu(
                     _emit(f"[{serial}] ⚠️ {short}: เจอ authfail/401 — กำลังรอให้กดล็อกอินเองบนจอ MuMu...")
                 time.sleep(2.0)
                 continue
-            if net_swaps < 1 and proxy_pool:
+            if not direct_only and net_swaps < 1 and proxy_pool:
                 net_swaps += 1
                 _rotate_mumu_proxy(serial, "authfail_retry", proxy_pool, proxy_idx, log_fn=log_fn)
                 pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.85)
@@ -384,14 +563,14 @@ def _process_one_on_mumu(
             if auth_fails >= 3:
                 return False, "MuMu แจ้ง authfail (session 401 บนเครื่อง)"
 
-        if is_net and net_swaps < 3:
+        if is_net and net_swaps < max_swaps:
             net_swaps += 1
             err_tag = "Unknown error" if is_unknown else "ปัญหาเน็ต"
-            if proxy_pool or _pb_enabled():
-                _emit(f"[{serial}] 🔄 {short}: เจอ {err_tag} — สลับ Proxy แล้วลองใหม่ ({net_swaps}/3)")
+            if not direct_only and (proxy_pool or _pb_enabled()):
+                _emit(f"[{serial}] 🔄 {short}: เจอ {err_tag} — สลับ Proxy แล้วลองใหม่ ({net_swaps}/{max_swaps})")
                 _rotate_mumu_proxy(serial, "net_error", proxy_pool, proxy_idx, log_fn=log_fn)
             else:
-                _emit(f"[{serial}] ⚠️ {short}: เจอ {err_tag} — กดตกลง/รีเกม ({net_swaps}/3)")
+                _emit(f"[{serial}] ⚠️ {short}: เจอ {err_tag} — กดตกลง/รีเกม ({net_swaps}/{max_swaps})")
             if is_unknown:
                 ok_pos = ImgSearchADB(img, os.path.join(ROOT, "bin", "pic", "ok1.png"), 0.83)
                 if ok_pos:
@@ -410,8 +589,8 @@ def _process_one_on_mumu(
                     _tap(serial, is_check[0][0], is_check[0][1])
             time.sleep(2.0)
             continue
-        elif is_unknown and net_swaps >= 3:
-            return False, "เกมขึ้น Unknown error เกิน 3 ครั้ง (เช็กเน็ต/Proxy)"
+        elif is_unknown and net_swaps >= max_swaps:
+            return False, f"เกมขึ้น Unknown error เกิน {max_swaps} ครั้ง (เช็กเน็ต/Proxy)"
 
         # Dismiss normal popups / TOS / download dialog
         clicked = False

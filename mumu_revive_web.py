@@ -55,76 +55,112 @@ def _log(msg: str) -> None:
         pass
 
 
-def _webshare_auth_path() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(src_cfg.PROXY_LIST_PATH)), "webshare_auth.json")
+def _login_cfg_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(src_cfg.PROXY_LIST_PATH)), "mumu_login_config.json")
 
 
-def _load_webshare_auth() -> dict:
-    try:
-        with open(_webshare_auth_path(), "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-            if isinstance(d, dict):
-                return {
-                    "username": str(d.get("username") or ""),
-                    "password": str(d.get("password") or ""),
-                    "api_key": str(d.get("api_key") or ""),
-                }
-    except Exception:
-        pass
-    return {"username": "", "password": "", "api_key": ""}
-
-
-def _save_webshare_auth(username: str, password: str, api_key: str = "") -> None:
-    p = _webshare_auth_path()
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    cur = _load_webshare_auth()
-    data = {
-        "username": username.strip(),
-        "password": password.strip(),
-        "api_key": api_key.strip() if api_key is not None else cur.get("api_key", ""),
+def _default_login_cfg() -> dict:
+    cfg = {
+        "direct_game_only": False,
+        "username": "",
+        "password": "",
+        "ip_start": 1,
+        "ip_count": 1000,
+        "ws_port": 0,  # 0 = auto (3128 -> 9999 -> 80)
+        "api_key": "",
+        "custom_text": "",
+        "black_screen_timeout": 8,
+        "wait_sec": 120,
+        "max_net_swaps": 5,
+        "claim_7day": False,
+        "wait_manual": False,
     }
+    # If running alongside user's sibling LGR folder and no config saved yet, seed initial Webshare/login settings
+    lgr_cfg = os.path.join(os.path.dirname(ROOT), "LGR", "configmain.json")
+    if os.path.isfile(lgr_cfg):
+        try:
+            with open(lgr_cfg, "r", encoding="utf-8", errors="replace") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                cfg["username"] = mumu.clean_webshare_base_user(d.get("webshare_username") or "")
+                cfg["password"] = str(d.get("webshare_password") or "").strip()
+                cfg["ip_start"] = max(1, int(d.get("webshare_ip_start") or 1))
+                cfg["ip_count"] = max(1, min(5000, int(d.get("webshare_ip_count") or 1000)))
+                cfg["black_screen_timeout"] = max(0, int(d.get("black_screen_timeout") or 8))
+                cfg["claim_7day"] = bool(int(d.get("7day") or 0))
+        except Exception:
+            pass
+    return cfg
+
+
+def _load_login_cfg() -> dict:
+    p = _login_cfg_path()
+    base = _default_login_cfg()
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                base.update(d)
+        except Exception:
+            pass
+    return base
+
+
+def _save_login_cfg(updates: dict) -> dict:
+    cur = _load_login_cfg()
+    cur.update(updates)
+    p = _login_cfg_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
+        json.dump(cur, fh, ensure_ascii=False, indent=2)
+    return cur
 
 
-def _normalize_proxy_text(raw_text: str, username: str = "", password: str = "") -> Tuple[str, str, str]:
-    """Normalize proxy lines and inject Webshare/default Username + Password cleanly."""
-    u = (username or "").strip()
+def _build_proxy_pool_text(
+    custom_text: str,
+    username: str,
+    password: str,
+    ip_start: int = 1,
+    ip_count: int = 1000,
+    ws_port: int = 0,
+) -> Tuple[str, str, str, int]:
+    """Build Webshare Backbone lines (`user-1..N`) or normalize user-supplied `custom_text`."""
+    u = mumu.clean_webshare_base_user(username)
     pw = (password or "").strip()
     raw_lines = [
-        ln.strip() for ln in (raw_text or "").splitlines()
+        ln.strip() for ln in (custom_text or "").splitlines()
         if ln.strip() and not ln.strip().startswith(("#", ";"))
     ]
-    # Support pasting Webshare Username + Password as 2 plain lines in the proxy box
-    if not u and not pw and len(raw_lines) == 2 and all((":" not in ln and "." not in ln and " " not in ln) for ln in raw_lines):
-        u, pw = raw_lines[0], raw_lines[1]
-        raw_lines = []
-
+    # Drop old junk plaintext user/pass lines if pasted without host:port
     parsed_pairs = [(ln, proxy_bridge.parse_proxy_line(ln)) for ln in raw_lines]
-    # Drop leftover plain non-proxy lines (like old pasted username/password) if we have auth
-    if u and pw and all(sp is None for _, sp in parsed_pairs):
-        parsed_pairs = []
+    valid_pairs = [(ln, sp) for ln, sp in parsed_pairs if sp is not None]
 
-    if not parsed_pairs and u and pw:
+    if valid_pairs:
+        out_lines: List[str] = []
         uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
-        return f"http://{uq}:{pq}@p.webshare.io:80\n", u, pw
+        for idx, (ln, spec) in enumerate(valid_pairs):
+            if not spec.user and u and pw:
+                # Webshare backbone host gets -i suffix; static IPs keep base user
+                user_part = f"{uq}-{max(1, int(ip_start or 1)) + idx}" if "webshare.io" in spec.host.lower() else uq
+                out_lines.append(f"{spec.scheme}://{user_part}:{pq}@{spec.host}:{spec.port}")
+            else:
+                out_lines.append(ln)
+        return ("\n".join(out_lines) + "\n"), u, pw, len(out_lines)
 
-    out_lines: List[str] = []
-    for ln, spec in parsed_pairs:
-        if spec is None:
-            continue
-        if not spec.user and u and pw:
-            uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
-            out_lines.append(f"{spec.scheme}://{uq}:{pq}@{spec.host}:{spec.port}")
-        else:
-            out_lines.append(ln)
-    return ("\n".join(out_lines) + ("\n" if out_lines else "")), u, pw
+    if u and pw:
+        bb_lines = mumu.build_webshare_backbone_lines(
+            u, pw, ip_start=ip_start, ip_count=ip_count, port=ws_port
+        )
+        return ("\n".join(bb_lines) + ("\n" if bb_lines else "")), u, pw, len(bb_lines)
+
+    return "", u, pw, 0
 
 
 def _read_proxy_state() -> dict:
     proxy_bridge.ensure_default_files()
     cfg = proxy_bridge.load_proxy_settings()
-    ws = _load_webshare_auth()
+    lc = _load_login_cfg()
     txt = ""
     try:
         with open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace") as fh:
@@ -132,14 +168,26 @@ def _read_proxy_state() -> dict:
     except OSError:
         pass
     specs = proxy_bridge.parse_proxy_list(txt)
+    enabled = cfg.get("enabled", "0") in ("1", "true", "yes")
+    if lc.get("direct_game_only"):
+        enabled = False
     return {
-        "enabled": cfg.get("enabled", "0") in ("1", "true", "yes"),
+        "enabled": enabled,
+        "direct_game_only": not enabled,
         "rotation": cfg.get("rotation", "per_reroll"),
-        "text": txt,
         "count": len(specs),
-        "username": ws.get("username", ""),
-        "password": ws.get("password", ""),
-        "api_key": ws.get("api_key", ""),
+        "username": lc.get("username", ""),
+        "password": lc.get("password", ""),
+        "ip_start": int(lc.get("ip_start", 1) or 1),
+        "ip_count": int(lc.get("ip_count", 1000) or 1000),
+        "ws_port": int(lc.get("ws_port", 0) or 0),
+        "api_key": lc.get("api_key", ""),
+        "custom_text": lc.get("custom_text", ""),
+        "black_screen_timeout": int(lc.get("black_screen_timeout", 8) or 8),
+        "wait_sec": int(lc.get("wait_sec", 120) or 120),
+        "max_net_swaps": int(lc.get("max_net_swaps", 5) or 5),
+        "claim_7day": bool(lc.get("claim_7day", False)),
+        "wait_manual": bool(lc.get("wait_manual", False)),
     }
 
 
@@ -275,38 +323,61 @@ _HTML = r"""<!doctype html>
 
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
-          <h2 style="margin:0">2) ช่องใส่ Proxy / Webshare</h2>
-          <label class="sw"><input type="checkbox" id="px-on"><span>เปิดใช้ Proxy บน MuMu</span></label>
+          <h2 style="margin:0">2) 🌐 Proxy (Webshare) — แบบ login.py</h2>
+          <label class="sw"><input type="checkbox" id="px-direct" onchange="document.getElementById('ws-pane').style.opacity=this.checked?'.45':'1'"><span>🚫 ไม่ใช้ Proxy (Direct IP เครื่องตรง)</span></label>
         </div>
-        <div class="row" style="margin-bottom:8px;gap:8px">
-          <div style="flex:1;min-width:140px">
-            <div class="muted" style="margin-bottom:3px">Username (Webshare)</div>
-            <input type="text" id="px-user" placeholder="เช่น leonardxz หรือ leonardxz-rotate">
+        <div id="ws-pane">
+          <div class="row" style="margin-bottom:8px;gap:8px">
+            <div style="flex:1;min-width:130px">
+              <div class="muted" style="margin-bottom:3px">Username (ตัด -1/-rotate ให้อัตโนมัติ)</div>
+              <input type="text" id="px-user" placeholder="เช่น leonardxz (ว่าง = ใช้ proxy.txt)">
+            </div>
+            <div style="flex:1;min-width:150px">
+              <div class="muted" style="margin-bottom:3px">Password</div>
+              <div class="row" style="gap:4px;flex-wrap:nowrap">
+                <input type="password" id="px-pass" placeholder="password" style="flex:1">
+                <button type="button" class="ghost" style="padding:7px 10px" onclick="var i=document.getElementById('px-pass');i.type=i.type==='password'?'text':'password'">👁</button>
+              </div>
+            </div>
           </div>
-          <div style="flex:1;min-width:140px">
-            <div class="muted" style="margin-bottom:3px">Password (Webshare)</div>
-            <input type="text" id="px-pass" placeholder="เช่น lwzsgbketexh">
+          <div class="row" style="margin-bottom:8px;gap:8px">
+            <span class="muted">ช่วง IP: เริ่ม</span>
+            <input type="number" id="ws-start" value="1" min="1" max="99999" style="width:74px">
+            <span class="muted">จำนวน</span>
+            <input type="number" id="ws-count" value="1000" min="1" max="5000" style="width:82px">
+            <span class="muted">พอร์ต</span>
+            <select id="ws-port" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:10px;font-size:12.5px">
+              <option value="0" selected>Auto (3128 / 9999 / 80)</option>
+              <option value="3128">3128 (เร็วสุด)</option>
+              <option value="80">80</option>
+              <option value="9999">9999</option>
+            </select>
           </div>
+          <div class="row" style="margin-bottom:8px;gap:6px">
+            <input type="text" id="ws-key" style="flex:1" placeholder="(ไม่บังคับ) ลิงก์ Download Webshare หรือ API Token">
+            <button class="ghost" onclick="syncWebshare()">☁ ดึง Webshare</button>
+          </div>
+          <textarea id="px-txt" rows="3" placeholder="(ไม่บังคับ) วาง Proxy เอง 1 บรรทัดต่อ 1 ตัว เช่น ip:port หรือ ip:port:user:pass — ถ้าปล่อยว่าง จะสร้าง Webshare Backbone 1..1000 จาก Username/Password ด้านบนอัตโนมัติ"></textarea>
         </div>
-        <div class="row" style="margin-bottom:8px;gap:6px">
-          <input type="text" id="ws-key" style="flex:1" placeholder="วางลิงก์ Download ของ Webshare (https://proxy.webshare.io/...) หรือ API Token">
-          <button class="ghost" onclick="syncWebshare()">☁ ดึง Webshare</button>
-        </div>
-        <textarea id="px-txt" rows="4" placeholder="วาง Proxy 1 บรรทัดต่อ 1 ตัว (หรือปล่อยว่างถ้าใส่แค่ Username/Password ด้านบน ระบบจะใช้ p.webshare.io:80 ให้อัตโนมัติ):&#10;198.23.239.134:6540&#10;123.45.67.89:8080:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port"></textarea>
         <div class="row" style="margin-top:8px;justify-content:space-between">
-          <span class="muted" id="px-msg">ใส่ Username + Password + IP:Port (หรือปล่อยช่อง IP ว่างเพื่อใช้ Rotating p.webshare.io:80)</span>
+          <span class="muted" id="px-msg">ใส่ Username + Password + ช่วง IP (แบบ LGR/login.py)</span>
           <div class="row" style="gap:6px">
-            <button class="ghost" onclick="testProxy()">🧪 ทดสอบ Proxy</button>
-            <button class="ghost" onclick="saveProxy()">💾 บันทึก Proxy</button>
+            <button class="ghost" onclick="testProxy()">🔍 ทดสอบ Proxy</button>
+            <button class="ghost" onclick="saveProxy()">💾 บันทึก Config</button>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <h2>3) เริ่มเข้าเกม MuMu</h2>
-        <div class="row" style="margin-bottom:10px;justify-content:space-between">
-          <label class="sw"><input type="checkbox" id="wait-manual"><span>ถ้ารหัส 401/authfail ให้หยุดรอเรากดล็อกอินเองบนจอ MuMu</span></label>
-          <div class="row" style="gap:6px"><span class="muted">Timeout (วินาที):</span><input id="wait-sec" type="number" value="120" min="30" max="600" style="width:82px"></div>
+        <h2>3) ⚙ ตั้งค่า login.py (แบบ configmain) &amp; เริ่มเข้าเกม</h2>
+        <div class="row" style="margin-bottom:8px;gap:10px">
+          <div class="row" style="gap:5px"><span class="muted">Timeout จอดำ(วิ):</span><input id="cfg-black" type="number" value="8" min="0" max="60" style="width:66px"></div>
+          <div class="row" style="gap:5px"><span class="muted">Timeout ต่อไอดี(วิ):</span><input id="wait-sec" type="number" value="120" min="30" max="600" style="width:72px"></div>
+          <div class="row" style="gap:5px"><span class="muted">สลับเน็ตสูงสุด:</span><input id="cfg-swaps" type="number" value="5" min="1" max="20" style="width:62px"></div>
+        </div>
+        <div class="row" style="margin-bottom:10px;gap:14px">
+          <label class="sw"><input type="checkbox" id="cfg-7day"><span>7-Day (กดรับ 7 วัน)</span></label>
+          <label class="sw"><input type="checkbox" id="wait-manual"><span>เจอ 401/authfail หยุดรอเรากดล็อกอินเองบนจอ MuMu</span></label>
         </div>
         <div class="row">
           <button style="flex:2" onclick="startRun(false)">▶ เริ่มชุบเข้าเกม MuMu</button>
@@ -396,46 +467,67 @@ async function handleFiles(files){
 
 async function loadProxy(){
   const p = await API.get('/api/proxy');
-  document.getElementById('px-txt').value = p.text || '';
-  document.getElementById('px-on').checked = !!p.enabled;
-  if (document.getElementById('px-user')) document.getElementById('px-user').value = p.username || '';
-  if (document.getElementById('px-pass')) document.getElementById('px-pass').value = p.password || '';
-  if (document.getElementById('ws-key') && p.api_key) document.getElementById('ws-key').value = p.api_key;
+  document.getElementById('px-txt').value = p.custom_text || '';
+  const dir = !!p.direct_game_only;
+  document.getElementById('px-direct').checked = dir;
+  document.getElementById('ws-pane').style.opacity = dir ? '.45' : '1';
+  document.getElementById('px-user').value = p.username || '';
+  document.getElementById('px-pass').value = p.password || '';
+  document.getElementById('ws-start').value = p.ip_start || 1;
+  document.getElementById('ws-count').value = p.ip_count || 1000;
+  document.getElementById('ws-port').value = String(p.ws_port || 0);
+  if (p.api_key) document.getElementById('ws-key').value = p.api_key;
+  if (document.getElementById('cfg-black')) document.getElementById('cfg-black').value = p.black_screen_timeout ?? 8;
+  if (document.getElementById('wait-sec')) document.getElementById('wait-sec').value = p.wait_sec || 120;
+  if (document.getElementById('cfg-swaps')) document.getElementById('cfg-swaps').value = p.max_net_swaps || 5;
+  if (document.getElementById('cfg-7day')) document.getElementById('cfg-7day').checked = !!p.claim_7day;
+  if (document.getElementById('wait-manual')) document.getElementById('wait-manual').checked = !!p.wait_manual;
   const b = document.getElementById('px-badge');
-  b.textContent = `Proxy: ${p.count||0} (${p.enabled?'เปิด':'ปิด'})`;
-  b.className = 'pill ' + (p.enabled && p.count ? 'g' : 'b');
+  b.textContent = dir ? 'Direct IP (ไม่ใช้ Proxy)' : `Webshare: ${p.count||0} IP`;
+  b.className = 'pill ' + (!dir && p.count ? 'g' : 'b');
 }
 function _pxPayload(){
   return {
-    text: document.getElementById('px-txt').value,
-    username: document.getElementById('px-user')?.value || '',
-    password: document.getElementById('px-pass')?.value || '',
-    api_key: document.getElementById('ws-key')?.value || '',
-    enabled: document.getElementById('px-on').checked,
+    custom_text: document.getElementById('px-txt').value,
+    username: document.getElementById('px-user').value,
+    password: document.getElementById('px-pass').value,
+    ip_start: parseInt(document.getElementById('ws-start').value||'1',10)||1,
+    ip_count: parseInt(document.getElementById('ws-count').value||'1000',10)||1000,
+    ws_port: parseInt(document.getElementById('ws-port').value||'0',10)||0,
+    api_key: document.getElementById('ws-key').value,
+    direct_game_only: !!document.getElementById('px-direct').checked,
+    enabled: !document.getElementById('px-direct').checked,
+    black_screen_timeout: parseInt(document.getElementById('cfg-black').value||'8',10)||0,
+    wait_sec: parseInt(document.getElementById('wait-sec').value||'120',10)||120,
+    max_net_swaps: parseInt(document.getElementById('cfg-swaps').value||'5',10)||5,
+    claim_7day: !!document.getElementById('cfg-7day').checked,
+    wait_manual: !!document.getElementById('wait-manual').checked,
   };
 }
 async function saveProxy(){
   const r = await API.post('/api/proxy', _pxPayload());
-  document.getElementById('px-msg').textContent = r.ok ? `💾 บันทึกแล้ว (${r.count||0} IP · ${r.enabled?'เปิด':'ปิด'})` : ('❌ ' + r.err);
-  document.getElementById('px-msg').style.color = r.ok && r.count ? '' : '#dc2626';
+  document.getElementById('px-msg').textContent = r.ok
+    ? (r.direct_game_only ? '💾 บันทึกแล้ว (โหมด Direct IP — ไม่ใช้ Proxy)' : `💾 บันทึกสำเร็จ (${r.count||0} IP Webshare/Pool พร้อมใช้งาน)`)
+    : ('❌ ' + r.err);
+  document.getElementById('px-msg').style.color = r.ok ? '' : '#dc2626';
   loadProxy();
 }
 async function testProxy(){
-  document.getElementById('px-msg').textContent = '⏳ กำลังทดสอบ Proxy...';
+  document.getElementById('px-msg').textContent = '⏳ กำลังทดสอบ Webshare Backbone (3128 / 9999 / 80)...';
   document.getElementById('px-msg').style.color = '';
   const r = await API.post('/api/proxy/test', _pxPayload());
   if (!r.ok){ document.getElementById('px-msg').textContent = '❌ ' + (r.err||'ทดสอบไม่สำเร็จ'); document.getElementById('px-msg').style.color='#dc2626'; return; }
   const alive = r.alive||0, total = r.total||0;
   document.getElementById('px-msg').textContent = alive > 0
-    ? `✅ ใช้งานได้ ${alive}/${total} IP (${(r.ips||[]).join(', ')})`
-    : (r.hint || `❌ Proxy ตาย/ปฏิเสธทั้งหมด (0/${total}) — วางรายการ IP:Port จาก Webshare หรือเช็ก Username/Password`);
+    ? `✓ สำเร็จ! IP: ${(r.ips||[]).join(', ')} (${r.best_ms||0}ms · พอร์ต ${r.best_port||'-'})`
+    : (r.hint || `❌ ทดสอบไม่ผ่าน (0/${total}) — ตรวจสอบ Username/Password หรือช่วง IP`);
   document.getElementById('px-msg').style.color = alive > 0 ? '#16a34a' : '#dc2626';
 }
 async function syncWebshare(){
   const key = (document.getElementById('ws-key')?.value || '').trim();
-  if (!key){ document.getElementById('px-msg').textContent = '❌ กรุณาใส่ Webshare API Token ก่อน'; return; }
+  if (!key){ document.getElementById('px-msg').textContent = '❌ กรุณาใส่ลิงก์ Download หรือ Webshare API Token ก่อน'; return; }
   document.getElementById('px-msg').textContent = '☁ กำลังดึงรายการ Proxy จาก Webshare...';
-  const r = await API.post('/api/proxy/webshare', {api_key: key, enabled: document.getElementById('px-on').checked});
+  const r = await API.post('/api/proxy/webshare', {api_key: key, enabled: !document.getElementById('px-direct').checked});
   document.getElementById('px-msg').textContent = r.ok ? `✅ ดึงจาก Webshare สำเร็จ ${r.count||0} IP` : ('❌ ' + (r.err||'ดึงไม่สำเร็จ'));
   document.getElementById('px-msg').style.color = r.ok ? '#16a34a' : '#dc2626';
   if (r.ok) loadProxy();
@@ -459,8 +551,12 @@ async function startRun(all){
     all: !!all,
     adb_mode: mode,
     devices: checked,
+    direct_game_only: !!document.getElementById('px-direct').checked,
     wait_manual: !!document.getElementById('wait-manual').checked,
     wait_sec: parseInt(document.getElementById('wait-sec').value||'120',10)||120,
+    black_screen_timeout: parseInt(document.getElementById('cfg-black').value||'8',10)||0,
+    max_net_swaps: parseInt(document.getElementById('cfg-swaps').value||'5',10)||5,
+    claim_7day: !!document.getElementById('cfg-7day').checked,
   });
   document.getElementById('status').textContent = r.ok ? `🚀 กำลังรัน ${r.started} ไฟล์บน ${r.devices} จอ...` : ('❌ ' + (r.err||r.msg));
   loadState();
@@ -617,16 +713,34 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if p == "/api/proxy":
-            raw_text = str(body.get("text") or "")
+            custom_text = str(body.get("custom_text") if "custom_text" in body else (body.get("text") or ""))
             u = str(body.get("username") or "")
             pw = str(body.get("password") or "")
             ak = str(body.get("api_key") or "")
-            enabled = bool(body.get("enabled", False))
+            ip_start = max(1, int(body.get("ip_start") or 1))
+            ip_count = max(1, min(5000, int(body.get("ip_count") or 1000)))
+            ws_port = int(body.get("ws_port") or 0)
+            direct_only = bool(body.get("direct_game_only", False))
+            enabled = (not direct_only) and bool(body.get("enabled", True))
             try:
-                norm_text, nu, npw = _normalize_proxy_text(raw_text, u, pw)
-                _save_webshare_auth(nu, npw, ak)
+                norm_text, nu, npw, _cnt = _build_proxy_pool_text(custom_text, u, pw, ip_start, ip_count, ws_port)
+                _save_login_cfg({
+                    "username": nu,
+                    "password": npw,
+                    "ip_start": ip_start,
+                    "ip_count": ip_count,
+                    "ws_port": ws_port,
+                    "api_key": ak.strip(),
+                    "custom_text": custom_text if any(proxy_bridge.parse_proxy_line(ln) for ln in custom_text.splitlines()) else "",
+                    "direct_game_only": not enabled,
+                    "black_screen_timeout": max(0, int(body.get("black_screen_timeout") or 8)),
+                    "wait_sec": max(30, min(600, int(body.get("wait_sec") or 120))),
+                    "max_net_swaps": max(1, min(20, int(body.get("max_net_swaps") or 5))),
+                    "claim_7day": bool(body.get("claim_7day", False)),
+                    "wait_manual": bool(body.get("wait_manual", False)),
+                })
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
-                if enabled:
+                if enabled and norm_text.strip():
                     proxy_bridge.start_proxy_watchdog(interval=15)
                 else:
                     proxy_bridge.get_proxy_manager().disable_all("web ui disabled")
@@ -639,25 +753,44 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if p == "/api/proxy/test":
-            raw_text = str(body.get("text") or "")
-            u = str(body.get("username") or "")
-            pw = str(body.get("password") or "")
+            custom_text = str(body.get("custom_text") if "custom_text" in body else (body.get("text") or ""))
+            u = mumu.clean_webshare_base_user(str(body.get("username") or ""))
+            pw = str(body.get("password") or "").strip()
+            ip_start = max(1, int(body.get("ip_start") or 1))
+            ws_port = int(body.get("ws_port") or 0)
             try:
-                norm_text, _, _ = _normalize_proxy_text(raw_text, u, pw)
-                specs = proxy_bridge.parse_proxy_list(norm_text)
-                if not specs:
-                    self._send(200, json.dumps({"ok": False, "err": "ยังไม่มี Proxy ในช่อง (ใส่ IP:Port หรือ Username+Password ของ Webshare)"}).encode("utf-8"))
+                # Test custom lines if supplied; otherwise probe Webshare Backbone ip_start (-1) cleanly
+                valid_custom = [
+                    ln.strip() for ln in custom_text.splitlines()
+                    if ln.strip() and proxy_bridge.parse_proxy_line(ln.strip()) is not None
+                ]
+                best_port = ws_port
+                if valid_custom:
+                    norm_text, _, _, _ = _build_proxy_pool_text("\n".join(valid_custom[:6]), u, pw, ip_start, 6, ws_port)
+                    specs = proxy_bridge.parse_proxy_list(norm_text)[:6]
+                elif u and pw:
+                    best_port = ws_port if ws_port > 0 else mumu.pick_best_webshare_port(u, pw, ip_index=ip_start)
+                    sample_lines = mumu.build_webshare_backbone_lines(u, pw, ip_start=ip_start, ip_count=1, port=best_port)
+                    specs = proxy_bridge.parse_proxy_list("\n".join(sample_lines))
+                else:
+                    self._send(200, json.dumps({"ok": False, "err": "กรุณากรอก Username และ Password หรือวาง IP:Port ก่อน"}).encode("utf-8"))
                     return
-                results = proxy_bridge.test_proxy_list(specs, max_workers=min(8, len(specs)))
+                results = proxy_bridge.test_proxy_list(specs, max_workers=min(6, len(specs)))
                 ok_res = [r for r in results if r.get("ok")]
                 ips = [str(r.get("ip") or "") for r in ok_res[:3] if r.get("ip")]
+                best_ms = min([int(r.get("latency_ms") or 0) for r in ok_res], default=0)
+                if not best_port and ok_res and specs:
+                    best_port = specs[0].port
                 hint = ""
                 for r in results:
-                    st_lbl = f"✅ {r.get('ip')} ({r.get('latency_ms')}ms)" if r.get("ok") else f"❌ {r.get('error') or 'fail'}"
+                    st_lbl = f"✓ {r.get('ip')} ({r.get('latency_ms')}ms)" if r.get("ok") else f"❌ {r.get('error') or 'fail'}"
                     _log(f"[ProxyTest] {r.get('proxy')}: {st_lbl}")
                     if not r.get("ok") and "407" in str(r.get("error") or "") and not hint:
-                        hint = "❌ Webshare ปฏิเสธ (407): แพ็กเกจ Free/Static ต้องวางรายการ IP:Port จากหน้า Webshare -> Proxy List (หรือลิงก์ Download) ด้านล่างด้วย ใช้ p.webshare.io:80 อย่างเดียวไม่ได้"
-                self._send(200, json.dumps({"ok": True, "alive": len(ok_res), "total": len(results), "ips": ips, "hint": hint, "results": results}).encode("utf-8"))
+                        hint = "❌ Webshare ปฏิเสธ (407): ตรวจสอบ Username/Password หรือเปิดใช้ช่วง IP (เช่น -1..1000)"
+                self._send(200, json.dumps({
+                    "ok": True, "alive": len(ok_res), "total": len(results),
+                    "ips": ips, "best_ms": best_ms, "best_port": best_port, "hint": hint, "results": results,
+                }).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
             return
@@ -672,20 +805,18 @@ class Handler(BaseHTTPRequestHandler):
                     if resp.status_code != 200:
                         raise RuntimeError(f"Download HTTP {resp.status_code}")
                     raw_dl = resp.text
-                    ws_cur = _load_webshare_auth()
-                    norm_text, nu, npw = _normalize_proxy_text(raw_dl, ws_cur.get("username", ""), ws_cur.get("password", ""))
-                    proxies = [ln for ln in norm_text.splitlines() if ln.strip()]
+                    lc = _load_login_cfg()
+                    norm_text, _, _, cnt = _build_proxy_pool_text(raw_dl, lc.get("username", ""), lc.get("password", ""))
                 else:
                     proxies = runner.sync_webshare_proxies(ak, out_path="")
-                    ws_cur = _load_webshare_auth()
-                    nu, npw = ws_cur.get("username", ""), ws_cur.get("password", "")
                     norm_text = "\n".join(proxies) + ("\n" if proxies else "")
-                _save_webshare_auth(nu, npw, ak)
+                    cnt = len(proxies)
+                _save_login_cfg({"api_key": ak, "custom_text": norm_text, "direct_game_only": not enabled})
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
-                if enabled and proxies:
+                if enabled and cnt:
                     proxy_bridge.start_proxy_watchdog(interval=15)
                 st = _read_proxy_state()
-                _log(f"[Webshare] ☁ ดึงสำเร็จ {len(proxies)} IP")
+                _log(f"[Webshare] ☁ ดึงสำเร็จ {cnt} IP")
                 self._send(200, json.dumps({"ok": True, **st}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
@@ -752,6 +883,10 @@ class Handler(BaseHTTPRequestHandler):
             run_all = bool(body.get("all", False))
             wait_manual = bool(body.get("wait_manual", False))
             wait_sec = max(30, min(600, int(body.get("wait_sec") or 120)))
+            black_timeout = max(0, int(body.get("black_screen_timeout") if "black_screen_timeout" in body else 8))
+            max_net_swaps = max(1, min(20, int(body.get("max_net_swaps") or 5)))
+            claim_7day = bool(body.get("claim_7day", False))
+            direct_only = bool(body.get("direct_game_only", False))
             _sync_from_mumu_in()
             with _LOCK:
                 targets = [
@@ -769,7 +904,7 @@ class Handler(BaseHTTPRequestHandler):
             _ACTIVE[0] = True
             px_state = _read_proxy_state()
             px_pool = []
-            if px_state["enabled"]:
+            if px_state["enabled"] and not direct_only:
                 src_p, _ = web_app._resolve_proxy_source()
                 if src_p and os.path.isfile(src_p):
                     px_pool = runner.load_proxy_pool(src_p)
@@ -779,19 +914,19 @@ class Handler(BaseHTTPRequestHandler):
                 for s in devs:
                     mumu._clear_mumu_proxy(s)
             px_bal = web_app._ProxyBalancer(px_pool, cooldown_sec=10.0) if px_pool else None
-            _log(f"🚀 เริ่มเข้าเกม MuMu {len(targets)} ไฟล์ บน {len(devs)} จอ ({', '.join(devs)})")
+            _log(f"🚀 เริ่มเข้าเกม MuMu {len(targets)} ไฟล์ บน {len(devs)} จอ ({', '.join(devs)}) | Direct={direct_only} | จอดำ={black_timeout}s | 7day={claim_7day}")
 
             def _batch():
-                if px_state["enabled"] and px_pool:
+                if px_state["enabled"] and not direct_only and px_pool:
                     try:
-                        specs = proxy_bridge.parse_proxy_list(px_state.get("text") or "")
+                        specs = proxy_bridge.parse_proxy_list(open(src_cfg.PROXY_LIST_PATH, "r", encoding="utf-8", errors="replace").read())
                         if specs:
-                            chk = proxy_bridge.test_proxy_list(specs[:6], max_workers=min(6, len(specs)))
+                            chk = proxy_bridge.test_proxy_list(specs[:3], max_workers=min(3, len(specs)))
                             alive = sum(1 for r in chk if r.get("ok"))
                             if alive == 0:
-                                _log("❌ คำเตือน: Proxy ทุกตัวในช่องทดสอบไม่ผ่าน (อาจหมดโควต้า/ตาย) — เกมอาจขึ้น Unknown error (ปิด Proxy หรือเปลี่ยน IP ใหม่)")
+                                _log("❌ คำเตือน: Proxy ทดสอบไม่ผ่าน (เช็ก Username/Password หรือเปิด Direct IP)")
                             else:
-                                _log(f"🌐 ทดสอบ Proxy ผ่าน {alive}/{len(chk)} ตัว")
+                                _log(f"🌐 Webshare/Proxy พร้อมใช้งาน ({alive}/{len(chk)} ตัวอย่างผ่าน · พูล {len(specs)} IP)")
                     except Exception:
                         pass
                 q_ids: queue.Queue[str] = queue.Queue()
@@ -817,6 +952,8 @@ class Handler(BaseHTTPRequestHandler):
                             wait_sec=wait_sec, wait_manual=wait_manual,
                             proxy_pool=px_pool, proxy_bal=px_bal, proxy_idx=px_idx,
                             save_lock=_SAVE_LOCK, log_fn=_log, stop_ev=_STOP_EV, detail_out=detail,
+                            black_screen_timeout=black_timeout, max_net_swaps=max_net_swaps,
+                            claim_7day=claim_7day, direct_only=direct_only,
                         )
                         with _LOCK:
                             if rid in _ROWS:

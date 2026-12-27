@@ -24,6 +24,8 @@ bin/certs/
 bin/proxy.ini
 bin/proxy.txt
 bin/proxy_runtime.json
+bin/webshare_auth.json
+bin/mumu_login_config.json
 bin/chan-proxy/*.txt
 !bin/chan-proxy/*.example
 !bin/chan-proxy/README.txt
