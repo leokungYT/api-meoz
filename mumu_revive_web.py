@@ -100,15 +100,18 @@ def _normalize_proxy_text(raw_text: str, username: str = "", password: str = "")
         u, pw = raw_lines[0], raw_lines[1]
         raw_lines = []
 
-    if not raw_lines and u and pw:
+    parsed_pairs = [(ln, proxy_bridge.parse_proxy_line(ln)) for ln in raw_lines]
+    # Drop leftover plain non-proxy lines (like old pasted username/password) if we have auth
+    if u and pw and all(sp is None for _, sp in parsed_pairs):
+        parsed_pairs = []
+
+    if not parsed_pairs and u and pw:
         uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
         return f"http://{uq}:{pq}@p.webshare.io:80\n", u, pw
 
     out_lines: List[str] = []
-    for ln in raw_lines:
-        spec = proxy_bridge.parse_proxy_line(ln)
+    for ln, spec in parsed_pairs:
         if spec is None:
-            out_lines.append(ln)
             continue
         if not spec.user and u and pw:
             uq, pq = quote(u, safe="-._~"), quote(pw, safe="-._~")
@@ -216,8 +219,9 @@ _HTML = r"""<!doctype html>
   header button{white-space:nowrap;flex-shrink:0}
   .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:#e2e8f0;color:#1e293b}
   .pill.g{background:#dcfce7;color:#166534}.pill.b{background:#dbeafe;color:#1d4ed8}.pill.y{background:#fef3c7;color:#92400e}.pill.r{background:#fee2e2;color:#b91c1c}
-  .wrap{max-width:1200px;margin:18px auto;padding:0 18px}
-  .grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
+  .wrap{max-width:1280px;margin:18px auto;padding:0 18px}
+  .grid{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;align-items:start}
+  .grid > div{min-width:0}
   @media(max-width:900px){.grid{grid-template-columns:1fr}}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 1px 3px rgba(15,23,42,.05)}
   h2{margin:0 0 10px;font-size:16px}
@@ -285,7 +289,7 @@ _HTML = r"""<!doctype html>
           </div>
         </div>
         <div class="row" style="margin-bottom:8px;gap:6px">
-          <input type="text" id="ws-key" style="flex:1" placeholder="(ไม่บังคับ) Webshare API Token เพื่อดึง IP อัตโนมัติ">
+          <input type="text" id="ws-key" style="flex:1" placeholder="วางลิงก์ Download ของ Webshare (https://proxy.webshare.io/...) หรือ API Token">
           <button class="ghost" onclick="syncWebshare()">☁ ดึง Webshare</button>
         </div>
         <textarea id="px-txt" rows="4" placeholder="วาง Proxy 1 บรรทัดต่อ 1 ตัว (หรือปล่อยว่างถ้าใส่แค่ Username/Password ด้านบน ระบบจะใช้ p.webshare.io:80 ให้อัตโนมัติ):&#10;198.23.239.134:6540&#10;123.45.67.89:8080:user:pass&#10;http://user:pass@ip:port&#10;socks5://user:pass@ip:port"></textarea>
@@ -424,7 +428,7 @@ async function testProxy(){
   const alive = r.alive||0, total = r.total||0;
   document.getElementById('px-msg').textContent = alive > 0
     ? `✅ ใช้งานได้ ${alive}/${total} IP (${(r.ips||[]).join(', ')})`
-    : `❌ Proxy ตาย/หมดโควต้าทั้งหมด (0/${total}) — กรุณาตรวจสอบ IP/รหัสผ่าน หรือปิดสวิตช์ Proxy`;
+    : (r.hint || `❌ Proxy ตาย/ปฏิเสธทั้งหมด (0/${total}) — วางรายการ IP:Port จาก Webshare หรือเช็ก Username/Password`);
   document.getElementById('px-msg').style.color = alive > 0 ? '#16a34a' : '#dc2626';
 }
 async function syncWebshare(){
@@ -647,10 +651,13 @@ class Handler(BaseHTTPRequestHandler):
                 results = proxy_bridge.test_proxy_list(specs, max_workers=min(8, len(specs)))
                 ok_res = [r for r in results if r.get("ok")]
                 ips = [str(r.get("ip") or "") for r in ok_res[:3] if r.get("ip")]
+                hint = ""
                 for r in results:
                     st_lbl = f"✅ {r.get('ip')} ({r.get('latency_ms')}ms)" if r.get("ok") else f"❌ {r.get('error') or 'fail'}"
                     _log(f"[ProxyTest] {r.get('proxy')}: {st_lbl}")
-                self._send(200, json.dumps({"ok": True, "alive": len(ok_res), "total": len(results), "ips": ips, "results": results}).encode("utf-8"))
+                    if not r.get("ok") and "407" in str(r.get("error") or "") and not hint:
+                        hint = "❌ Webshare ปฏิเสธ (407): แพ็กเกจ Free/Static ต้องวางรายการ IP:Port จากหน้า Webshare -> Proxy List (หรือลิงก์ Download) ด้านล่างด้วย ใช้ p.webshare.io:80 อย่างเดียวไม่ได้"
+                self._send(200, json.dumps({"ok": True, "alive": len(ok_res), "total": len(results), "ips": ips, "hint": hint, "results": results}).encode("utf-8"))
             except Exception as exc:
                 self._send(200, json.dumps({"ok": False, "err": str(exc)}).encode("utf-8"))
             return
@@ -659,10 +666,21 @@ class Handler(BaseHTTPRequestHandler):
             ak = str(body.get("api_key") or "").strip()
             enabled = bool(body.get("enabled", True))
             try:
-                proxies = runner.sync_webshare_proxies(ak, out_path="")
-                ws_cur = _load_webshare_auth()
-                _save_webshare_auth(ws_cur.get("username", ""), ws_cur.get("password", ""), ak)
-                norm_text = "\n".join(proxies) + ("\n" if proxies else "")
+                if ak.startswith("http://") or ak.startswith("https://"):
+                    import requests as _req
+                    resp = _req.get(ak, timeout=20)
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"Download HTTP {resp.status_code}")
+                    raw_dl = resp.text
+                    ws_cur = _load_webshare_auth()
+                    norm_text, nu, npw = _normalize_proxy_text(raw_dl, ws_cur.get("username", ""), ws_cur.get("password", ""))
+                    proxies = [ln for ln in norm_text.splitlines() if ln.strip()]
+                else:
+                    proxies = runner.sync_webshare_proxies(ak, out_path="")
+                    ws_cur = _load_webshare_auth()
+                    nu, npw = ws_cur.get("username", ""), ws_cur.get("password", "")
+                    norm_text = "\n".join(proxies) + ("\n" if proxies else "")
+                _save_webshare_auth(nu, npw, ak)
                 proxy_bridge.save_proxy_settings({"enabled": "1" if enabled else "0"}, proxy_list_text=norm_text)
                 if enabled and proxies:
                     proxy_bridge.start_proxy_watchdog(interval=15)
