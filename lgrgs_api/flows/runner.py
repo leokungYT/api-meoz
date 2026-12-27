@@ -9,6 +9,8 @@ bodies are not recovered yet - see README "Open items".
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+import os
+import re
 import threading
 import time
 
@@ -1614,6 +1616,77 @@ def tutorial_confirms_for_account(level: int = 1, last_stage_num: int = 0) -> Tu
     return tuple(keys)
 
 
+def resolve_custom_nickname(
+    template: str,
+    *,
+    rsn: str = "",
+    uid: str = "",
+    seq: int = 1,
+    filename: str = "",
+    max_len: int = 24,
+) -> str:
+    """Render a custom nickname template with optional ``{rand}``, ``{n}``, ``{rsn}``, ``{uid}``, ``{file}`` tokens."""
+    raw = str(template or "").strip()
+    if not raw:
+        return ""
+    import random as _rnd
+    import string as _str
+
+    alpha = _str.ascii_lowercase + _str.digits
+    fstem = re.sub(r"[^0-9A-Za-z\u0E00-\u0E7F_\-]+", "", os.path.splitext(os.path.basename(filename or ""))[0])[:10]
+
+    def _sub(m):
+        tok = m.group(1).lower()
+        if tok in ("rand", "rand4"):
+            return "".join(_rnd.choice(alpha) for _ in range(4))
+        if tok == "rand6":
+            return "".join(_rnd.choice(alpha) for _ in range(6))
+        if tok in ("n", "num", "idx"):
+            return str(max(1, int(seq or 1)))
+        if tok == "rsn":
+            return str(rsn or "").strip()
+        if tok == "uid":
+            return str(uid or "")[-6:]
+        if tok == "file":
+            return fstem
+        return m.group(0)
+
+    rendered = re.sub(r"\{(rand|rand4|rand6|n|num|idx|rsn|uid|file)\}", _sub, raw, flags=re.I)
+    rendered = re.sub(r"[\r\n\t]+", " ", rendered).strip()
+    if max_len > 0 and len(rendered) > max_len:
+        rendered = rendered[:max_len].strip()
+    return rendered
+
+
+def apply_custom_nickname(
+    api: LgrgsApi,
+    template: str,
+    *,
+    rsn: str = "",
+    uid: str = "",
+    seq: int = 1,
+    filename: str = "",
+    on_log=None,
+) -> str:
+    """Set player nickname via ``POST /player/name`` before battling; returns applied name or ``""``."""
+    nick = resolve_custom_nickname(template, rsn=rsn, uid=uid, seq=seq, filename=filename)
+    if not nick:
+        return ""
+    try:
+        res = api.player_set_name(nick)
+        final_name = nick
+        if isinstance(res, Mapping):
+            pl = res.get("player") if isinstance(res.get("player"), Mapping) else {}
+            final_name = str(res.get("userName") or pl.get("userName") or nick).strip() or nick
+        if on_log is not None:
+            on_log(f"✏️ เปลี่ยนชื่อก่อนตี → {final_name}")
+        return final_name
+    except Exception as exc:
+        if on_log is not None:
+            on_log(f"⚠️ เปลี่ยนชื่อ '{nick}' ไม่สำเร็จ ({str(exc)[:80]})")
+        return ""
+
+
 def confirm_tutorials_for_session(
     api: LgrgsApi,
     *,
@@ -1622,6 +1695,8 @@ def confirm_tutorials_for_session(
     parallel: int = 12,
     include_all: bool = False,
     skip_confirms: bool = False,
+    skip_name: bool = False,
+    custom_name: str = "",
 ) -> Dict[str, Any]:
     """Confirm nickname + optional level-appropriate tutorial flags on a session.
 
@@ -1640,13 +1715,15 @@ def confirm_tutorials_for_session(
     )
 
     nick_set = False
-    nick = str(getattr(lr, "rsn", "") or (lr.uid[:8] if getattr(lr, "uid", "") else "")).strip()
-    if nick:
-        try:
-            api.player_set_name(nick)
-            nick_set = True
-        except Exception:
-            pass
+    nick = ""
+    if not skip_name:
+        nick = str(custom_name or getattr(lr, "rsn", "") or (lr.uid[:8] if getattr(lr, "uid", "") else "")).strip()
+        if nick:
+            try:
+                api.player_set_name(nick)
+                nick_set = True
+            except Exception:
+                pass
 
     if skip_confirms:
         return {
@@ -2050,6 +2127,9 @@ def pvp_grind_session(
     on_log=None,
     on_progress=None,
     home_payload: Optional[Mapping[str, Any]] = None,
+    custom_name: str = "",
+    seq: int = 1,
+    filename: str = "",
 ) -> Dict[str, Any]:
     """Exchange rubies -> Rainbow Feathers (`SCND_HEART` via `/coin/purchase`) then run
     PvP battles (`pick` -> `enter` -> `save`) until feathers & rubies are spent.
@@ -2083,6 +2163,12 @@ def pvp_grind_session(
 
     if 0 < level < 30:
         raise RuntimeError(f"ต้อง LV 30+ ถึงจะลง PvP ได้ (ไอดีนี้ LV {level} — ยังไม่ตัดรูบี้)")
+
+    applied_nick = ""
+    if custom_name:
+        applied_nick = apply_custom_nickname(
+            api, custom_name, rsn=rsn, uid=uid, seq=seq, filename=filename, on_log=_log
+        )
 
     # Ensure pvpteam slot 1 has units before entering PvP.
     try:
@@ -2406,6 +2492,7 @@ def pvp_grind_session(
 
     return {
         "rsn": rsn,
+        "nickname": applied_nick,
         "level": level,
         "trophy_start": trophy_start,
         "trophy_end": trophy_now,

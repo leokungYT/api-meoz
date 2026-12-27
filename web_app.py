@@ -5767,6 +5767,18 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                 pass
 
         short_tag = rsn or (rec.get("filename") or fid)[:18]
+        applied_nick = ""
+        _cname = str(opts.get("custom_name") or "").strip()
+        if _cname:
+            applied_nick = runner.apply_custom_nickname(
+                api,
+                _cname,
+                rsn=rsn,
+                uid=uid,
+                seq=int(opts.get("_seq") or 1),
+                filename=str(rec.get("filename") or ""),
+                on_log=lambda m: _farm_log(f"[{short_tag}] {m}"),
+            )
         # Skip pre-stage upgrade pass when gold is still low; post-stage runs with all earned Gold.
         if upgrade_mineral and not do_special_quest and pre_level >= 20:
             _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
@@ -6128,6 +6140,7 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                 runner.confirm_tutorials_for_session(
                     api, level=cur_level, last_stage_num=effective_cleared,
                     parallel=8, skip_confirms=bool(opts.get("natural_adb", True)),
+                    skip_name=bool(applied_nick),
                 )
             except Exception:
                 pass
@@ -8930,6 +8943,7 @@ class Handler(BaseHTTPRequestHandler):
                 "max_swaps":   max(0, min(1000, int(_raw_ms) if _raw_ms is not None else 0)),
                 "stop_ruby":   max(0, int(body.get("stop_ruby") or 0)),
                 "wait_sec":    max(0, min(10, int(body.get("wait_sec") or 0))),
+                "custom_name": str(body.get("custom_name") or "").strip(),
             }
             db = _pvp_db_load()
             if rerun_all:
@@ -8952,22 +8966,23 @@ class Handler(BaseHTTPRequestHandler):
                                           "max_battles": opts["max_battles"],
                                           "max_swaps": opts["max_swaps"]})
             px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
+            nm_txt = f" · ตั้งชื่อ='{opts['custom_name']}'" if opts.get("custom_name") else ""
             lim_b = opts['max_battles'] or "∞"
             lim_s = opts['max_swaps'] or "∞"
             _pvp_log(f"🚀 เริ่มเรื้อน PvP {len(target_ids)} ไอดี · {workers} workers{px_txt}"
-                     f" · แลกขน≤{lim_s} · ตี≤{lim_b} · เหลือรูบี้={opts['stop_ruby']}")
+                     f" · แลกขน≤{lim_s} · ตี≤{lim_b} · เหลือรูบี้={opts['stop_ruby']}{nm_txt}")
             def _run_pvp_batch():
                 import queue as _q
                 qu = _q.Queue()
-                for pid in target_ids: qu.put(pid)
+                for idx, pid in enumerate(target_ids, 1): qu.put((idx, pid))
                 done = {"n": 0, "ok": 0, "part": 0, "fail": 0}
                 lk = threading.Lock()
                 def _w():
                     while not _PVP_STOP_EV.is_set():
-                        try: pid = qu.get_nowait()
+                        try: idx, pid = qu.get_nowait()
                         except Exception: return
                         try:
-                            rec = _pvp_run_one(pid, opts,
+                            rec = _pvp_run_one(pid, {**opts, "_seq": idx},
                                                proxy_bal=proxy_bal,
                                                stop_ev=_PVP_STOP_EV)
                             st = rec.get("status")
@@ -9060,6 +9075,7 @@ class Handler(BaseHTTPRequestHandler):
                 "auto_giftbox": bool(body.get("auto_giftbox", True)),
                 "rename_xml": bool(body.get("rename_xml", True)),
                 "wait_sec": max(0, min(10, int(body.get("wait_sec") or 0))),
+                "custom_name": str(body.get("custom_name") or "").strip(),
             }
             db = _farm_db_load()
             if rerun_all:
@@ -9085,23 +9101,24 @@ class Handler(BaseHTTPRequestHandler):
             jid = _job_new("farm_ruby", {"count": len(target_ids), "workers": workers,
                                          "start_stage": start_stage, "end_stage": end_stage})
             px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
-            _farm_log(f"🚀 เริ่มไก่บี้ {len(target_ids)} ไอดี · {workers} workers{px_txt} · st{start_stage:02d}→st{end_stage:02d}")
+            nm_txt = f" · ตั้งชื่อ='{opts['custom_name']}'" if opts.get("custom_name") else ""
+            _farm_log(f"🚀 เริ่มไก่บี้ {len(target_ids)} ไอดี · {workers} workers{px_txt} · st{start_stage:02d}→st{end_stage:02d}{nm_txt}")
             def _run_farm_batch():
                 import queue as _q
                 q = _q.Queue()
-                for fid in target_ids:
-                    q.put(fid)
+                for idx, fid in enumerate(target_ids, 1):
+                    q.put((idx, fid))
                 done = {"n": 0, "ok": 0, "part": 0, "fail": 0}
                 lk = threading.Lock()
                 def _w():
                     while not _FARM_STOP_EV.is_set():
                         try:
-                            fid = q.get_nowait()
+                            idx, fid = q.get_nowait()
                         except Exception:
                             return
                         try:
                             rec = _farm_run_one(
-                                fid, opts,
+                                fid, {**opts, "_seq": idx},
                                 proxy_bal=proxy_bal,
                                 stop_ev=_FARM_STOP_EV,
                             )
@@ -10098,6 +10115,9 @@ def _pvp_run_one(pid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=No
             on_log=_on_log,
             on_progress=_on_progress,
             home_payload=home,
+            custom_name=str(opts.get("custom_name") or ""),
+            seq=int(opts.get("_seq") or 1),
+            filename=str(rec.get("filename") or ""),
         )
         status = "stopped" if (stop_ev is not None and stop_ev.is_set()) else "done"
         patch = {

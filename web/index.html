@@ -950,6 +950,10 @@
               </select>
             </div>
           </div>
+          <div style="margin-top:8px">
+            <label title="เปลี่ยนชื่อในเกม (Change Nickname) ก่อนเริ่มตีด่าน · เว้นว่าง = ใช้ชื่อเดิม">✏️ Custom ชื่อในเกมก่อนตี (เว้นว่าง = ไม่เปลี่ยน)</label>
+            <input id="fm-custom-name" placeholder="เช่น IDINเอง หรือ IDIN_{rand} / IDIN_{n} (รองรับ {rand}, {rand6}, {n}, {rsn}, {uid}, {file})">
+          </div>
           <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px">
             <label class="sw" title="ทำ Special Quest #1–#30 ควบคู่กับการเล่นด่านอัตโนมัติ (PVP, Special Stage, สมบัติ, กิลด์, อัปตัว, ติดเกียร์ทีม 1, EXP Booster)">
               <input type="checkbox" id="fm-special-quest" checked><i></i>
@@ -1135,6 +1139,10 @@
               <label>Workers (1–128)</label>
               <input id="pv-workers" type="number" min="1" max="128" value="10">
             </div>
+          </div>
+          <div style="margin-top:8px">
+            <label title="เปลี่ยนชื่อในเกม (Change Nickname) ก่อนลงตี PvP · เว้นว่าง = ใช้ชื่อเดิม">✏️ Custom ชื่อในเกมก่อนตี PvP (เว้นว่าง = ไม่เปลี่ยน)</label>
+            <input id="pv-custom-name" placeholder="เช่น IDINเอง หรือ IDIN_{rand} / IDIN_{n} (รองรับ {rand}, {rand6}, {n}, {rsn}, {uid}, {file})">
           </div>
           <div style="display:grid;grid-template-columns:repeat(1,1fr);gap:8px;margin-top:10px">
             <label class="sw" title="ใช้ Proxy Pool (bin/chan-proxy / bin/proxy.txt) พร้อมสลับอัตโนมัติ">
@@ -3198,7 +3206,7 @@ window.PICKED_LIST = window.PICKED_LIST || [];   // [{g, targets:[]}]
 let _uiSaveTimer = null;
 function _collectAllSettings(){
   const dump = {};
-  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS, PV_IDS).forEach(id=>{
     const el = document.getElementById(id);
     if (el) dump[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
   });
@@ -3308,9 +3316,10 @@ const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-
 const TM_IDS  = ['tm-mode','tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-presets','xg-grade','xg-index','xg-per','xg-pay','xg-workers',
                  'xg-keep-rolling','xg-claim-first','xg-keep-miss','xg-auto-event','xg-proxy-pool','xg-hit-only'];
-const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode',
+const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode','fm-custom-name',
                  'fm-special-quest','fm-upgrade-mineral','fm-buy-exp','fm-fill-team5',
                  'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-repeat-max','fm-proxy-pool'];
+const PV_IDS  = ['pv-maxb','pv-maxs','pv-stop-rb','pv-workers','pv-proxy-pool','pv-custom-name'];
 function settingsSave(){
   try{
     const dump = _collectAllSettings();
@@ -3331,7 +3340,7 @@ function settingsHydrate(){
   }catch(e){}
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS, PV_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);
@@ -4971,6 +4980,7 @@ async function fmStartRun(rerunAll){
     rename_xml: !!document.getElementById('fm-rename')?.checked,
     repeat_max_stage: !!document.getElementById('fm-repeat-max')?.checked,
     use_proxy_pool: !!document.getElementById('fm-proxy-pool')?.checked,
+    custom_name: (document.getElementById('fm-custom-name')?.value || '').trim(),
     rerun_all: !!rerunAll,
   };
   if (st) st.textContent = `กำลังเริ่มไก่บี้ (st${String(startStage).padStart(2,'0')} → st${String(endStage).padStart(2,'0')})...`;
@@ -5106,6 +5116,7 @@ async function pvStartRun(rerunAll){
     max_swaps:   Number.isFinite(msRaw) ? Math.max(0, Math.min(1000, msRaw)) : 0,
     stop_ruby:   Math.max(0, parseInt(document.getElementById('pv-stop-rb')?.value || '0', 10) || 0),
     use_proxy_pool: !!document.getElementById('pv-proxy-pool')?.checked,
+    custom_name: (document.getElementById('pv-custom-name')?.value || '').trim(),
     rerun_all: !!rerunAll,
   };
   if (st) st.textContent = 'กำลังเริ่มเรื้อน PvP ...';
