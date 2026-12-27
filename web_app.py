@@ -2448,18 +2448,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                 funds_out = True
                                 final_error = msg
                                 break
-                            # 104404 = the server refuses this banner for this
-                            # account. It is not a wallet problem — rubies stayed
-                            # at 20 and every guest died after one attempt. Two
-                            # causes, both recoverable:
-                            #   1. gachaId went stale (banner rotated since the
-                            #      price list was read) -> re-read /gacha/info
-                            #   2. the banner genuinely is not open for this
-                            #      account/region -> skip it, try the next one
-                            if "104404" in msg:
+                            # 104404 / 104206 = the server refuses this banner for this
+                            # account (expired, closed, rotated gachaId, or region lock).
+                            #   1. gachaId went stale -> re-read /gacha/info
+                            #   2. banner closed/unavailable (104206 on confirm) -> skip it, try next
+                            if "104404" in msg or "104206" in msg:
+                                err_code = "104206" if "104206" in msg else "104404"
                                 banner_dead[0] += 1
                                 if banner_dead[0] == 1:
-                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ตอบ 104404"
+                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ตอบ {err_code}"
                                                   f" — อ่าน gacha_info ใหม่แล้วลองอีกรอบ")
                                     try:
                                         rows = _get_gacha_overview_cached(name, proxy=g_proxy[0], force=True)
@@ -2473,10 +2470,6 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                             b_gacha = new_g
                                             banner_dead[0] = 0
                                             continue
-                                        # gachaId is fresh.  If we were paying by ticket,
-                                        # 104404 most likely means "this banner doesn't take
-                                        # tickets" rather than "banner closed" — switch to
-                                        # rubies once before deciding the banner is dead.
                                         if want_ticket and b_pay != "ticket" and not is_event_ticket:
                                             _job_log(jid, f"     ตู้{role} ไม่รับตั๋ว ลอง ruby แทน")
                                             want_ticket = False
@@ -2485,17 +2478,15 @@ def _run_reroll_worker(jid, group, gacha_id, gacha_index, targets, presets,
                                             continue
                                     except Exception as exc:
                                         _job_log(jid, f"     อ่าน gacha_info ไม่ได้: {str(exc)[:70]}")
-                                    # Not a ticket attempt, or we couldn't refresh the
-                                    # catalogue: the banner genuinely refuses this account.
                                     banner_dead[0] = 2
-                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
+                                    _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ {err_code}"
                                               f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
-                                    final_error = (f"104404: banner {b_group}/{b_index} "
+                                    final_error = (f"{err_code}: banner {b_group}/{b_index} "
                                                    f"refused twice (gachaId {b_gacha})")
                                     break
-                                _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ 104404"
+                                _job_log(jid, f"  [r{round_n}] ตู้{role} ยังตอบ {err_code}"
                                               f" — ตู้นี้ใช้กับไอดีนี้ไม่ได้ ข้าม")
-                                final_error = (f"104404: banner {b_group}/{b_index} "
+                                final_error = (f"{err_code}: banner {b_group}/{b_index} "
                                                f"refused twice (gachaId {b_gacha})")
                                 break
                             final_error = msg
@@ -4567,6 +4558,24 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             a.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
             return a
 
+        def _swap_api_proxy(cur_api, new_px):
+            """Rebuild LgrgsApi on a rotated proxy while keeping rotated cookies, login_result, and resource_timestamp."""
+            saved_cookies = cur_api.dump_cookies()
+            saved_lr = cur_api.login_result
+            saved_rt = cur_api.resource_timestamp
+            try:
+                cur_api.session.close()
+            except Exception:
+                pass
+            nxt = LgrgsApi(proxy=new_px)
+            if saved_cookies:
+                nxt.load_cookies(saved_cookies)
+            else:
+                nxt.load_cookies({"LF_AC": refreshed_lf or lf, "guestCookie": refreshed_lf or lf, "udid": udid})
+            nxt.login_result = saved_lr
+            nxt.resource_timestamp = saved_rt
+            return nxt
+
         api = _make_api(px_ref[0])
 
         # Step 1: Verify session + read ruby & UID (auto-refresh LF_AC on 401)
@@ -4702,15 +4711,20 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
 
         # Step 3: Load cached /gacha/info prices & optionally auto-append EVENT_TICKET banners
         overview_rows = _xg_overview_from_api(api)
-        prices = {
-            (row.get("group"), int(row.get("index") or 0)): {
-                "ruby": int(row.get("ruby") or 0),
-                "ticket": int(row.get("ticket") or 0),
-                "ticket_kind": str(row.get("ticket_kind") or ""),
-                "gacha_type": str(row.get("gacha_type") or row.get("type") or "").upper(),
+
+        def _build_prices(rows_list):
+            return {
+                (row.get("group"), int(row.get("index") or 0)): {
+                    "gacha_id": str(row.get("gacha_id") or ""),
+                    "ruby": int(row.get("ruby") or 0),
+                    "ticket": int(row.get("ticket") or 0),
+                    "ticket_kind": str(row.get("ticket_kind") or ""),
+                    "gacha_type": str(row.get("gacha_type") or row.get("type") or "").upper(),
+                }
+                for row in (rows_list or [])
             }
-            for row in overview_rows
-        }
+
+        prices = _build_prices(overview_rows)
 
         guest_chain = list(banners_chain)
         if auto_event_banner:
@@ -4725,6 +4739,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
         round_n = 0
         stop_guest = False
         final_error = ""
+        dead_banners: list[str] = []
 
         # Exact Auto Reroll multi-banner chaining loop (ตู้หลัก -> ตู้รอง -> ...)
         for b_idx, b_cfg in enumerate(guest_chain):
@@ -4738,7 +4753,23 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             if b_pay not in ("ticket", "ruby", "all"):
                 b_pay = pay_mode
 
+            # Skip expired/closed banners before burning reserve/confirm (104206/104404).
+            if prices and (b_group, b_index) not in prices:
+                with _GACHA_OVERVIEW_LOCK:
+                    _ov_age = time.time() - float(_GACHA_OVERVIEW_CACHE.get("at") or 0.0)
+                if _ov_age > 30.0:
+                    try:
+                        overview_rows = _xg_overview_from_api(api, force=True)
+                        prices = _build_prices(overview_rows)
+                    except Exception:
+                        pass
+                if prices and (b_group, b_index) not in prices:
+                    dead_banners.append(b_group)
+                    continue
+
             pinfo = prices.get((b_group, b_index)) or {}
+            if pinfo.get("gacha_id") and pinfo["gacha_id"] != b_gacha:
+                b_gacha = pinfo["gacha_id"]
             price_rb = int(pinfo.get("ruby") or 0)
             price_tk = int(pinfo.get("ticket") or 0)
             tk_kind = str(pinfo.get("ticket_kind") or "")
@@ -4809,7 +4840,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                                 break
                             if proxy_bal:
                                 px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
-                                api = _make_api(px_ref[0])
+                                api = _swap_api_proxy(api, px_ref[0])
                                 time.sleep(0.1)
                                 continue
                             rotated = _rotate_ip(f"xml-gacha:{xid}")
@@ -4833,11 +4864,13 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                         if "104107" in msg:
                             funds_out = True
                             break
-                        if "104404" in msg:
+                        if "104404" in msg or "104206" in msg:
                             banner_dead += 1
                             if banner_dead == 1:
                                 try:
                                     fresh_rows = _xg_overview_from_api(api, force=True)
+                                    overview_rows = fresh_rows
+                                    prices = _build_prices(fresh_rows)
                                     new_g = _resolve_gacha_id(fresh_rows, b_group, b_index)
                                     if not new_g:
                                         banner_dead = 2
@@ -4865,6 +4898,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                             stop_guest = True
                     elif banner_dead >= 2:
                         final_error = ""
+                        dead_banners.append(b_group)
                     else:
                         stop_guest = True
                     break
@@ -4905,6 +4939,9 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     if b_idx + 1 >= len(guest_chain):
                         stop_guest = True
                     break
+
+        if pulls_done == 0 and not final_error and dead_banners:
+            final_error = f"ตู้ที่เลือกหมดอายุ/ปิดแล้ว ({', '.join(dict.fromkeys(dead_banners))})"
 
         # Step 3b: On HIT, place ONLY the pulled HIT hero(es) center-out on Team 1
         if final_keep and all_matched:
@@ -4949,6 +4986,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             matched_clean.append({"code": code, "name": nm or code})
 
         orig_fn = rec.get("filename") or f"{xid}.xml"
+        is_err = bool(final_error and not final_keep and not pulls_done)
         dest_fp = ""
         if final_keep:
             hero_slug = "+".join(_safe_slug(h) for h in hero_names) or "HIT"
@@ -4958,6 +4996,10 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             out_dir = os.path.join(XML_GACHA_HIT_DIR, f"ranger({_grp_n})", hero_slug[:80])
             os.makedirs(out_dir, exist_ok=True)
             bucket = "HIT"
+        elif is_err:
+            out_fn = orig_fn
+            out_dir = ""
+            bucket = "ERROR"
         else:
             out_fn = orig_fn
             out_dir = XML_GACHA_NORAND_DIR
@@ -4987,7 +5029,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                     os.remove(old_out)
                 except OSError:
                     pass
-            if final_keep or keep_miss:
+            if not is_err and (final_keep or keep_miss):
                 dest_fp = os.path.join(out_dir, out_fn)
                 if os.path.exists(dest_fp):
                     base, ext = os.path.splitext(out_fn)
@@ -5005,7 +5047,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
                 pass
 
         return {
-            "status": "hit" if final_keep else "miss",
+            "status": "hit" if final_keep else ("error" if is_err else "miss"),
             "hit": bool(final_keep),
             "bucket": bucket,
             "out_filename": out_fn,
@@ -5021,7 +5063,7 @@ def _xg_run_one(xid: str, opts: dict, proxy_bal=None, jid: str = "", stop_ev: th
             "matched": matched_clean,
             "pulled": all_picked,
             "elapsed_ms": int((time.time() - t0) * 1000),
-            "error": final_error if (final_error and not pulls_done) else "",
+            "error": final_error if is_err else "",
         }
 
     px_ref = [proxy_bal.acquire() if proxy_bal else None]
@@ -9062,9 +9104,14 @@ class Handler(BaseHTTPRequestHandler):
                                 done["n"] += 1
                                 if rec.get("hit"):
                                     done["hit"] += 1
+                                elif rec.get("status") == "error":
+                                    done["fail"] += 1
                                 else:
                                     done["miss"] += 1
-                            _job_log(jid, f"  {'★ HIT' if rec.get('hit') else '· miss'} {rec.get('out_filename','?')} · r={rec.get('rounds',0)}")
+                            if rec.get("status") == "error":
+                                _job_log(jid, f"  ✗ {rec.get('out_filename','?')}: {(rec.get('error') or 'error')[:120]}")
+                            else:
+                                _job_log(jid, f"  {'★ HIT' if rec.get('hit') else '· miss'} {rec.get('out_filename','?')} · r={rec.get('rounds',0)}")
                         except Exception as exc:
                             with lk:
                                 done["n"] += 1
