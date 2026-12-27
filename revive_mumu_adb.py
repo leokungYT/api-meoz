@@ -633,11 +633,36 @@ def _handle_terms_screen(serial: str, img: np.ndarray) -> bool:
     return True
 
 
+def _tap_check_and_confirm(serial: str, short: str, _emit, chk_pos) -> None:
+    _emit(f"[{serial}] ✓ {short}: กด Check แล้วรอขั้นตอนถัดไป")
+    _tap(serial, chk_pos[0][0], chk_pos[0][1])
+    time.sleep(1.0)
+    aft = _screencap_bgr(serial)
+    if aft is not None:
+        if os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(aft, PIC_AUTHFAIL, 0.85):
+            return
+        for ok_fn in ("fikcheck.png", "fixokk.png", "ok1.png"):
+            p_ok = os.path.join(ROOT, "bin", "pic", ok_fn)
+            if os.path.isfile(p_ok):
+                fpos = ImgSearchADB(aft, p_ok, 0.80)
+                if fpos:
+                    _tap(serial, fpos[0][0], fpos[0][1])
+                    time.sleep(0.5)
+                    break
+
+
 def _run_refresh_check_seq(serial: str, short: str, _emit) -> bool:
-    """Click `refresh.png` (if visible), wait for `check.png`, click it, then confirm `fikcheck/fixokk`."""
+    """Click `check.png` directly if visible under authfail, else `refresh.png` -> `check.png`."""
     cur = _screencap_bgr(serial)
     if cur is None:
         return False
+    direct_chk = (
+        (ImgSearchADB(cur, PIC_CHECK, 0.82) if os.path.isfile(PIC_CHECK) else [])
+        or (ImgSearchADB(cur, PIC_RETRY, 0.82) if os.path.isfile(PIC_RETRY) else [])
+    )
+    if direct_chk:
+        _tap_check_and_confirm(serial, short, _emit, direct_chk)
+        return True
     rpos = ImgSearchADB(cur, PIC_REFRESH, 0.80) if os.path.isfile(PIC_REFRESH) else []
     if not rpos:
         return False
@@ -650,24 +675,14 @@ def _run_refresh_check_seq(serial: str, short: str, _emit) -> bool:
         if sub_img is None:
             time.sleep(0.6)
             continue
+        if os.path.isfile(PIC_AUTHFAIL) and ImgSearchADB(sub_img, PIC_AUTHFAIL, 0.85):
+            return True
         chk_pos = (
             (ImgSearchADB(sub_img, PIC_CHECK, 0.82) if os.path.isfile(PIC_CHECK) else [])
             or (ImgSearchADB(sub_img, PIC_RETRY, 0.82) if os.path.isfile(PIC_RETRY) else [])
         )
         if chk_pos:
-            _emit(f"[{serial}] ✓ {short}: กด Check แล้วรอขั้นตอนถัดไป")
-            _tap(serial, chk_pos[0][0], chk_pos[0][1])
-            time.sleep(1.0)
-            aft = _screencap_bgr(serial)
-            if aft is not None:
-                for ok_fn in ("fikcheck.png", "fixokk.png", "ok1.png"):
-                    p_ok = os.path.join(ROOT, "bin", "pic", ok_fn)
-                    if os.path.isfile(p_ok):
-                        fpos = ImgSearchADB(aft, p_ok, 0.80)
-                        if fpos:
-                            _tap(serial, fpos[0][0], fpos[0][1])
-                            time.sleep(0.5)
-                            break
+            _tap_check_and_confirm(serial, short, _emit, chk_pos)
             return True
         time.sleep(0.7)
     return True
@@ -980,15 +995,33 @@ def _process_one_on_mumu(
         clicked = False
         if _handle_terms_screen(serial, img):
             clicked = True
-        if not clicked and guest_taps < 3:
-            p_gl = os.path.join(ROOT, "bin", "pic", "Glogin.png")
-            gpos = ImgSearchADB(img, p_gl, 0.82) if os.path.isfile(p_gl) else []
-            if gpos:
-                _emit(f"[{serial}] 🔑 {short}: กด GUEST Login...")
-                _tap(serial, gpos[0][0], gpos[0][1])
-                guest_taps += 1
+        if not clicked:
+            p_gc = os.path.join(ROOT, "bin", "pic", "check-gusetid1.png")
+            gc_pos = ImgSearchADB(img, p_gc, 0.80) if os.path.isfile(p_gc) else []
+            if gc_pos:
+                _emit(f"[{serial}] 🔑 {short}: กด Log in ยืนยัน Guest...")
+                _tap(serial, gc_pos[0][0], gc_pos[0][1])
                 clicked = True
                 time.sleep(1.2)
+        if not clicked and guest_taps < 4:
+            for gfn in ("Glogin.png", "check-gusetid.png"):
+                p_gl = os.path.join(ROOT, "bin", "pic", gfn)
+                gpos = ImgSearchADB(img, p_gl, 0.82) if os.path.isfile(p_gl) else []
+                if gpos:
+                    _emit(f"[{serial}] 🔑 {short}: กด GUEST Login...")
+                    _tap(serial, gpos[0][0], gpos[0][1])
+                    guest_taps += 1
+                    clicked = True
+                    time.sleep(1.0)
+                    aft_g = _screencap_bgr(serial)
+                    p_gc = os.path.join(ROOT, "bin", "pic", "check-gusetid1.png")
+                    if aft_g is not None and os.path.isfile(p_gc):
+                        gc2 = ImgSearchADB(aft_g, p_gc, 0.80)
+                        if gc2:
+                            _emit(f"[{serial}] 🔑 {short}: กด Log in ยืนยัน Guest...")
+                            _tap(serial, gc2[0][0], gc2[0][1])
+                            time.sleep(1.2)
+                    break
         if not clicked:
             p_a5 = os.path.join(ROOT, "bin", "pic", "apple_th5.png")
             if os.path.isfile(p_a5) and ImgSearchADB(img, p_a5, 0.85):
