@@ -3218,23 +3218,34 @@ def _purge_stray_chk_accounts():
         except Exception: pass
     return moved
 
-def _stage_hero_xml_many(items: list[tuple[str, str, str, bool]]) -> tuple[int, int]:
+def _stage_hero_xml_many(items, on_step=None) -> tuple[int, int]:
     """Batch-stage ``(xml_text, filename, ext_path, external)`` into CHECKED_DB in one atomic save."""
     os.makedirs(CHECKED_DIR, exist_ok=True)
+    db = _checked_db_load()
+    existing_paths = {r.get("xml_path") for r in db.values() if isinstance(r, dict) and r.get("external") and r.get("xml_path")}
     now_ts = int(time.time())
     new_recs: dict[str, dict] = {}
     ok_cnt = 0
     fail_cnt = 0
-    for xml_text, filename, ext_path, is_ext in items:
+    skip_cnt = 0
+    for idx, (xml_text, filename, ext_path, is_ext) in enumerate(items, 1):
+        if is_ext and ext_path and ext_path in existing_paths:
+            skip_cnt += 1
+            if on_step and (idx % 200 == 0):
+                on_step(idx, ok_cnt, fail_cnt, skip_cnt, filename)
+            continue
         parsed = _parse_pref_xml(xml_text)
         if not parsed:
             fail_cnt += 1
+            if on_step and (idx % 200 == 0):
+                on_step(idx, ok_cnt, fail_cnt, skip_cnt, filename)
             continue
         short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
         cid = f"chk_{now_ts*1000}_{uuid.uuid4().hex[:6]}"
         name = f"chk_{short[:40]}_{cid[-6:]}"
         if is_ext and ext_path and os.path.isfile(ext_path):
             xml_path = ext_path
+            existing_paths.add(ext_path)
         else:
             xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
             with open(xml_path, "w", encoding="utf-8") as f:
@@ -3249,10 +3260,13 @@ def _stage_hero_xml_many(items: list[tuple[str, str, str, bool]]) -> tuple[int, 
             "_lf_ac": parsed["LF_AC"],
         }
         ok_cnt += 1
+        if on_step and (idx % 200 == 0):
+            on_step(idx, ok_cnt, fail_cnt, skip_cnt, filename)
     if new_recs:
-        db = _checked_db_load()
         db.update(new_recs)
         _checked_db_save(db)
+    if on_step:
+        on_step(ok_cnt + fail_cnt + skip_cnt, ok_cnt, fail_cnt, skip_cnt, "")
     return ok_cnt, fail_cnt
 
 
@@ -3577,68 +3591,115 @@ def _stage_json_batch(items: list[tuple[str, str, str, bool]], stage_fn, db_path
     return ok_n, fail_n
 
 
+_IMPORT_LOCKS: dict[str, threading.Lock] = {}
+_IMPORT_LOCKS_GUARD = threading.Lock()
+_IMPORT_PROG: dict[str, dict] = {}
+
+
+def _import_lock_for(kind: str) -> threading.Lock:
+    with _IMPORT_LOCKS_GUARD:
+        lk = _IMPORT_LOCKS.get(kind)
+        if lk is None:
+            lk = threading.Lock()
+            _IMPORT_LOCKS[kind] = lk
+        return lk
+
+
 def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
     """Drill into ``raw_path`` and batch-stage all XMLs for the requested tab queue."""
-    if kind == "check":
-        return _stage_hero_xml_many(_iter_xmls_from_path(raw_path))
-    if kind == "xml_gacha":
-        new_recs: dict[str, dict] = {}
-        ok_n, fail_n = 0, 0
-        for xml_text, filename, ext_path, is_ext in _iter_xmls_from_path(raw_path):
-            try:
-                rec = _xg_stage_xml(xml_text, filename, ext_path=ext_path, external=is_ext, persist=False)
-                new_recs[rec["id"]] = rec
-                ok_n += 1
-            except Exception:
-                fail_n += 1
-        if new_recs:
-            with XML_GACHA_LOCK:
-                db = _xg_load_locked()
-                db.update(new_recs)
-                _xg_write_disk_locked(db)
+    lk = _import_lock_for(kind)
+    if not lk.acquire(blocking=False):
+        raise RuntimeError("กำลังนำเข้าไฟล์อยู่แล้ว กรุณารอสักครู่...")
+    t0 = time.time()
+    _IMPORT_PROG[kind] = {"active": True, "phase": "scanning", "scanned": 0, "added": 0, "failed": 0, "skipped": 0, "started_at": t0}
+
+    def _upd(scanned: int, added: int, failed: int, skipped: int, cur: str = "", phase: str = "scanning"):
+        _IMPORT_PROG[kind] = {
+            "active": True, "phase": phase, "scanned": scanned, "added": added,
+            "failed": failed, "skipped": skipped, "file": cur, "started_at": t0,
+        }
+
+    try:
+        if kind == "check":
+            ok_n, fail_n = _stage_hero_xml_many(_iter_xmls_from_path(raw_path), on_step=_upd)
+            prev = _IMPORT_PROG.get(kind) or {}
+            _IMPORT_PROG[kind] = {"active": False, "phase": "done", "scanned": prev.get("scanned", ok_n + fail_n), "added": ok_n, "failed": fail_n, "skipped": prev.get("skipped", 0), "started_at": t0}
+            return ok_n, fail_n
+        if kind in ("xml_gacha", "login_batch"):
+            is_xg = (kind == "xml_gacha")
+            db_lock = XML_GACHA_LOCK if is_xg else LOGIN_LOCK
+            load_fn = _xg_load_locked if is_xg else _login_load_locked
+            write_fn = _xg_write_disk_locked if is_xg else _login_write_disk_locked
+            stage_fn = _xg_stage_xml if is_xg else _login_stage_xml
+            with db_lock:
+                cur_db = load_fn()
+                existing_paths = {
+                    r.get("xml_path") for r in cur_db.values()
+                    if isinstance(r, dict) and r.get("external") and r.get("xml_path")
+                }
+            new_recs: dict[str, dict] = {}
+            ok_n, fail_n, dup_n, scanned = 0, 0, 0, 0
+            for xml_text, filename, ext_path, is_ext in _iter_xmls_from_path(raw_path):
+                scanned += 1
+                if is_ext and ext_path and ext_path in existing_paths:
+                    dup_n += 1
+                else:
+                    try:
+                        rec = stage_fn(xml_text, filename, ext_path=ext_path, external=is_ext, persist=False)
+                        new_recs[rec["id"]] = rec
+                        if is_ext and ext_path:
+                            existing_paths.add(ext_path)
+                        ok_n += 1
+                    except Exception:
+                        fail_n += 1
+                if scanned % 200 == 0:
+                    _upd(scanned, ok_n, fail_n, dup_n, filename)
+            if new_recs:
+                _upd(scanned, ok_n, fail_n, dup_n, "", phase="saving")
+                with db_lock:
+                    db = load_fn()
+                    db.update(new_recs)
+                    write_fn(db)
+            _IMPORT_PROG[kind] = {"active": False, "phase": "done", "scanned": scanned, "added": ok_n, "failed": fail_n, "skipped": dup_n, "started_at": t0}
+            return ok_n, fail_n
+
+        items = _collect_xmls_from_path(raw_path)
+        _upd(len(items), 0, 0, 0, "", phase="saving")
+        if kind == "farm":
+            new_recs: dict[str, dict] = {}
+            ok_n, fail_n = 0, 0
+            for idx, (xml_text, filename, _, _) in enumerate(items, 1):
+                try:
+                    rec = _farm_stage_xml(xml_text, filename, persist=False)
+                    new_recs[rec["id"]] = rec
+                    ok_n += 1
+                except Exception:
+                    fail_n += 1
+                if idx % 200 == 0:
+                    _upd(idx, ok_n, fail_n, 0, filename, phase="saving")
+            if new_recs:
+                with FARM_LOCK:
+                    db = _farm_load_locked()
+                    db.update(new_recs)
+                    _farm_write_disk_locked(db)
+            _IMPORT_PROG[kind] = {"active": False, "phase": "done", "scanned": len(items), "added": ok_n, "failed": fail_n, "skipped": 0, "started_at": t0}
+            return ok_n, fail_n
+        table = {
+            "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
+            "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
+            "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
+        }
+        if kind not in table:
+            raise ValueError(f"unknown queue kind: {kind}")
+        st_fn, db_p, lk_db = table[kind]
+        ok_n, fail_n = _stage_json_batch(items, st_fn, db_p, lk_db)
+        _IMPORT_PROG[kind] = {"active": False, "phase": "done", "scanned": len(items), "added": ok_n, "failed": fail_n, "skipped": 0, "started_at": t0}
         return ok_n, fail_n
-    items = _collect_xmls_from_path(raw_path)
-    if kind == "farm":
-        new_recs: dict[str, dict] = {}
-        ok_n, fail_n = 0, 0
-        for xml_text, filename, _, _ in items:
-            try:
-                rec = _farm_stage_xml(xml_text, filename, persist=False)
-                new_recs[rec["id"]] = rec
-                ok_n += 1
-            except Exception:
-                fail_n += 1
-        if new_recs:
-            with FARM_LOCK:
-                db = _farm_load_locked()
-                db.update(new_recs)
-                _farm_write_disk_locked(db)
-        return ok_n, fail_n
-    if kind == "login_batch":
-        new_recs: dict[str, dict] = {}
-        ok_n, fail_n = 0, 0
-        for xml_text, filename, ext_path, is_ext in items:
-            try:
-                rec = _login_stage_xml(xml_text, filename, ext_path=ext_path, external=is_ext, persist=False)
-                new_recs[rec["id"]] = rec
-                ok_n += 1
-            except Exception:
-                fail_n += 1
-        if new_recs:
-            with LOGIN_LOCK:
-                db = _login_load_locked()
-                db.update(new_recs)
-                _login_write_disk_locked(db)
-        return ok_n, fail_n
-    table = {
-        "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
-        "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
-        "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
-    }
-    if kind not in table:
-        raise ValueError(f"unknown queue kind: {kind}")
-    st_fn, db_p, lk = table[kind]
-    return _stage_json_batch(items, st_fn, db_p, lk)
+    except Exception as exc:
+        _IMPORT_PROG[kind] = {"active": False, "phase": "error", "error": str(exc)[:200], "started_at": t0}
+        raise
+    finally:
+        lk.release()
 
 
 def _find_tuto_classic_banner(overview_rows, chain, targets):
@@ -8245,6 +8306,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
 
+        if path == "/api/import_progress":
+            k = q("kind").strip()
+            snap = dict(_IMPORT_PROG.get(k) or {"active": False})
+            self._send(200, _json({"ok": True, **snap})); return
+
         if path == "/api/check/active_job":
             self._send(200, _json({"ok": True, "job_id": _ACTIVE_CHECK_JID[0]})); return
 
@@ -10052,8 +10118,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in _IMPORT_PATH_ROUTES:
             fp = str(body.get("path") or "")
             try:
-                ok_n, fail_n = _import_path_for_kind(_IMPORT_PATH_ROUTES[path], fp)
-                self._send(200, _json({"ok": True, "added": ok_n, "failed": fail_n}))
+                k = _IMPORT_PATH_ROUTES[path]
+                ok_n, fail_n = _import_path_for_kind(k, fp)
+                sk_n = int((_IMPORT_PROG.get(k) or {}).get("skipped") or 0)
+                self._send(200, _json({"ok": True, "added": ok_n, "failed": fail_n, "skipped": sk_n}))
             except FileNotFoundError as exc:
                 self._send(200, _json({"ok": False, "err": str(exc)}))
             except Exception as exc:

@@ -223,6 +223,13 @@
   .hitbar-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px 3px 4px;border-radius:999px;background:#dcfce7;border:1px solid #86efac;color:#14532d;font-size:12px;font-weight:600}
   .hitbar-chip img{width:20px;height:20px;border-radius:50%;object-fit:cover}
   .hitbar-cnt{background:#16a34a;color:#fff;font-size:11px;font-weight:800;padding:1px 6px;border-radius:999px}
+  .imp-prog-wrap{margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #bfdbfe;border-radius:10px}
+  .imp-prog-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#1e3a8a;font-weight:600;margin-bottom:5px;gap:8px;flex-wrap:wrap}
+  .imp-prog-track{height:8px;background:#dbeafe;border-radius:999px;overflow:hidden;position:relative}
+  .imp-prog-fill{height:100%;width:35%;background:linear-gradient(90deg,#2563eb,#0ea5e9,#16a34a);border-radius:999px;transition:width .25s}
+  .imp-prog-fill.indet{position:absolute;left:-35%;width:35%;animation:impSlide 1.15s infinite ease-in-out}
+  @keyframes impSlide{0%{left:-35%}100%{left:100%}}
+  .path-bar button:disabled{opacity:.55;cursor:not-allowed !important}
 </style>
 </head>
 <body>
@@ -6198,10 +6205,45 @@ function _rememberRecentPath(p){
 }
 setTimeout(_renderRecentPaths, 50);
 
+const _importBusy = {};
+function _getOrMakeImpBar(inp){
+  const barRow = inp ? inp.closest('.path-bar') : null;
+  if (!barRow || !barRow.parentElement) return null;
+  let wrap = barRow.nextElementSibling;
+  if (!wrap || !wrap.classList || !wrap.classList.contains('imp-prog-wrap')){
+    wrap = document.createElement('div');
+    wrap.className = 'imp-prog-wrap';
+    wrap.style.display = 'none';
+    wrap.innerHTML = `<div class="imp-prog-top"><span class="imp-msg">⏳ กำลังนำเข้าไฟล์...</span><span class="imp-cnt" style="font-family:monospace"></span></div><div class="imp-prog-track"><div class="imp-prog-fill indet"></div></div>`;
+    barRow.insertAdjacentElement('afterend', wrap);
+  }
+  return {barRow, wrap, msg: wrap.querySelector('.imp-msg'), cnt: wrap.querySelector('.imp-cnt'), fill: wrap.querySelector('.imp-prog-fill')};
+}
+function _setPathBarLocked(inp, busy){
+  const barRow = inp ? inp.closest('.path-bar') : null;
+  if (!barRow) return;
+  if (inp) inp.readOnly = !!busy;
+  barRow.querySelectorAll('button').forEach(b => {
+    if (busy){
+      if (b.dataset.origTxt == null) b.dataset.origTxt = b.textContent;
+      if ((b.dataset.origTxt || '').includes('นำเข้า')) b.textContent = '⏳ กำลังนำเข้า...';
+      b.disabled = true;
+    } else {
+      b.disabled = false;
+      if (b.dataset.origTxt != null) b.textContent = b.dataset.origTxt;
+    }
+  });
+}
+
 window.browseFolderTo = async function(inputId, kind, statusId, fnOrLoad){
+  const busyKey = kind || inputId;
+  if (_importBusy[busyKey]) return;
   const inp = document.getElementById(inputId);
   const st = document.getElementById(statusId);
+  _importBusy[busyKey] = true;
+  _setPathBarLocked(inp, true);
   if (st) st.textContent = 'กำลังเปิดหน้าต่างเลือกโฟลเดอร์...';
+  let chosenOk = false;
   try{
     const r = await API.post('/api/browse_folder', {initial: (inp && inp.value) || ''});
     if (!r || !r.ok){
@@ -6210,34 +6252,92 @@ window.browseFolderTo = async function(inputId, kind, statusId, fnOrLoad){
     }
     if (inp) inp.value = r.path;
     _rememberRecentPath(r.path);
+    chosenOk = true;
+  }catch(e){
+    if (st) st.textContent = `เลือกโฟลเดอร์ไม่สำเร็จ: ${e}`;
+  } finally {
+    _importBusy[busyKey] = false;
+    _setPathBarLocked(inp, false);
+  }
+  if (chosenOk){
     if (kind === 'check' && typeof chkImportPath === 'function'){
       await chkImportPath();
     } else if (kind){
       await window.importPathFor(kind, inputId, statusId, fnOrLoad);
     }
-  }catch(e){
-    if (st) st.textContent = `เลือกโฟลเดอร์ไม่สำเร็จ: ${e}`;
   }
 };
 
 window.importPathFor = async function(kind, inputId, statusId, loadFn){
-  const inp = document.getElementById(inputId);
+  const busyKey = kind || inputId;
   const st = document.getElementById(statusId);
+  if (_importBusy[busyKey]){
+    if (st) st.textContent = '⏳ กำลังนำเข้าไฟล์อยู่แล้ว กรุณารอจนเสร็จก่อนครับ (ป้องกันกดซ้ำ)';
+    return;
+  }
+  const inp = document.getElementById(inputId);
   const p = (inp ? inp.value : '').trim();
   if (!p){ if (st) st.textContent = 'กรุณากด "📁 เลือกโฟลเดอร์" หรือวาง Path ก่อน'; return; }
   _rememberRecentPath(p);
+  _importBusy[busyKey] = true;
+  _setPathBarLocked(inp, true);
+  const ui = _getOrMakeImpBar(inp);
+  const tStart = Date.now();
+  if (ui){
+    ui.wrap.style.display = '';
+    ui.fill.className = 'imp-prog-fill indet';
+    ui.fill.style.width = '35%';
+    ui.msg.textContent = `⏳ กำลังสแกนเจาะลึกทุกซับโฟลเดอร์ + .zip ...`;
+    ui.cnt.textContent = '0 ไฟล์';
+  }
   if (st) st.textContent = `กำลังสแกนเจาะลึกทุกซับโฟลเดอร์ + .zip จาก: ${p} ...`;
+  const progTimer = setInterval(async () => {
+    try{
+      const pr = await API.get(`/api/import_progress?kind=${encodeURIComponent(kind)}`);
+      const sec = Math.max(0, Math.floor((Date.now() - tStart) / 1000));
+      if (ui && pr && pr.ok){
+        const sc = Number(pr.scanned || 0).toLocaleString();
+        const ad = Number(pr.added || 0).toLocaleString();
+        const sk = Number(pr.skipped || 0);
+        const phaseTxt = pr.phase === 'saving' ? '💾 กำลังบันทึกฐานข้อมูล...' : '📂 กำลังสแกน & นำเข้าไฟล์...';
+        ui.msg.textContent = `${phaseTxt}${sk ? ` (ข้ามซ้ำ ${sk.toLocaleString()})` : ''}`;
+        ui.cnt.textContent = `สแกน ${sc} · เพิ่ม ${ad} · ${sec}s`;
+      }
+    }catch(e){}
+  }, 350);
   try{
     const r = await API.post(`/api/${kind}/import_path`, {path: p});
+    clearInterval(progTimer);
     if (!r || !r.ok){
+      if (ui){
+        ui.fill.className = 'imp-prog-fill';
+        ui.fill.style.width = '0%';
+        ui.msg.textContent = `✕ นำเข้าไม่สำเร็จ: ${(r && r.err) || '?'}`;
+      }
       if (st) st.textContent = `นำเข้าไม่สำเร็จ: ${(r && r.err) || '?'}`;
       return;
     }
-    if (st) st.textContent = `✅ นำเข้าจาก Path สำเร็จ ${Number(r.added||0).toLocaleString()} ไฟล์ (ข้าม/เสีย ${r.failed||0})`;
+    const skTxt = r.skipped ? ` · ข้ามซ้ำ ${Number(r.skipped).toLocaleString()}` : '';
+    const okMsg = `✅ นำเข้าจาก Path สำเร็จ ${Number(r.added||0).toLocaleString()} ไฟล์ (เสีย ${r.failed||0}${skTxt})`;
+    if (ui){
+      ui.fill.className = 'imp-prog-fill';
+      ui.fill.style.width = '100%';
+      ui.msg.textContent = okMsg;
+      ui.cnt.textContent = `${Math.max(1, Math.round((Date.now()-tStart)/1000))}s`;
+      setTimeout(()=>{ if (!_importBusy[busyKey]) ui.wrap.style.display = 'none'; }, 5000);
+    }
+    if (st) st.textContent = okMsg;
     if (kind === 'xml_gacha'){ _xgPage = 1; _xgSig = ''; }
+    if (kind === 'login_batch'){ _lgPage = 1; _lgSig = ''; }
     if (typeof loadFn === 'function') await loadFn();
   }catch(e){
+    clearInterval(progTimer);
+    if (ui) ui.wrap.style.display = 'none';
     if (st) st.textContent = `นำเข้าไม่สำเร็จ: ${e}`;
+  } finally {
+    clearInterval(progTimer);
+    _importBusy[busyKey] = false;
+    _setPathBarLocked(inp, false);
   }
 };
 
@@ -6646,21 +6746,10 @@ function _fileToB64(file){
 }
 
 async function chkImportPath(){
-  const inp = document.getElementById('chk-path-in');
-  const p = (inp ? inp.value : '').trim();
-  const st = document.getElementById('chk-status');
-  if (!p){ st.textContent = 'กรุณากด "📁 เลือก..." หรือวาง Path ก่อน'; return; }
-  _rememberRecentPath(p);
-  st.textContent = `กำลังสแกน & นำเข้าจาก Path: ${p} ...`;
-  try{
-    const r = await API.post('/api/check/import_path', {path: p});
-    if (!r.ok){ st.textContent = `นำเข้าไม่สำเร็จ: ${r.err||'?'}`; return; }
-    st.textContent = `นำเข้าแล้ว ${r.added||0} ไฟล์ (ข้าม/เสีย ${r.failed||0}) — เริ่มเช็ค...`;
+  return window.importPathFor('check', 'chk-path-in', 'chk-status', async () => {
     await loadChecked();
     await _chkRunAllPending();
-  }catch(e){
-    st.textContent = `นำเข้าไม่สำเร็จ: ${e}`;
-  }
+  });
 }
 
 window.chkAutoRun = chkAutoRun;
