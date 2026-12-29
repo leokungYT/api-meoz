@@ -3887,6 +3887,7 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
 
         def _call_px(fn):
             rl_hits = 0
+            api403_hits = 0
             while True:
                 if stop_ev and stop_ev.is_set():
                     raise RuntimeError("หยุดงานโดยผู้ใช้")
@@ -3901,10 +3902,15 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                             _wline(f"⏳ 429 พัก {wait_s:.1f}s (#{rl_hits})")
                             time.sleep(wait_s)
                             continue
-                        # 3rd+ consecutive 429 -> may be IP-level 429: sleep briefly then swap proxy
                         if rl_hits > 6:
                             raise
                         time.sleep(0.8)
+                    # 2) JSON ApiError(403): if 3 different IPs ALL return errorCode=403 on this account,
+                    #    it's an account-level 403 (banned/restricted), NOT an IP ban — stop swapping!
+                    elif isinstance(exc, ApiError) and str(exc.code) == "403":
+                        api403_hits += 1
+                        if api403_hits >= 3:
+                            raise RuntimeError(f"403: บัญชีถูกแบน/จำกัดสิทธิ์ ({str(exc)[:100]})") from exc
                     elif not (_is_ipban(exc) or (proxy_bal and _is_transient(exc)) or (proxy_fn and _is_transient(exc))):
                         raise
                     swaps[0] += 1
@@ -3912,8 +3918,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                         raise
                     tag = _short_err_tag(exc)
                     if proxy_bal:
-                        # Quarantine 403-banned datacenter IPs for 5 min so other workers don't keep hitting them!
-                        ban_cd = 300.0 if ("403" in tag or "451" in tag) else None
+                        # Quarantine HTTP-level WAF 403 IPs for 90s; don't over-penalize healthy IPs on account ApiError(403)
+                        is_http_waf_403 = (not isinstance(exc, ApiError)) and ("403" in tag or "451" in tag)
+                        ban_cd = 90.0 if is_http_waf_403 else None
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True, cooldown_sec=ban_cd)
                         if sticky_px is not None:
                             sticky_px[0] = px_ref[0]
@@ -4228,7 +4235,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                 return _login_db_update(lid, patch) or {**rec, **patch}
             except Exception as exc:
                 last_exc = exc
-                if attempt < (outer_tries - 1) and (_is_ipban(exc) or _is_transient(exc)):
+                if (attempt < (outer_tries - 1)
+                        and ("บัญชีถูกแบน" not in str(exc))
+                        and (_is_ipban(exc) or _is_transient(exc))):
                     if proxy_bal:
                         _ocd = 300.0 if _is_ipban(exc) else None
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True, cooldown_sec=_ocd)
