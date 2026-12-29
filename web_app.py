@@ -6323,9 +6323,22 @@ def _revive_guest_session(api, udid: str, nation: str = "TH", proxy: str | None 
         lres = _guest.guest_login_cookie_combo(gc, udid, nation_code=nation or "TH", timeout=15.0, proxy=proxy)
     except Exception as c_exc:
         cs = str(c_exc)
-        if "401" in cs or "AUTH_404" in cs:
+        if "401" in cs:
+            # Cached helper_cc may have expired -> force-refresh helper_cc once before giving up
+            try:
+                fresh_cc = _guest.get_helper_cc(proxy=proxy, force_refresh=True, timeout=15.0)
+                lres = _guest.guest_login_cookie_combo(
+                    gc, udid, nation_code=nation or "TH", helper_cc=fresh_cc, timeout=15.0, proxy=proxy
+                )
+            except Exception as c_exc2:
+                cs2 = str(c_exc2)
+                if "401" in cs2 or "AUTH_404" in cs2:
+                    return ""
+                raise
+        elif "AUTH_404" in cs:
             return ""
-        raise
+        else:
+            raise
     new_lf = str((lres or {}).get("lf_ac") or "").strip()
     combo_cc = str((lres or {}).get("cc") or "").strip()
     if not new_lf:
@@ -9170,7 +9183,10 @@ class Handler(BaseHTTPRequestHandler):
                             db[lid]["error"] = ""
                     _login_write_disk_locked(db)
                 else:
-                    target_ids = [lid for lid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
+                    # Run fresh pending accounts FIRST, retry previously failed error accounts AFTER
+                    _pend = [lid for lid, r in db.items() if (r.get("status") or "pending") == "pending"]
+                    _errs = [lid for lid, r in db.items() if (r.get("status") or "") == "error"]
+                    target_ids = _pend + _errs
             if not target_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องรัน"})); return
 
