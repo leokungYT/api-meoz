@@ -845,6 +845,29 @@ def _rotate_ip(reason: str, wait_sec: int = 15, log=None) -> bool:
     _t.sleep(max(3, int(wait_sec)))  # let the route settle before caller retries
     return True
 
+_IP_PACE_LOCK = threading.Lock()
+_IP_LAST_HIT: dict[str, float] = {}
+
+
+def _ip_pace(proxy: str | None, min_gap: float = 0.25) -> None:
+    """Space requests sharing the same exit IP so concurrent workers don't trip 403/429 WAF."""
+    if min_gap <= 0:
+        return
+    key = proxy or "__direct__"
+    with _IP_PACE_LOCK:
+        now = time.monotonic()
+        last = _IP_LAST_HIT.get(key, 0.0)
+        wait = (last + min_gap) - now
+        if wait > 0:
+            _IP_LAST_HIT[key] = last + min_gap
+        else:
+            _IP_LAST_HIT[key] = now
+        if len(_IP_LAST_HIT) > 4096:
+            _IP_LAST_HIT.clear()
+    if wait > 0:
+        time.sleep(min(wait, 2.0))
+
+
 def _is_ipban(exc) -> bool:
     """IP-level block: 403 forbidden, 429 rate-limit, 405/451 limit — all mean rotate proxy."""
     s = str(exc).lower()
@@ -3887,29 +3910,30 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
 
         def _call_px(fn):
             rl_hits = 0
-            api403_hits = 0
+            seen_403_ips = set()
+            pace_gap = 0.35 if (not proxy_bal or len(proxy_bal) <= 5) else 0.15
             while True:
                 if stop_ev and stop_ev.is_set():
                     raise RuntimeError("หยุดงานโดยผู้ใช้")
                 try:
+                    _ip_pace(px_ref[0], pace_gap)
                     return fn(api_box[0], px_ref[0])
                 except Exception as exc:
                     # 1) Account-level 429 rate limit: back off first WITHOUT poisoning healthy proxies!
                     if _is_acct_429(exc):
                         rl_hits += 1
                         if rl_hits <= 2:
-                            wait_s = 0.7 * rl_hits
+                            wait_s = 1.0 * rl_hits
                             _wline(f"⏳ 429 พัก {wait_s:.1f}s (#{rl_hits})")
                             time.sleep(wait_s)
                             continue
                         if rl_hits > 6:
                             raise
-                        time.sleep(0.8)
-                    # 2) JSON ApiError(403): if 3 different IPs ALL return errorCode=403 on this account,
-                    #    it's an account-level 403 (banned/restricted), NOT an IP ban — stop swapping!
+                        time.sleep(1.2)
+                    # 2) JSON ApiError(403): only mark account banned if 3 DISTINCT IPs all return 403.
                     elif isinstance(exc, ApiError) and str(exc.code) == "403":
-                        api403_hits += 1
-                        if api403_hits >= 3:
+                        seen_403_ips.add(px_ref[0] or f"direct:{len(seen_403_ips)}")
+                        if proxy_bal and len(proxy_bal) >= 3 and len(seen_403_ips) >= 3:
                             raise RuntimeError(f"403: บัญชีถูกแบน/จำกัดสิทธิ์ ({str(exc)[:100]})") from exc
                     elif not (_is_ipban(exc) or (proxy_bal and _is_transient(exc)) or (proxy_fn and _is_transient(exc))):
                         raise
@@ -3918,9 +3942,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                         raise
                     tag = _short_err_tag(exc)
                     if proxy_bal:
-                        # Quarantine HTTP-level WAF 403 IPs for 90s; don't over-penalize healthy IPs on account ApiError(403)
+                        # Quarantine 403/451 IPs (90s for WAF HTTP 403, 45s for API 403) so workers move to clean IPs.
                         is_http_waf_403 = (not isinstance(exc, ApiError)) and ("403" in tag or "451" in tag)
-                        ban_cd = 90.0 if is_http_waf_403 else None
+                        ban_cd = 90.0 if is_http_waf_403 else (45.0 if "403" in tag else None)
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True, cooldown_sec=ban_cd)
                         if sticky_px is not None:
                             sticky_px[0] = px_ref[0]
@@ -3934,7 +3958,10 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                         api_box[0] = _swap_api_proxy(api_box[0], px_ref[0], fast_fail=True)
                         continue
                     if _is_ipban(exc):
-                        _rotate_ip(f"login-batch:{lid}")
+                        _wline("🔄 403/429 -> พัก & สลับ IP")
+                        rotated = _rotate_ip(f"login-batch:{lid}")
+                        if not rotated:
+                            time.sleep(3.0)
                     else:
                         time.sleep(1.5)
                     continue
@@ -4207,11 +4234,11 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
             "error": "",
         }
 
-    # Sticky Good IP: reuse the worker's proven-clean IP up to 30 accounts instead of gambling on a 403-banned IP every account
+    # Sticky Good IP: rotate every 8 accounts so one IP doesn't trip LINE's WAF 403/429 limit.
     _owns_px = True
     if proxy_bal and sticky_px is not None:
         _owns_px = False
-        if sticky_px[0] is None or sticky_px[1] >= 30:
+        if sticky_px[0] is None or sticky_px[1] >= 8:
             if sticky_px[0] is not None:
                 proxy_bal.release(sticky_px[0])
             sticky_px[0] = proxy_bal.acquire()
@@ -9214,6 +9241,8 @@ class Handler(BaseHTTPRequestHandler):
                 done = {"n": 0, "ok": 0, "revived": 0, "fail": 0}
                 lk = threading.Lock()
                 def _w(wid: int):
+                    if wid > 1:
+                        time.sleep(min(3.0, 0.2 * (wid - 1)))
                     sticky_px = [None, 0]
                     try:
                         while not _LOGIN_STOP_EV.is_set():
