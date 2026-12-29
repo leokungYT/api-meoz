@@ -3273,51 +3273,99 @@ def _checked_delete(cid: str):
     return True
 
 
-# ---------- Login Batch (fast XML/ZIP login + popup + optional full claim) ----------
+# ---------- Login Batch (fast XML/ZIP login + auto-revive + 100k/day worker engine) ----------
 LOGIN_LOCK = threading.Lock()
+_LOGIN_CACHE: dict | None = None
+_LOGIN_CACHE_PATH: str = ""
+_LOGIN_DIRTY = 0
+_LOGIN_LAST_FLUSH = 0.0
+_LOGIN_STOP_EV = threading.Event()
+_ACTIVE_LOGIN_JID = [""]
 DEFAULT_LOGIN_POPUP_CODES = (8240, 8241, 8242, 8243, 8255, 8256, 8264, 8297)
 _TK_RB_PREFIX_RE = re.compile(r"^\d+Tk_\d+Rb_", re.IGNORECASE)
 
 
+def _swap_api_proxy(cur_api, new_px: str | None, fast_fail: bool = False):
+    """Rebuild LgrgsApi on a rotated proxy while keeping rotated cookies, login_result, and resource_timestamp."""
+    from lgrgs_api.client.api import LgrgsApi
+    saved_cookies = cur_api.dump_cookies()
+    saved_lr = cur_api.login_result
+    saved_rt = cur_api.resource_timestamp
+    try:
+        cur_api.session.close()
+    except Exception:
+        pass
+    nxt = LgrgsApi(proxy=new_px)
+    if fast_fail:
+        nxt.retries = 0
+        nxt.timeout = (6.0, 12.0)
+    if saved_cookies:
+        nxt.load_cookies(saved_cookies)
+    nxt.login_result = saved_lr
+    nxt.resource_timestamp = saved_rt
+    return nxt
+
+
+def _login_write_disk_locked(db: dict) -> None:
+    global _LOGIN_DIRTY, _LOGIN_LAST_FLUSH
+    os.makedirs(LOGIN_DIR, exist_ok=True)
+    tmp = LOGIN_DB + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        if len(db) > 2000:
+            json.dump(db, fh, ensure_ascii=False, separators=(",", ":"))
+        else:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, LOGIN_DB)
+    _LOGIN_DIRTY = 0
+    _LOGIN_LAST_FLUSH = time.monotonic()
+
+
+def _login_load_locked() -> dict:
+    global _LOGIN_CACHE, _LOGIN_CACHE_PATH
+    if _LOGIN_CACHE is not None and _LOGIN_CACHE_PATH == LOGIN_DB:
+        return _LOGIN_CACHE
+    try:
+        with open(LOGIN_DB, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        _LOGIN_CACHE = data if isinstance(data, dict) else {}
+    except Exception:
+        _LOGIN_CACHE = {}
+    _LOGIN_CACHE_PATH = LOGIN_DB
+    return _LOGIN_CACHE
+
+
 def _login_db_load() -> dict:
     with LOGIN_LOCK:
-        try:
-            with open(LOGIN_DB, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        return dict(_login_load_locked())
 
 
 def _login_db_save(db: dict) -> None:
+    global _LOGIN_CACHE, _LOGIN_CACHE_PATH
     with LOGIN_LOCK:
-        os.makedirs(LOGIN_DIR, exist_ok=True)
-        tmp = LOGIN_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, LOGIN_DB)
+        _LOGIN_CACHE = dict(db or {})
+        _LOGIN_CACHE_PATH = LOGIN_DB
+        _login_write_disk_locked(_LOGIN_CACHE)
 
 
-def _login_db_update(lid: str, patch: dict) -> dict | None:
+def _login_db_update(lid: str, patch: dict, flush: bool = False) -> dict | None:
+    global _LOGIN_DIRTY
     with LOGIN_LOCK:
-        try:
-            with open(LOGIN_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _login_load_locked()
         rec = db.get(lid)
         if not rec:
             return None
         rec.update(patch)
-        db[lid] = rec
-        os.makedirs(LOGIN_DIR, exist_ok=True)
-        tmp = LOGIN_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, LOGIN_DB)
+        _LOGIN_DIRTY += 1
+        now = time.monotonic()
+        if flush or _LOGIN_DIRTY >= 25 or (now - _LOGIN_LAST_FLUSH) >= 1.5:
+            _login_write_disk_locked(db)
         return dict(rec)
+
+
+def _login_db_flush() -> None:
+    with LOGIN_LOCK:
+        if _LOGIN_CACHE is not None and _LOGIN_CACHE_PATH == LOGIN_DB and _LOGIN_DIRTY > 0:
+            _login_write_disk_locked(_LOGIN_CACHE)
 
 
 def _format_login_xml_name(orig_name: str, tickets: int | None, ruby: int | None,
@@ -3336,16 +3384,27 @@ def _format_login_xml_name(orig_name: str, tickets: int | None, ruby: int | None
     return f"{tk}Tk_{rb}Rb_{clean}"
 
 
-def _login_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
+def _login_stage_xml(
+    xml_text: str,
+    filename: str,
+    ext_path: str = "",
+    external: bool = False,
+    persist: bool = True,
+) -> dict:
     parsed = _parse_pref_xml(xml_text)
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
-    os.makedirs(LOGIN_DIR, exist_ok=True)
     orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
     lid = f"lg_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
-    xml_path = os.path.join(LOGIN_DIR, f"{lid}.xml")
-    with open(xml_path, "w", encoding="utf-8") as fh:
-        fh.write(xml_text)
+    if external and ext_path and os.path.isfile(ext_path):
+        xml_path = ext_path
+        is_ext = True
+    else:
+        os.makedirs(LOGIN_DIR, exist_ok=True)
+        xml_path = os.path.join(LOGIN_DIR, f"{lid}.xml")
+        with open(xml_path, "w", encoding="utf-8") as fh:
+            fh.write(xml_text)
+        is_ext = False
     rec = {
         "id": lid,
         "filename": orig,
@@ -3353,9 +3412,12 @@ def _login_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict
         "udid": parsed["udid"],
         "nation": parsed["nation"],
         "xml_path": xml_path,
+        "external": is_ext,
+        "out_path": "",
         "saved_at": int(time.time()),
         "status": "pending",
         "entered_game": False,
+        "revived": False,
         "rsn": "",
         "mid": "",
         "level": 0,
@@ -3372,18 +3434,9 @@ def _login_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict
     if not persist:
         return rec
     with LOGIN_LOCK:
-        try:
-            with open(LOGIN_DB, "r", encoding="utf-8") as fh:
-                db = json.load(fh)
-            if not isinstance(db, dict):
-                db = {}
-        except Exception:
-            db = {}
+        db = _login_load_locked()
         db[lid] = rec
-        tmp = LOGIN_DB + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(db, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, LOGIN_DB)
+        _login_write_disk_locked(db)
     return rec
 
 
@@ -3561,10 +3614,25 @@ def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
                 db.update(new_recs)
                 _farm_write_disk_locked(db)
         return ok_n, fail_n
+    if kind == "login_batch":
+        new_recs: dict[str, dict] = {}
+        ok_n, fail_n = 0, 0
+        for xml_text, filename, ext_path, is_ext in items:
+            try:
+                rec = _login_stage_xml(xml_text, filename, ext_path=ext_path, external=is_ext, persist=False)
+                new_recs[rec["id"]] = rec
+                ok_n += 1
+            except Exception:
+                fail_n += 1
+        if new_recs:
+            with LOGIN_LOCK:
+                db = _login_load_locked()
+                db.update(new_recs)
+                _login_write_disk_locked(db)
+        return ok_n, fail_n
     table = {
         "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
         "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
-        "login_batch": (_login_stage_xml, LOGIN_DB, LOGIN_LOCK),
         "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
     }
     if kind not in table:
@@ -3661,9 +3729,10 @@ def _collect_claimable_missions(obj) -> list[str]:
     return nos
 
 
-def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
-    """Log into one staged XML account, verify genuine /home entry, fire popup
-    rewards, and optionally claim 7-day / missions / giftbox + read balance.
+def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
+                   jid: str = "", stop_ev: threading.Event | None = None, wid: int = 0) -> dict:
+    """Log into one staged XML account, auto-revive expired 401 sessions (Trident + cc/guestCookie),
+    fire popup rewards, optionally claim 7-day / missions / giftbox, and persist refreshed XML.
     """
     from lgrgs_api.client.api import LgrgsApi, ApiError
 
@@ -3673,7 +3742,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
     if not rec:
         raise ValueError("no such login record")
 
-    xml_path = rec.get("xml_path") or ""
+    xml_path = rec.get("out_path") if (rec.get("out_path") and os.path.isfile(rec.get("out_path") or "")) else (rec.get("xml_path") or "")
+    if not os.path.isfile(xml_path):
+        xml_path = rec.get("xml_path") or ""
     if not os.path.isfile(xml_path):
         raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
     with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -3684,10 +3755,11 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
     lf = parsed["LF_AC"]
     udid = parsed["udid"]
     nation = parsed.get("nation") or "TH"
-    nation = parsed.get("nation") or "TH"
+    orig_fn = rec.get("filename") or "account.xml"
 
     claim_popup = bool(opts.get("claim_popup", True))
     auto_popups = bool(opts.get("auto_popups", True))
+    auto_revive = bool(opts.get("auto_revive", True))
     claim_7day = bool(opts.get("claim_7day", False))
     claim_missions = bool(opts.get("claim_missions", False))
     claim_giftbox = bool(opts.get("claim_giftbox", False))
@@ -3702,52 +3774,137 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         except Exception:
             pass
 
-    def _exec_once(px: str | None) -> dict:
-        api = LgrgsApi(proxy=px)
-        api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+    def _wline(line: str):
+        if jid and wid:
+            _job_wlog(jid, wid, line)
 
-        # Step 1: Verified game entry via /home/raw (same call the real Android
-        # client makes right after splash -> lobby + popups). If 401, try /login
-        # once to rotate LF_AC then retry /home/raw.
+    max_px_swaps = max(50, min(500, len(proxy_bal) * 3 + 50)) if proxy_bal else 12
+
+    def _exec_once(px_ref: list) -> dict:
+        api = LgrgsApi(proxy=px_ref[0])
+        if proxy_bal:
+            api.retries = 0
+            api.timeout = (6.0, 12.0)
+        api.load_cookies({"LF_AC": lf, "guestCookie": lf, "udid": udid})
+        api_box = [api]
+        swaps = [0]
+        revived_flag = False
+        refreshed_lf = ""
+
+        def _call_px(fn):
+            while True:
+                if stop_ev and stop_ev.is_set():
+                    raise RuntimeError("หยุดงานโดยผู้ใช้")
+                try:
+                    return fn(api_box[0], px_ref[0])
+                except Exception as exc:
+                    if not (_is_ipban(exc) or (proxy_bal and _is_transient(exc)) or (proxy_fn and _is_transient(exc))):
+                        raise
+                    swaps[0] += 1
+                    if swaps[0] > max_px_swaps:
+                        raise
+                    if proxy_bal:
+                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                        api_box[0] = _swap_api_proxy(api_box[0], px_ref[0], fast_fail=True)
+                        if swaps[0] <= 3 or swaps[0] % 10 == 0:
+                            _wline(f"🔄 limit/net -> สลับ IP (#{swaps[0]})")
+                        continue
+                    if proxy_fn:
+                        px_ref[0] = proxy_fn()
+                        api_box[0] = _swap_api_proxy(api_box[0], px_ref[0], fast_fail=True)
+                        continue
+                    if _is_ipban(exc):
+                        _rotate_ip(f"login-batch:{lid}")
+                    else:
+                        time.sleep(1.5)
+                    continue
+
+        _wline(f"▶ {orig_fn[:18]}")
         ts = int(time.time() * 1000)
+        home_ep = f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale={nation}"
         home_raw = None
         try:
-            home_raw = api.call("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale={nation}")
+            home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
         except ApiError as exc:
-            if str(exc.code) == "401":
-                api.login()
-                home_raw = api.call("GET", f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale={nation}")
-            else:
+            if str(exc.code) != "401":
                 raise
+            # 1) Try /login rotation with existing cookie
+            try:
+                _call_px(lambda a, _: a.login())
+                _c = api_box[0].dump_cookies().get("LF_AC") or ""
+                if _c and _c != lf:
+                    refreshed_lf = _c
+                    revived_flag = True
+                home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
+            except ApiError as exc2:
+                if str(exc2.code) != "401":
+                    raise
+                if not auto_revive:
+                    raise RuntimeError("401: LF_AC หมดอายุ (ปิดชุบชีวิตอัตโนมัติไว้)")
+                _wline(f"♻ ชุบ 401 {orig_fn[:16]}...")
+                _rev = _call_px(lambda a, px: _revive_guest_session(
+                    a, udid, nation=nation, proxy=px, xml_path="", orig_lf=lf
+                ))
+                if not _rev:
+                    raise RuntimeError("401: กู้ไม่ได้ทั้ง Trident check/GUEST และ cc+guestCookie (บัญชีอาจถูกขาย/ลบ)")
+                refreshed_lf = _rev
+                revived_flag = True
+                _jar = {"LF_AC": _rev, "guestCookie": _rev, "udid": udid}
+                _cc = api_box[0].dump_cookies().get("cc") or ""
+                if _cc:
+                    _jar["cc"] = _cc
+                api_box[0].load_cookies(_jar)
+                home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
 
         if not isinstance(home_raw, dict):
             raise RuntimeError("เซิร์ฟเวอร์ไม่ส่งข้อมูลหน้าหลัก (/home/raw)")
         player = home_raw.get("player") or {}
         rsn = str(player.get("rsn") or "").strip()
         mid = str(player.get("mid") or "").strip()
+        uid = str(player.get("uid") or "").strip()
         user_key = str(player.get("userKey") or "").strip()
         level = int(player.get("level") or 0)
-        if not (rsn or mid or user_key):
+        if not (rsn or mid or user_key or uid):
             raise RuntimeError("เข้าเกมไม่สำเร็จ (ไม่พบข้อมูลผู้เล่นใน /home/raw)")
 
+        # Capture any rotated LF_AC
+        _cur_lf = api_box[0].dump_cookies().get("LF_AC") or ""
+        if _cur_lf and _cur_lf != lf:
+            refreshed_lf = _cur_lf
+
         # Confirm full lobby entry + daily login attendance trigger
-        home_lobby = api.call("GET", "/home")
+        home_lobby = _call_px(lambda a, _: a.call("GET", "/home"))
         if isinstance(home_lobby, dict):
             p2 = home_lobby.get("player") or {}
             rsn = rsn or str(p2.get("rsn") or "").strip()
             mid = mid or str(p2.get("mid") or "").strip()
+            uid = uid or str(p2.get("uid") or "").strip()
+            user_key = user_key or str(p2.get("userKey") or "").strip()
             level = int(p2.get("level") or level or 0)
+
+        # Seed uid header BEFORE any write endpoints (popup / 7day / missions / giftbox)
+        if api_box[0].login_result is None and (uid or user_key or mid or rsn):
+            import types as _t
+            api_box[0].login_result = _t.SimpleNamespace(
+                uid=uid or user_key or mid or rsn,
+                mid=mid,
+                rsn=rsn,
+                level=level,
+            )
+
         try:
-            api.call("GET", "/attendance/cbu")
-        except Exception:
+            _call_px(lambda a, _: a.call("GET", "/attendance/cbu"))
+        except ApiError:
             pass
+        except Exception as _ae:
+            if _is_ipban(_ae):
+                raise
 
         ruby = _extract_ruby_balance(home_lobby)
         if ruby is None:
             ruby = _extract_ruby_balance(home_raw)
 
-        # Step 2: Popup rewards — auto-discover live rewardable popups from
-        # home_raw["popupsWOSales"] (zero manual maintenance on game updates!)
+        # Step 2: Popup rewards
         auto_codes, has_pop_field = runner.extract_rewardable_popup_codes(home_raw)
         if auto_codes:
             runner.record_live_popup_codes(auto_codes)
@@ -3758,7 +3915,6 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
                 if has_pop_field:
                     codes_to_claim = list(auto_codes)
                 else:
-                    # LV1 / tutorial-incomplete account where server omitted popupsWOSales
                     codes_to_claim = runner.get_cached_popup_codes(include_fallback=True)
                 for c in extra_codes:
                     if c not in codes_to_claim:
@@ -3770,17 +3926,17 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         if claim_popup:
             for code in codes_to_claim:
                 try:
-                    api.popup_reward(code)
+                    _call_px(lambda a, _, _c=code: a.popup_reward(_c))
                     popups_claimed.append(code)
-                except Exception:
+                except ApiError:
                     pass
         popups_ok = len(popups_claimed)
 
-        # Step 3: Optional 7-day rewards (attendance + daily + final)
+        # Step 3: Optional 7-day rewards
         sevendays_ok = 0
         if claim_7day:
             try:
-                raw_sd = api.sevendays_list()
+                raw_sd = _call_px(lambda a, _: a.sevendays_list())
                 events = raw_sd if isinstance(raw_sd, list) else ([raw_sd] if isinstance(raw_sd, dict) else [])
                 for ev in events:
                     if not isinstance(ev, dict):
@@ -3796,9 +3952,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
                         day_no = int(att.get("missionCondition") or 0)
                         if day_no > 0:
                             try:
-                                api.sevendays_claim_attendance(seq, day_no)
+                                _call_px(lambda a, _, _s=seq, _d=day_no: a.sevendays_claim_attendance(_s, _d))
                                 sevendays_ok += 1
-                            except Exception:
+                            except ApiError:
                                 pass
                     for daily in (ev.get("playerDailyMissions") or []):
                         if not isinstance(daily, dict):
@@ -3813,31 +3969,31 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
                             sn = str(det.get("missionObject") or "0")
                             if mtype:
                                 try:
-                                    api.sevendays_claim_daily(seq, mday, mtype, sn)
+                                    _call_px(lambda a, _, _s=seq, _md=mday, _mt=mtype, _sn=sn: a.sevendays_claim_daily(_s, _md, _mt, _sn))
                                     sevendays_ok += 1
-                                except Exception:
+                                except ApiError:
                                     pass
                     if ev.get("finalMissionComplete") and not ev.get("receiveFinalReward"):
                         try:
-                            api.sevendays_claim_final(seq)
+                            _call_px(lambda a, _, _s=seq: a.sevendays_claim_final(_s))
                             sevendays_ok += 1
-                        except Exception:
+                        except ApiError:
                             pass
-            except Exception:
+            except ApiError:
                 pass
 
-        # Step 4: Optional Missions + Rangers Pass check
+        # Step 4: Optional Missions
         missions_ok = 0
         if claim_missions:
             try:
-                ml = api.mission_list()
+                ml = _call_px(lambda a, _: a.mission_list())
                 for mno in _collect_claimable_missions(ml):
                     try:
-                        api.mission_receive(mno)
+                        _call_px(lambda a, _, _m=mno: a.mission_receive(_m))
                         missions_ok += 1
-                    except Exception:
+                    except ApiError:
                         pass
-            except Exception:
+            except ApiError:
                 pass
 
         # Step 5: Optional Giftbox receive all
@@ -3845,18 +4001,17 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         if claim_giftbox:
             for box in ("gift", "friendship"):
                 try:
-                    res = api.giftbox_receive_all(box)
+                    res = _call_px(lambda a, _, _b=box: a.giftbox_receive_all(_b))
                     giftbox_ok += len((res or {}).get("received") or {})
-                except Exception:
+                except ApiError:
                     pass
-            # Refresh ruby balance if giftbox delivered items
             if giftbox_ok > 0 and check_balance:
                 try:
-                    h_after = api.call("GET", "/home")
+                    h_after = _call_px(lambda a, _: a.call("GET", "/home"))
                     rb2 = _extract_ruby_balance(h_after)
                     if rb2 is not None:
                         ruby = rb2
-                except Exception:
+                except ApiError:
                     pass
 
         # Step 6: Optional Ticket balance check
@@ -3864,21 +4019,46 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
         tickets_detail = {}
         if check_balance:
             try:
-                item = api.player_item(pGacha=True, clsGacha=True, etGacha=True)
-                tickets_detail = runner._ticket_totals(item) or {}
+                item = _call_px(lambda a, _: a.player_item(pGacha=True, clsGacha=True, etGacha=True))
+                ev_codes = _get_active_event_ticket_codes(api_box[0])
+                tickets_detail = runner._ticket_totals(item, active_event_codes=ev_codes or None) or {}
                 tickets_total = sum(int(tickets_detail.get(k) or 0) for k in ("premium", "classic", "event"))
+            except ApiError:
+                pass
+
+        # Persist revived / rotated LF_AC cleanly without corrupting external source folders
+        _end_lf = api_box[0].dump_cookies().get("LF_AC") or refreshed_lf or ""
+        out_path = rec.get("out_path") or ""
+        if _end_lf and _end_lf != lf:
+            revived_flag = True
+            try:
+                from lgrgs_api.client import guest as _guest
+                new_bytes = _guest.build_pref_xml(udid, _end_lf, nation_code=nation).encode("utf-8")
+                target_fp = rec.get("xml_path") if not rec.get("external") else os.path.join(LOGIN_DIR, f"{lid}.xml")
+                os.makedirs(os.path.dirname(target_fp), exist_ok=True)
+                tmp_fp = target_fp + ".tmp"
+                with open(tmp_fp, "wb") as _fw:
+                    _fw.write(new_bytes)
+                os.replace(tmp_fp, target_fp)
+                out_path = target_fp
             except Exception:
                 pass
 
         out_fn = _format_login_xml_name(
-            rec.get("filename") or "account.xml",
+            orig_fn,
             tickets_total,
             ruby,
             rename=check_balance,
         )
+        try:
+            api_box[0].session.close()
+        except Exception:
+            pass
+        _wline(f"{'♻ ' if revived_flag else ''}OK {rsn or orig_fn[:14]} 🎫{tickets_total if tickets_total is not None else '-'} 💎{ruby if ruby is not None else '-'}")
         return {
             "status": "done",
             "entered_game": True,
+            "revived": bool(revived_flag),
             "rsn": rsn,
             "mid": mid,
             "level": level,
@@ -3891,40 +4071,52 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None) -> dict:
             "sevendays_ok": sevendays_ok,
             "missions_ok": missions_ok,
             "giftbox_ok": giftbox_ok,
+            "out_path": out_path,
             "out_filename": out_fn,
             "elapsed_ms": int((time.time() - t0) * 1000),
             "last_run_at": int(time.time()),
             "error": "",
         }
 
-    cur_proxy = proxy_fn() if proxy_fn else None
+    px_ref = [proxy_bal.acquire() if proxy_bal else (proxy_fn() if proxy_fn else None)]
     last_exc = None
-    for attempt in range(4):
-        try:
-            patch = _exec_once(cur_proxy)
-            return _login_db_update(lid, patch) or {**rec, **patch}
-        except Exception as exc:
-            last_exc = exc
-            if attempt < 3 and (_is_ipban(exc) or _is_transient(exc)):
-                if proxy_fn:
-                    cur_proxy = proxy_fn()
-                elif _is_ipban(exc):
-                    _rotate_ip(f"login-batch:{lid}")
-                else:
-                    time.sleep(2)
-                continue
-            break
+    outer_tries = max(16, min(60, len(proxy_bal) + 8)) if proxy_bal else 6
+    try:
+        for attempt in range(outer_tries):
+            if stop_ev and stop_ev.is_set():
+                raise RuntimeError("หยุดงานโดยผู้ใช้")
+            try:
+                patch = _exec_once(px_ref)
+                return _login_db_update(lid, patch) or {**rec, **patch}
+            except Exception as exc:
+                last_exc = exc
+                if attempt < (outer_tries - 1) and (_is_ipban(exc) or _is_transient(exc)):
+                    if proxy_bal:
+                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                        _wline(f"🔄 retry swap IP ({attempt + 1})")
+                    elif proxy_fn:
+                        px_ref[0] = proxy_fn()
+                    elif _is_ipban(exc):
+                        _rotate_ip(f"login-batch:{lid}")
+                    else:
+                        time.sleep(1.5)
+                    continue
+                break
 
-    err_msg = str(last_exc or "unknown error")[:240]
-    fail_patch = {
-        "status": "error",
-        "entered_game": False,
-        "elapsed_ms": int((time.time() - t0) * 1000),
-        "last_run_at": int(time.time()),
-        "error": err_msg,
-    }
-    _login_db_update(lid, fail_patch)
-    raise RuntimeError(err_msg)
+        err_msg = str(last_exc or "unknown error")[:240]
+        _wline(f"FAIL {orig_fn[:16]}: {err_msg[:32]}")
+        fail_patch = {
+            "status": "error",
+            "entered_game": False,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "last_run_at": int(time.time()),
+            "error": err_msg,
+        }
+        _login_db_update(lid, fail_patch)
+        raise RuntimeError(err_msg)
+    finally:
+        if proxy_bal and px_ref[0]:
+            proxy_bal.release(px_ref[0])
 
 
 # ---------- Showcase Team (จัดทีมโชว์ — Team 1 center-out layout) ----------
@@ -8161,9 +8353,55 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/login_batch/list":
             db = _login_db_load()
-            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            vals = list(db.values())
+            tot = len(vals)
+            ok_n = sum(1 for r in vals if r.get("status") == "done" and r.get("entered_game"))
+            rev_n = sum(1 for r in vals if r.get("status") == "done" and r.get("entered_game") and r.get("revived"))
+            fail_n = sum(1 for r in vals if r.get("status") == "error")
+            pend_n = tot - ok_n - fail_n
+            flt_st = q("status").strip().lower()
+            q_txt = q("q").strip().lower()
+            if flt_st or q_txt:
+                filtered = []
+                for r in vals:
+                    is_ok = r.get("status") == "done" and r.get("entered_game")
+                    if flt_st == "ok" and not is_ok:
+                        continue
+                    elif flt_st == "revived" and not (is_ok and r.get("revived")):
+                        continue
+                    elif flt_st == "error" and r.get("status") != "error":
+                        continue
+                    elif flt_st == "pending" and (is_ok or r.get("status") == "error"):
+                        continue
+                    if q_txt:
+                        hay = " ".join([
+                            str(r.get("out_filename") or ""), str(r.get("filename") or ""),
+                            str(r.get("rsn") or ""), str(r.get("mid") or ""),
+                            str(r.get("status") or ""), str(r.get("error") or ""),
+                        ]).lower()
+                        if q_txt not in hay:
+                            continue
+                    filtered.append(r)
+            else:
+                filtered = vals
+            filtered.sort(key=lambda r: r.get("saved_at", 0), reverse=True)
+            f_tot = len(filtered)
+            raw_pg = q("page").strip()
+            raw_lim = q("limit").strip()
+            limit = max(1, min(500, int(raw_lim or 100)))
+            pages = max(1, (f_tot + limit - 1) // limit)
+            page = max(1, min(pages, int(raw_pg or 1)))
+            start = (page - 1) * limit
+            page_rows = filtered[start:start + limit]
             self._send(200, _json({
-                "rows": rows,
+                "rows": page_rows,
+                "total": tot,
+                "filtered_total": f_tot,
+                "page": page,
+                "pages": pages,
+                "limit": limit,
+                "stats": {"total": tot, "ok": ok_n, "revived": rev_n, "error": fail_n, "pending": pend_n},
+                "active_job_id": _ACTIVE_LOGIN_JID[0],
                 "detected_popups": runner.get_cached_popup_codes(include_fallback=False),
             })); return
 
@@ -8171,10 +8409,14 @@ class Handler(BaseHTTPRequestHandler):
             lid = q("id")
             db = _login_db_load()
             rec = db.get(lid)
-            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+            xp = ""
+            if rec:
+                op = rec.get("out_path") or ""
+                xp = op if (op and os.path.isfile(op)) else (rec.get("xml_path") or "")
+            if not rec or not os.path.isfile(xp):
                 self._send(404, b"not found", "text/plain"); return
             fn = rec.get("out_filename") or rec.get("filename") or f"{lid}.xml"
-            with open(rec["xml_path"], "rb") as fh:
+            with open(xp, "rb") as fh:
                 self._send(200, fh.read(), "application/xml; charset=utf-8",
                            headers={"content-disposition": f'attachment; filename="{fn}"'})
             return
@@ -8185,9 +8427,11 @@ class Handler(BaseHTTPRequestHandler):
             ok_n, fail_n = 0, 0
             used_names = set()
             report_lines = []
-            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            z_comp = zipfile.ZIP_STORED if len(db) > 5000 else zipfile.ZIP_DEFLATED
+            with zipfile.ZipFile(buf, "w", z_comp) as zf:
                 for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
-                    xp = rec.get("xml_path") or ""
+                    op = rec.get("out_path") or ""
+                    xp = op if (op and os.path.isfile(op)) else (rec.get("xml_path") or "")
                     if not os.path.isfile(xp):
                         continue
                     is_ok = rec.get("status") == "done" and rec.get("entered_game")
@@ -8206,8 +8450,9 @@ class Handler(BaseHTTPRequestHandler):
                     used_names.add(arc)
                     zf.write(xp, arcname=arc)
                     if is_ok:
+                        rev_tag = " [REVIVED]" if rec.get("revived") else ""
                         report_lines.append(
-                            f"[OK] {arc} | rsn={rec.get('rsn','')} | lv={rec.get('level',0)} | "
+                            f"[OK]{rev_tag} {arc} | rsn={rec.get('rsn','')} | lv={rec.get('level',0)} | "
                             f"Tk={rec.get('tickets','?')} Rb={rec.get('ruby','?')} | "
                             f"popup={rec.get('popups_ok',0)} 7d={rec.get('sevendays_ok',0)} "
                             f"mission={rec.get('missions_ok',0)} box={rec.get('giftbox_ok',0)}"
@@ -8746,10 +8991,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/login_batch/run":
-            workers = max(1, min(128, int(body.get("workers") or 10)))
+            workers = max(1, min(10000, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
             auto_popups = bool(body.get("auto_popups", True))
+            auto_revive = bool(body.get("auto_revive", True))
             raw_codes = body.get("popup_codes")
             if isinstance(raw_codes, str):
                 popup_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
@@ -8760,74 +9006,92 @@ class Handler(BaseHTTPRequestHandler):
             opts = {
                 "claim_popup": bool(body.get("claim_popup", True)),
                 "auto_popups": auto_popups,
+                "auto_revive": auto_revive,
                 "claim_7day": bool(body.get("claim_7day", False)),
                 "claim_missions": bool(body.get("claim_missions", False)),
                 "claim_giftbox": bool(body.get("claim_giftbox", False)),
                 "check_balance": bool(body.get("check_balance", True)),
                 "popup_codes": popup_codes,
             }
-            db = _login_db_load()
-            if rerun_all:
-                target_ids = list(db.keys())
-                for lid in target_ids:
-                    _login_db_update(lid, {"status": "pending", "error": ""})
-            else:
-                target_ids = [lid for lid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
+            with LOGIN_LOCK:
+                db = _login_load_locked()
+                if rerun_all:
+                    target_ids = list(db.keys())
+                    for lid in target_ids:
+                        if isinstance(db.get(lid), dict):
+                            db[lid]["status"] = "pending"
+                            db[lid]["error"] = ""
+                    _login_write_disk_locked(db)
+                else:
+                    target_ids = [lid for lid, r in db.items() if (r.get("status") or "pending") in ("pending", "error")]
             if not target_ids:
                 self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องรัน"})); return
 
             proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
-            px_cur = [0]
-            px_lock = threading.Lock()
-            def _next_px():
-                if not proxy_pool:
-                    return None
-                with px_lock:
-                    p = proxy_pool[px_cur[0] % len(proxy_pool)]
-                    px_cur[0] += 1
-                    return p
+            proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0) if proxy_pool else None
 
+            _LOGIN_STOP_EV.clear()
             jid = _job_new("login_batch", {"count": len(target_ids), "workers": workers, "opts": opts})
+            _ACTIVE_LOGIN_JID[0] = jid
+            _job_log(jid, f"▶ เริ่ม Login เข้าเกม: {len(target_ids):,} ไอดี · {min(workers, len(target_ids))} workers · auto_revive={auto_revive} · proxy={len(proxy_pool)}")
             def _run_batch():
                 import queue as _q
                 q = _q.Queue()
                 for lid in target_ids:
                     q.put(lid)
-                done = {"n": 0, "ok": 0, "fail": 0}
+                done = {"n": 0, "ok": 0, "revived": 0, "fail": 0}
                 lk = threading.Lock()
-                def _w():
-                    while True:
+                def _w(wid: int):
+                    while not _LOGIN_STOP_EV.is_set():
                         try:
                             lid = q.get_nowait()
                         except Exception:
                             return
                         try:
-                            rec = _login_run_one(lid, opts, proxy_fn=_next_px if proxy_pool else None)
+                            rec = _login_run_one(lid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_LOGIN_STOP_EV, wid=wid)
+                            is_rev = bool(rec.get("revived"))
+                            _job_wlog(jid, wid, ok_inc=1, hit_inc=(1 if is_rev else 0))
                             with lk:
                                 done["n"] += 1
                                 done["ok"] += 1
-                            _job_log(jid, f"  ✓ {rec.get('out_filename','?')} · rsn={rec.get('rsn','')} · Tk={rec.get('tickets','?')} Rb={rec.get('ruby','?')} ({rec.get('elapsed_ms',0)}ms)")
+                                if is_rev:
+                                    done["revived"] += 1
+                            rev_s = "♻ ชุบ+" if is_rev else "✓"
+                            _job_log(jid, f"  {rev_s} [W{wid}] {rec.get('out_filename','?')} · rsn={rec.get('rsn','')} · Tk={rec.get('tickets','?')} Rb={rec.get('ruby','?')} ({rec.get('elapsed_ms',0)}ms)")
                         except Exception as exc:
+                            _job_wlog(jid, wid, fail_inc=1)
                             with lk:
                                 done["n"] += 1
                                 done["fail"] += 1
-                            _job_log(jid, f"  ✗ {lid}: {str(exc)[:120]}")
+                            _job_log(jid, f"  ✗ [W{wid}] {lid}: {str(exc)[:120]}")
                         with JOBS_LOCK:
                             j = JOBS.get(jid)
                             if j:
                                 j["progress"] = {"total": len(target_ids), "done": done["n"],
-                                                 "hits": done["ok"], "misses": done["fail"]}
+                                                 "hits": done["ok"], "revived": done["revived"], "misses": done["fail"]}
                 ts = []
-                for _ in range(min(workers, len(target_ids))):
-                    t = threading.Thread(target=_w, daemon=True)
+                for wi in range(1, min(workers, len(target_ids)) + 1):
+                    t = threading.Thread(target=_w, args=(wi,), daemon=True)
                     t.start()
                     ts.append(t)
                 for t in ts:
                     t.join()
+                _login_db_flush()
+                if _LOGIN_STOP_EV.is_set():
+                    _job_log(jid, "⏹ หยุดงาน Login เข้าเกมแล้ว")
+                else:
+                    _job_log(jid, f"✅ เสร็จสิ้น: เข้าเกมสำเร็จ {done['ok']:,} (♻ ชุบ {done['revived']:,}) · ล้มเหลว {done['fail']:,}")
+                if _ACTIVE_LOGIN_JID[0] == jid:
+                    _ACTIVE_LOGIN_JID[0] = ""
                 _job_done(jid, result=done)
             threading.Thread(target=_run_batch, daemon=True).start()
             self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
                                    "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/login_batch/stop":
+            _LOGIN_STOP_EV.set()
+            self._send(200, _json({"ok": True}))
             return
 
         if path == "/api/login_batch/delete":
@@ -8835,11 +9099,13 @@ class Handler(BaseHTTPRequestHandler):
             db = _login_db_load()
             rec = db.pop(lid, None)
             if rec:
-                try:
-                    if os.path.isfile(rec.get("xml_path", "")):
-                        os.remove(rec["xml_path"])
-                except Exception:
-                    pass
+                for pkey in ("out_path", "xml_path"):
+                    xp = rec.get(pkey, "")
+                    if xp and (pkey == "out_path" or not rec.get("external")) and os.path.isfile(xp):
+                        try:
+                            os.remove(xp)
+                        except Exception:
+                            pass
                 _login_db_save(db)
             self._send(200, _json({"ok": bool(rec)})); return
 
@@ -8847,12 +9113,14 @@ class Handler(BaseHTTPRequestHandler):
             db = _login_db_load()
             n = 0
             for rec in db.values():
-                try:
-                    if os.path.isfile(rec.get("xml_path", "")):
-                        os.remove(rec["xml_path"])
-                        n += 1
-                except Exception:
-                    pass
+                for pkey in ("out_path", "xml_path"):
+                    xp = rec.get(pkey, "")
+                    if xp and (pkey == "out_path" or not rec.get("external")) and os.path.isfile(xp):
+                        try:
+                            os.remove(xp)
+                            n += 1
+                        except Exception:
+                            pass
             _login_db_save({})
             self._send(200, _json({"ok": True, "removed": n})); return
 

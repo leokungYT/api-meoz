@@ -1463,15 +1463,19 @@
               <input type="checkbox" id="lg-check-balance" checked><i></i>
               <span>เช็คยอด ตั๋ว/รูบี้ + ตั้งชื่อไฟล์</span>
             </label>
-            <label class="sw" title="ใช้ Proxy Pool จาก bin/proxy.txt แทน ExpressVPN เพื่อยิงพร้อมกันเร็วสุด">
+            <label class="sw" title="ชุบชีวิต 401 อัตโนมัติ (Trident check/GUEST + cc+guestCookie) แล้วอัปเดต LF_AC ใหม่ในไฟล์ .xml">
+              <input type="checkbox" id="lg-auto-revive" checked><i></i>
+              <span>♻ ชุบชีวิต 401 อัตโนมัติ</span>
+            </label>
+            <label class="sw" title="ใช้ Proxy Pool (bin/proxy.txt / chan-proxy) ยิงเร็วและสลับ IP อัตโนมัติเมื่อติด limit">
               <input type="checkbox" id="lg-proxy-pool"><i></i>
-              <span>ใช้ Proxy Pool (bin/proxy.txt)</span>
+              <span>ใช้ Proxy Pool (สลับ IP ไม่ยอม)</span>
             </label>
           </div>
           <div class="row" style="gap:8px;margin-top:10px;align-items:end">
             <div style="flex:1">
-              <label>Workers (พร้อมกัน 1–128)</label>
-              <input id="lg-workers" type="number" min="1" max="128" value="10">
+              <label title="รองรับสูงสุด 10,000 workers (แนะนำ 200-1,000 สำหรับ 100k+/วัน)">Workers (1–10,000)</label>
+              <input id="lg-workers" type="number" min="1" max="10000" value="10">
             </div>
             <div style="flex:2">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
@@ -1486,7 +1490,8 @@
         <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
           <button style="flex:2;min-width:170px;margin:0" onclick="lgStartRun(false)">▶ เริ่ม Login (รายการรอ/พลาด)</button>
           <button class="small ghost" style="flex:1;min-width:130px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="lgStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
-          <button class="small ghost" style="flex:1;min-width:150px;margin:0;background:#16a34a;color:#fff" onclick="lgDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="lgStopRun()">⏹ หยุด</button>
+          <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#16a34a;color:#fff" onclick="lgDownloadZip()">⬇ โหลด ZIP</button>
           <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="lgClearAll()">🗑 ล้างคิว</button>
         </div>
         <div id="lg-status" class="muted" style="margin-top:8px;font-size:12.5px">พร้อมรับไฟล์ .xml หรือ .zip</div>
@@ -1526,20 +1531,79 @@
               <div id="lg-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#16a34a);transition:.25s"></div>
             </div>
           </div>
-          <div class="stats" style="margin:0;grid-template-columns:repeat(4,1fr)">
+          <div class="stats" style="margin:0;grid-template-columns:repeat(5,1fr)">
             <div class="stat"><div class="n" id="lg-st-total">0</div><div class="l">ทั้งหมด</div></div>
             <div class="stat"><div class="n" id="lg-st-ok" style="color:#16a34a">0</div><div class="l">เข้าเกมแล้ว</div></div>
+            <div class="stat"><div class="n" id="lg-st-revived" style="color:#0284c7">0</div><div class="l">♻ ชุบ 401</div></div>
             <div class="stat"><div class="n" id="lg-st-fail" style="color:#dc2626">0</div><div class="l">ล้มเหลว</div></div>
             <div class="stat"><div class="n" id="lg-st-pend" style="color:#64748b">0</div><div class="l">รอคิว</div></div>
+          </div>
+        </div>
+
+        <!-- กล่อง Log + Live Workers สำหรับ Login เข้าเกม 100k+ -->
+        <div id="lg-log-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:13px;color:#0f172a">📟 Live Log Login เข้าเกม</b>
+              <span id="lg-jprog-txt" class="muted" style="font-size:11.5px">พร้อมทำงาน</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" id="lg-btn-lw-mode" class="small ghost" style="margin:0;padding:4px 10px" onclick="toggleLgLwMode()">🧱 Live Workers</button>
+              <button type="button" id="lg-log-fold-btn" class="small ghost" style="margin:0;padding:3px 8px;font-size:11px" onclick="toggleLgLogFold()">▾ ซ่อน</button>
+            </div>
+          </div>
+          <div id="lg-log-body">
+            <div id="lg-jworkers" class="lw-wrap" style="margin-bottom:0">
+              <div class="lw-top">
+                <span class="lw-title">Live Workers</span>
+                <div class="flex" style="gap:10px;align-items:center">
+                  <span id="lg-lw-speed" class="lw-meta"></span>
+                  <div class="lw-pager">
+                    <button type="button" id="lg-lw-prev" onclick="lgLwPageMove(-1)">◀</button>
+                    <span id="lg-lw-page-lbl" class="lw-meta">1/1</span>
+                    <button type="button" id="lg-lw-next" onclick="lgLwPageMove(1)">▶</button>
+                  </div>
+                </div>
+              </div>
+              <div class="lw-stats">
+                <div class="lw-stat hit"><div class="v" id="lg-lw-hit">0</div><div class="k">♻ ชุบ 401</div></div>
+                <div class="lw-stat ok"><div class="v" id="lg-lw-ok">0</div><div class="k">เข้าเกมแล้ว</div></div>
+                <div class="lw-stat time"><div class="v" id="lg-lw-time">00:00</div><div class="k">เวลา</div></div>
+                <div class="lw-stat wrk"><div class="v" id="lg-lw-cnt">0</div><div class="k">workers</div></div>
+              </div>
+              <div id="lg-lw-grid" class="lw-grid">
+                <div class="muted" style="grid-column:1/-1;font-size:12px;padding:6px 2px">กด "▶ เริ่ม Login" เพื่อดูการทำงานของแต่ละ Worker และความเร็ว/วัน สดๆ</div>
+              </div>
+            </div>
+            <pre id="lg-jlog" class="log" style="display:none;margin:0;max-height:240px">(ยังไม่มี log — กด "▶ เริ่ม Login" เพื่อเริ่ม)</pre>
           </div>
         </div>
       </div>
     </div>
 
     <div class="card" style="margin-top:16px">
-      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <h2 style="border:none;padding:0;margin:0">📋 ผลการ Login เข้าเกม (<span id="lg-tbl-count">0</span>)</h2>
-        <input id="lg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / สถานะ..." style="width:260px" oninput="renderLoginBatch()">
+        <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="lg-flt-st" style="width:auto;min-width:140px" onchange="_lgPage=1; _lgSig=''; loadLoginBatch()">
+            <option value="">ทุกสถานะ</option>
+            <option value="ok">✔ เข้าเกมแล้ว</option>
+            <option value="revived">♻ ชุบ 401 สำเร็จ</option>
+            <option value="error">✕ ล้มเหลว</option>
+            <option value="pending">⏳ รอคิว</option>
+          </select>
+          <input id="lg-q" placeholder="ค้นหาชื่อไฟล์ / rsn / สถานะ..." style="width:230px" oninput="lgOnSearch()">
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:5px 10px;font-size:12px;margin-bottom:8px">
+        <span id="lg-pg-info" class="muted">แสดง 0 รายการ</span>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="lgSetPage(1)">⏮</button>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="lgSetPage(_lgPage-1)">◀</button>
+          <span style="margin:0 4px">หน้า <b id="lg-pg-cur">1</b> / <b id="lg-pg-tot">1</b></span>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="lgSetPage(_lgPage+1)">▶</button>
+          <button type="button" class="small ghost" style="margin:0;padding:3px 8px" onclick="lgSetPage(999999)">⏭</button>
+        </div>
       </div>
       <div style="overflow-x:auto">
         <table>
@@ -3465,7 +3529,7 @@ const RR_IDS  = ['rr-targets','rr-presets','rr-grade','rr-index','rr-attempts',
 const CHK_IDS = ['chk-targets','chk-workers'];
 const ACC_IDS = ['acc-hit-mode','acc-min-hit','acc-sort'];
 const LG_IDS  = ['lg-claim-popup','lg-claim-7day','lg-claim-missions','lg-claim-giftbox',
-                 'lg-check-balance','lg-proxy-pool','lg-workers','lg-popup-extra'];
+                 'lg-check-balance','lg-auto-revive','lg-proxy-pool','lg-workers','lg-popup-extra'];
 const TM_IDS  = ['tm-mode','tm-targets','tm-workers','tm-proxy-pool'];
 const XG_IDS  = ['xg-targets','xg-presets','xg-grade','xg-index','xg-per','xg-pay','xg-workers',
                  'xg-keep-rolling','xg-claim-first','xg-keep-miss','xg-auto-event','xg-proxy-pool','xg-hit-only'];
@@ -4362,13 +4426,135 @@ async function lgHandleFiles(files){
   }
 }
 
+let _lgJobId = '', _lgLwMode = true, _lgLogFolded = false, _lgLwPage = 0, _lgLwTotalPages = 1;
+let _lgPage = 1, _lgPages = 1, _lgTotal = 0, _lgFilteredTotal = 0, _lgStats = null, _lgSearchTimer = null;
+
+function _renderLiveWorkersGeneric(cfg, d){
+  const wrap = document.getElementById(cfg.wrapId);
+  const jlog = document.getElementById(cfg.logId);
+  if (!wrap) return;
+  const wlist = d.workers || [];
+  const wtotal = d.worker_total || 0;
+  if (!cfg.lwMode || !wtotal){
+    wrap.style.display = 'none';
+    if (jlog){
+      jlog.style.display = '';
+      jlog.textContent = (d.log || []).slice(-250).join('\n') || '(ยังไม่มี log)';
+      jlog.scrollTop = jlog.scrollHeight;
+    }
+    return;
+  }
+  wrap.style.display = '';
+  if (jlog) jlog.style.display = 'none';
+  const okN = d.worker_ok || 0;
+  const hitN = Math.max(Number(d.worker_hit || 0), Number((d.progress && (cfg.hitProgKey ? d.progress[cfg.hitProgKey] : d.progress.hits)) || 0));
+  const started = d.started_at || 0;
+  const endTs = d.finished_at || Math.floor(Date.now()/1000);
+  const elapsed = started ? Math.max(1, endTs - started) : 1;
+  const perSec = okN / elapsed;
+  const perDay = Math.round(perSec * 86400);
+  const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setT(cfg.elHit, hitN.toLocaleString());
+  setT(cfg.elOk, okN.toLocaleString());
+  setT(cfg.elTime, _fmtMMSS(elapsed));
+  setT(cfg.elCnt, wtotal.toLocaleString());
+  setT(cfg.elSpeed, `${perSec.toFixed(1)}/วิ · ${perDay.toLocaleString()}/วัน`);
+  const totPg = Math.max(1, Math.ceil(wtotal / _LW_PER_PAGE));
+  cfg.setTotalPages(totPg);
+  const curPg = Math.min(cfg.page, totPg - 1);
+  setT(cfg.elPageLbl, `${curPg + 1}/${totPg}`);
+  const bPrev = document.getElementById(cfg.elPrev); if (bPrev) bPrev.disabled = (curPg <= 0);
+  const bNext = document.getElementById(cfg.elNext); if (bNext) bNext.disabled = (curPg >= totPg - 1);
+  const grid = document.getElementById(cfg.gridId);
+  if (!grid) return;
+  grid.innerHTML = wlist.map(w=>{
+    const lns = (w.lines||[]).map(ln=>{
+      const cls = (ln.includes('★') || ln.includes('♻')) ? 'hit'
+                : (ln.startsWith('OK ')) ? 'ok'
+                : (ln.includes('FAIL') || ln.includes('🔄')) ? 'err' : '';
+      return `<div class="lw-ln ${cls}" title="${_escHtml(ln)}">${_escHtml(ln)}</div>`;
+    }).join('');
+    return `<div class="lw-card">
+      <div class="lw-head"><span class="lw-wid">Worker #${w.id}</span><span class="lw-ok">ok ${w.ok||0}${w.hit?` · ♻${w.hit}`:''}</span></div>
+      <div class="lw-lines">${lns || '<div class="lw-ln">...</div>'}</div>
+    </div>`;
+  }).join('');
+}
+
+function toggleLgLogFold(){
+  _lgLogFolded = !_lgLogFolded;
+  const body = document.getElementById('lg-log-body');
+  const btn = document.getElementById('lg-log-fold-btn');
+  if (body) body.style.display = _lgLogFolded ? 'none' : '';
+  if (btn) btn.textContent = _lgLogFolded ? '▸ แสดง' : '▾ ซ่อน';
+}
+function toggleLgLwMode(){
+  _lgLwMode = !_lgLwMode;
+  const btn = document.getElementById('lg-btn-lw-mode');
+  if (btn) btn.textContent = _lgLwMode ? '🧱 Live Workers' : '📜 Log รวม';
+  if (_lgJobId) _lgRefreshJobOnce(_lgJobId);
+  else {
+    const w = document.getElementById('lg-jworkers');
+    const l = document.getElementById('lg-jlog');
+    if (w) w.style.display = _lgLwMode ? '' : 'none';
+    if (l) l.style.display = _lgLwMode ? 'none' : '';
+  }
+}
+function lgLwPageMove(delta){
+  _lgLwPage = Math.max(0, Math.min(_lgLwTotalPages - 1, _lgLwPage + delta));
+  if (_lgJobId) _lgRefreshJobOnce(_lgJobId);
+}
+async function _lgRefreshJobOnce(jid){
+  if (!jid) return null;
+  const woff = _lgLwPage * _LW_PER_PAGE;
+  const j = await API.get(`/api/job?id=${encodeURIComponent(jid)}&woffset=${woff}&wlimit=${_LW_PER_PAGE}`).catch(() => null);
+  if (!j) return null;
+  const p = j.progress || {};
+  const jpt = document.getElementById('lg-jprog-txt');
+  if (jpt){
+    const done = p.done || 0, tot = p.total || 0;
+    jpt.textContent = tot ? `${done.toLocaleString()}/${tot.toLocaleString()} · ✔ ${p.hits||0} (♻ ${p.revived||0}) · ${j.state||'running'}` : (j.state || 'running');
+  }
+  _renderLiveWorkersGeneric({
+    wrapId: 'lg-jworkers', logId: 'lg-jlog', lwMode: _lgLwMode, hitProgKey: 'revived',
+    elHit: 'lg-lw-hit', elOk: 'lg-lw-ok', elTime: 'lg-lw-time', elCnt: 'lg-lw-cnt',
+    elSpeed: 'lg-lw-speed', elPageLbl: 'lg-lw-page-lbl', elPrev: 'lg-lw-prev', elNext: 'lg-lw-next',
+    gridId: 'lg-lw-grid', page: _lgLwPage, setTotalPages: v => { _lgLwTotalPages = v; },
+  }, j);
+  return j;
+}
+function _lgStartPoll(jid, fallbackTotal, startedAt){
+  if (_lgPollTimer) clearInterval(_lgPollTimer);
+  const st = document.getElementById('lg-status');
+  _lgPollTimer = setInterval(async () => {
+    const [j] = await Promise.all([_lgRefreshJobOnce(jid), loadLoginBatch()]);
+    if (!j) return;
+    const p = j.progress || {};
+    const done = p.done || 0, tot = p.total || fallbackTotal || 0;
+    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
+    const rate = (done / sec * 60).toFixed(1);
+    const pr = document.getElementById('lg-prog-rate');
+    if (pr) pr.textContent = `~${rate} ไอดี/นาที`;
+    if (st) st.textContent = `กำลังรัน ${done.toLocaleString()}/${tot.toLocaleString()} · ✔ เข้าเกม ${p.hits||0} (♻ ชุบ ${p.revived||0}) · ✕ พลาด ${p.misses||0} (~${rate}/นาที)`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_lgPollTimer);
+      _lgPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! เข้าเกมสำเร็จ ${res.ok||0} (♻ ชุบ 401: ${res.revived||0}) · ล้มเหลว ${res.fail||0}`;
+      _lgSig = '';
+      await loadLoginBatch();
+    }
+  }, 1200);
+}
+
 async function lgStartRun(rerunAll){
   const st = document.getElementById('lg-status');
   const payload = {
-    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('lg-workers')?.value || '10', 10) || 10)),
+    workers: Math.max(1, Math.min(10000, parseInt(document.getElementById('lg-workers')?.value || '10', 10) || 10)),
     use_proxy_pool: !!document.getElementById('lg-proxy-pool')?.checked,
     claim_popup: !!document.getElementById('lg-claim-popup')?.checked,
     auto_popups: true,
+    auto_revive: document.getElementById('lg-auto-revive') ? !!document.getElementById('lg-auto-revive').checked : true,
     claim_7day: !!document.getElementById('lg-claim-7day')?.checked,
     claim_missions: !!document.getElementById('lg-claim-missions')?.checked,
     claim_giftbox: !!document.getElementById('lg-claim-giftbox')?.checked,
@@ -4387,34 +4573,34 @@ async function lgStartRun(rerunAll){
     return;
   }
   const jid = r.job_id;
+  _lgJobId = jid;
   const startedAt = Date.now();
   const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
-  if (st) st.textContent = `กำลังรัน ${r.started} ไอดี (${payload.workers} workers${netNote})...`;
-  if (_lgPollTimer) clearInterval(_lgPollTimer);
-  _lgPollTimer = setInterval(async () => {
-    const j = await API.get('/api/job?id=' + jid).catch(() => null);
-    await loadLoginBatch();
-    if (!j) return;
-    const p = j.progress || {};
-    const done = p.done || 0, tot = p.total || r.started;
-    const sec = Math.max(1, (Date.now() - startedAt) / 1000);
-    const rate = (done / sec * 60).toFixed(1);
-    const pr = document.getElementById('lg-prog-rate');
-    if (pr) pr.textContent = `~${rate} ไอดี/นาที`;
-    if (st) st.textContent = `กำลังรัน ${done}/${tot} · ✔ เข้าเกมแล้ว ${p.hits||0} · ✕ ล้มเหลว ${p.misses||0} (~${rate}/นาที)`;
-    if (j.state === 'done' || j.state === 'error'){
-      clearInterval(_lgPollTimer);
-      _lgPollTimer = null;
-      const res = j.result || {};
-      if (st) st.textContent = `✅ เสร็จแล้ว! เข้าเกมสำเร็จ ${res.ok||0} · ล้มเหลว ${res.fail||0} (กดปุ่ม "โหลด ZIP ทั้งหมด" ได้เลย)`;
-      _lgSig = '';
-      await loadLoginBatch();
-    }
-  }, 1200);
+  if (st) st.textContent = `กำลังรัน ${r.started.toLocaleString()} ไอดี (${payload.workers} workers${netNote})...`;
+  _lgStartPoll(jid, r.started, startedAt);
+}
+
+async function lgStopRun(){
+  try { await API.post('/api/login_batch/stop', {}); } catch(e){}
+  const st = document.getElementById('lg-status');
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว — รอ worker จบรอบปัจจุบัน...';
+}
+
+function lgOnSearch(){
+  if (_lgSearchTimer) clearTimeout(_lgSearchTimer);
+  _lgSearchTimer = setTimeout(()=>{
+    _lgPage = 1; _lgSig = '';
+    loadLoginBatch();
+  }, 180);
+}
+function lgSetPage(p){
+  _lgPage = Math.max(1, Math.min(_lgPages || 1, p | 0));
+  _lgSig = '';
+  loadLoginBatch();
 }
 
 function lgDownloadZip(){
-  if (!LG_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการ'); return; }
+  if (!_lgTotal && !LG_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการ'); return; }
   window.location = '/api/login_batch/zip';
 }
 
@@ -4422,6 +4608,7 @@ async function lgClearAll(){
   if (!confirm('ล้างรายการ Login เข้าเกมทั้งหมด?')) return;
   await API.post('/api/login_batch/clear', {});
   _lgSig = '';
+  _lgPage = 1;
   const st = document.getElementById('lg-status');
   if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
   loadLoginBatch();
@@ -4435,8 +4622,15 @@ async function lgDeleteOne(lid){
 
 async function loadLoginBatch(){
   try{
-    const d = await API.get('/api/login_batch/list');
+    const stFlt = document.getElementById('lg-flt-st')?.value || '';
+    const q = (document.getElementById('lg-q')?.value || '').trim();
+    const d = await API.get(`/api/login_batch/list?page=${_lgPage}&limit=100&status=${encodeURIComponent(stFlt)}&q=${encodeURIComponent(q)}`);
     const next = d.rows || [];
+    _lgPage = d.page || 1;
+    _lgPages = d.pages || 1;
+    _lgTotal = (d.total != null) ? d.total : next.length;
+    _lgFilteredTotal = (d.filtered_total != null) ? d.filtered_total : next.length;
+    _lgStats = d.stats || null;
     const det = Array.isArray(d.detected_popups) ? d.detected_popups : [];
     const pb = document.getElementById('lg-popup-badge');
     if (pb){
@@ -4444,7 +4638,12 @@ async function loadLoginBatch(){
         ? `🔍 อัตโนมัติ (พบ: ${det.join(', ')})`
         : '🔍 หาเองอัตโนมัติจากเกม';
     }
-    const sig = next.length + '|' + next.map(r => `${r.id}:${r.status}:${r.tickets}:${r.ruby}:${r.popups_ok}`).slice(0, 60).join(',');
+    if (d.active_job_id && d.active_job_id !== _lgJobId){
+      _lgJobId = d.active_job_id;
+      _lgRefreshJobOnce(_lgJobId);
+      if (!_lgPollTimer) _lgStartPoll(_lgJobId, _lgTotal, Date.now());
+    }
+    const sig = `${_lgTotal}|${_lgFilteredTotal}|${_lgPage}|${JSON.stringify(_lgStats||{})}|` + next.map(r => `${r.id}:${r.status}:${r.revived?1:0}:${r.tickets}:${r.ruby}:${r.popups_ok}`).slice(0, 60).join(',');
     LG_ROWS = next;
     if (sig !== _lgSig){
       _lgSig = sig;
@@ -4455,40 +4654,43 @@ async function loadLoginBatch(){
 
 function renderLoginBatch(){
   const rows = LG_ROWS || [];
-  const okN = rows.filter(r => r.status === 'done' && r.entered_game).length;
-  const failN = rows.filter(r => r.status === 'error').length;
-  const pendN = rows.length - okN - failN;
+  const st = _lgStats;
+  const totalAll = st ? (st.total || 0) : rows.length;
+  const okN = st ? (st.ok || 0) : rows.filter(r => r.status === 'done' && r.entered_game).length;
+  const revN = st ? (st.revived || 0) : rows.filter(r => r.status === 'done' && r.entered_game && r.revived).length;
+  const failN = st ? (st.error || 0) : rows.filter(r => r.status === 'error').length;
+  const pendN = st ? (st.pending != null ? st.pending : Math.max(0, totalAll - okN - failN)) : Math.max(0, totalAll - okN - failN);
   const doneN = okN + failN;
 
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  setTxt('lg-queue-badge', `${rows.length} ไอดี`);
-  setTxt('lg-st-total', rows.length);
-  setTxt('lg-st-ok', okN);
-  setTxt('lg-st-fail', failN);
-  setTxt('lg-st-pend', pendN);
-  const pct = rows.length ? Math.min(100, Math.round(100 * doneN / rows.length)) : 0;
-  setTxt('lg-prog-txt', `${doneN} / ${rows.length} (${pct}%)`);
+  setTxt('lg-queue-badge', `${Number(totalAll).toLocaleString()} ไอดี`);
+  setTxt('lg-st-total', Number(totalAll).toLocaleString());
+  setTxt('lg-st-ok', Number(okN).toLocaleString());
+  setTxt('lg-st-revived', Number(revN).toLocaleString());
+  setTxt('lg-st-fail', Number(failN).toLocaleString());
+  setTxt('lg-st-pend', Number(pendN).toLocaleString());
+  const pct = totalAll ? Math.min(100, Math.round(100 * doneN / totalAll)) : 0;
+  setTxt('lg-prog-txt', `${doneN.toLocaleString()} / ${totalAll.toLocaleString()} (${pct}%)`);
   const bar = document.getElementById('lg-prog-bar');
   if (bar) bar.style.width = pct + '%';
 
-  const q = (document.getElementById('lg-q')?.value || '').toLowerCase().trim();
-  const filt = q ? rows.filter(r => {
-    const hay = [r.out_filename, r.filename, r.rsn, r.mid, r.status, r.error].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(q);
-  }) : rows;
-  setTxt('lg-tbl-count', filt.length);
+  setTxt('lg-tbl-count', Number(_lgFilteredTotal || rows.length).toLocaleString());
+  setTxt('lg-pg-cur', _lgPage);
+  setTxt('lg-pg-tot', _lgPages);
+  const startN = _lgFilteredTotal ? ((_lgPage - 1) * 100 + 1) : 0;
+  const endN = Math.min(_lgFilteredTotal, startN + rows.length - 1);
+  setTxt('lg-pg-info', _lgFilteredTotal ? `แสดง ${startN.toLocaleString()}–${endN.toLocaleString()} จาก ${_lgFilteredTotal.toLocaleString()} รายการ` : 'แสดง 0 รายการ');
 
   const tb = document.getElementById('lg-tbody');
   if (!tb) return;
-  if (!filt.length){
-    tb.innerHTML = '<tr><td colspan="10" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>';
+  if (!rows.length){
+    tb.innerHTML = '<tr><td colspan="10" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml / .zip หรือนำเข้า Path ด้านบนได้เลย</td></tr>';
     return;
   }
-  const shown = filt.slice(0, 200);
-  tb.innerHTML = shown.map(r => {
+  tb.innerHTML = rows.map(r => {
     const isOk = r.status === 'done' && r.entered_game;
     const stPill = isOk
-      ? '<span class="pill g">✔ เข้าเกมแล้ว</span>'
+      ? (r.revived ? '<span class="pill g">✔ เข้าเกม</span> <span class="pill b" style="font-size:10.5px">♻ ชุบ 401</span>' : '<span class="pill g">✔ เข้าเกมแล้ว</span>')
       : r.status === 'error'
         ? `<span class="pill r" title="${_escHtml(r.error||'')}">✕ ${_escHtml((r.error||'error').slice(0, 28))}</span>`
         : '<span class="pill">⏳ รอคิว</span>';
@@ -4521,9 +4723,7 @@ function renderLoginBatch(){
       <td><a class="pill g" href="/api/login_batch/xml?id=${encodeURIComponent(r.id)}" title="โหลดไฟล์ .xml">⬇</a></td>
       <td><button class="small danger" style="margin:0;padding:3px 7px" data-id="${lidEsc}" onclick="lgDeleteOne(this.dataset.id)">✕</button></td>
     </tr>`;
-  }).join('') + (filt.length > shown.length
-    ? `<tr><td colspan="10" class="muted">แสดง ${shown.length} จาก ${filt.length} รายการ (กด "โหลด ZIP ทั้งหมด" จะได้ครบทุกไฟล์)</td></tr>`
-    : '');
+  }).join('');
 }
 
 (function wireLoginDrop(){
