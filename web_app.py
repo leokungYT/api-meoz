@@ -3920,11 +3920,12 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                     continue
 
         _wline(f"▶ {orig_fn[:18]}")
-        ts = int(time.time() * 1000)
-        home_ep = f"/home/raw?isFirst=true&Timestamp={ts}&marketLocale={nation}"
+        def _make_home_ep():
+            return f"/home/raw?isFirst=true&Timestamp={int(time.time() * 1000)}&marketLocale={nation}"
+
         home_raw = None
         try:
-            home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
+            home_raw = _call_px(lambda a, _: a.call("GET", _make_home_ep()))
         except ApiError as exc:
             if str(exc.code) != "401":
                 raise
@@ -3935,7 +3936,7 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                 if _c and _c != lf:
                     refreshed_lf = _c
                     revived_flag = True
-                home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
+                home_raw = _call_px(lambda a, _: a.call("GET", _make_home_ep()))
             except ApiError as exc2:
                 if str(exc2.code) != "401":
                     raise
@@ -3949,12 +3950,20 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                     raise RuntimeError("401: กู้ไม่ได้ทั้ง Trident check/GUEST และ cc+guestCookie (บัญชีอาจถูกขาย/ลบ)")
                 refreshed_lf = _rev
                 revived_flag = True
-                _jar = {"LF_AC": _rev, "guestCookie": _rev, "udid": udid}
-                _cc = api_box[0].dump_cookies().get("cc") or ""
-                if _cc:
-                    _jar["cc"] = _cc
-                api_box[0].load_cookies(_jar)
-                home_raw = _call_px(lambda a, _: a.call("GET", home_ep))
+                # Clear jar completely so helper_cc (from another account) NEVER leaks onto /home/raw!
+                try:
+                    api_box[0].session.cookies.clear()
+                except Exception:
+                    pass
+                api_box[0].load_cookies({"LF_AC": _rev, "guestCookie": _rev, "udid": udid})
+                try:
+                    home_raw = _call_px(lambda a, _: a.call("GET", _make_home_ep()))
+                except ApiError as exc3:
+                    if str(exc3.code) == "401":
+                        # Fallback to plain /home if /home/raw rejects the freshly revived LF_AC
+                        home_raw = _call_px(lambda a, _: a.call("GET", "/home"))
+                    else:
+                        raise
 
         if not isinstance(home_raw, dict):
             raise RuntimeError("เซิร์ฟเวอร์ไม่ส่งข้อมูลหน้าหลัก (/home/raw)")
