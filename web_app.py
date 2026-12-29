@@ -3300,11 +3300,13 @@ _TK_RB_PREFIX_RE = re.compile(r"^\d+Tk_\d+Rb_", re.IGNORECASE)
 
 
 def _swap_api_proxy(cur_api, new_px: str | None, fast_fail: bool = False):
-    """Rebuild LgrgsApi on a rotated proxy while keeping rotated cookies, login_result, and resource_timestamp."""
+    """Rebuild LgrgsApi on a rotated proxy while keeping rotated cookies, login_result, resource_timestamp, and throttle clock."""
     from lgrgs_api.client.api import LgrgsApi
     saved_cookies = cur_api.dump_cookies()
     saved_lr = cur_api.login_result
     saved_rt = cur_api.resource_timestamp
+    saved_last_call = getattr(cur_api, "_last_call", 0.0)
+    saved_min_iv = getattr(cur_api, "min_interval", None)
     try:
         cur_api.session.close()
     except Exception:
@@ -3313,6 +3315,9 @@ def _swap_api_proxy(cur_api, new_px: str | None, fast_fail: bool = False):
     if fast_fail:
         nxt.retries = 0
         nxt.timeout = (6.0, 12.0)
+    if saved_min_iv is not None:
+        nxt.min_interval = saved_min_iv
+    nxt._last_call = saved_last_call
     if saved_cookies:
         nxt.load_cookies(saved_cookies)
     nxt.login_result = saved_lr
@@ -3839,10 +3844,30 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
         if jid and wid:
             _job_wlog(jid, wid, line)
 
-    max_px_swaps = max(50, min(500, len(proxy_bal) * 3 + 50)) if proxy_bal else 12
+    max_px_swaps = max(25, min(80, len(proxy_bal) + 10)) if proxy_bal else 12
+
+    def _is_acct_429(exc) -> bool:
+        if isinstance(exc, ApiError) and str(exc.code) == "429":
+            return True
+        s = str(exc).lower()
+        return ("errorcode=429" in s) or ("http 429" in s) or ("too many requests" in s)
+
+    def _short_err_tag(exc) -> str:
+        if isinstance(exc, ApiError):
+            return f"err{exc.code}"
+        s = str(exc).lower()
+        if "403" in s: return "403"
+        if "429" in s: return "429"
+        if "407" in s: return "407"
+        if "timeout" in s or "timed out" in s: return "timeout"
+        if "502" in s or "503" in s or "504" in s: return "5xx"
+        return "net"
 
     def _exec_once(px_ref: list) -> dict:
         api = LgrgsApi(proxy=px_ref[0])
+        # Keep >= 0.28s per-account throttle so sequential calls (/home/raw -> /home -> /attendance -> /popup)
+        # don't trip LINE's <100ms per-account errorCode=429 rate-limiter!
+        api.min_interval = max(float(getattr(api, "min_interval", 0.25) or 0.25), 0.28)
         if proxy_bal:
             api.retries = 0
             api.timeout = (6.0, 12.0)
@@ -3853,22 +3878,36 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
         refreshed_lf = ""
 
         def _call_px(fn):
+            rl_hits = 0
             while True:
                 if stop_ev and stop_ev.is_set():
                     raise RuntimeError("หยุดงานโดยผู้ใช้")
                 try:
                     return fn(api_box[0], px_ref[0])
                 except Exception as exc:
-                    if not (_is_ipban(exc) or (proxy_bal and _is_transient(exc)) or (proxy_fn and _is_transient(exc))):
+                    # 1) Account-level 429 rate limit: back off first WITHOUT poisoning healthy proxies!
+                    if _is_acct_429(exc):
+                        rl_hits += 1
+                        if rl_hits <= 2:
+                            wait_s = 0.7 * rl_hits
+                            _wline(f"⏳ 429 พัก {wait_s:.1f}s (#{rl_hits})")
+                            time.sleep(wait_s)
+                            continue
+                        # 3rd+ consecutive 429 -> may be IP-level 429: sleep briefly then swap proxy
+                        if rl_hits > 6:
+                            raise
+                        time.sleep(0.8)
+                    elif not (_is_ipban(exc) or (proxy_bal and _is_transient(exc)) or (proxy_fn and _is_transient(exc))):
                         raise
                     swaps[0] += 1
                     if swaps[0] > max_px_swaps:
                         raise
+                    tag = _short_err_tag(exc)
                     if proxy_bal:
                         px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
                         api_box[0] = _swap_api_proxy(api_box[0], px_ref[0], fast_fail=True)
                         if swaps[0] <= 3 or swaps[0] % 10 == 0:
-                            _wline(f"🔄 limit/net -> สลับ IP (#{swaps[0]})")
+                            _wline(f"🔄 {tag} -> สลับ IP (#{swaps[0]})")
                         continue
                     if proxy_fn:
                         px_ref[0] = proxy_fn()
