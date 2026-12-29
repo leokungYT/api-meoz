@@ -57,9 +57,9 @@ APP_ID = "LGRGS"
 SDK_VERSION = "3.13.1.460"
 TRIDENT_UA = "android;12;V417IR;GOOGLEPLAY;en"
 
-GAME_UA = "LGRGS/12.4.4 (Linux; U; Android 12; en-US; SM-S9260 Build/V417IR)"
+GAME_UA = "LGRGS/12.4.6 (Linux; U; Android 12; en-US; SM-S9260 Build/V417IR)"
 GAME_HEADERS = {
-    "app-version": "LGRGS/12.4.4;android/12",
+    "app-version": "LGRGS/12.4.6;android/12",
     "uselgc": "true",
     "accept-language": "en",
     "user-agent": GAME_UA,

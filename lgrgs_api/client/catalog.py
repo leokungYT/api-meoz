@@ -43,6 +43,31 @@ UNIT_CATALOG: Dict[str, Dict[str, str]] = {
     "u1657e-sh": {"en": "Tomura", "th": "ชิการากิ"},
     "u1657h-sh": {"en": "Decay Tomura", "th": "ดีเคย์ ชิการากิ"},
     "u1657u-sh": {"en": "History's Greatest Villain Tomura", "th": "วิลเลินผู้ร้ายกาจที่สุด ชิการากิ"},
+    "u1658e-ur": {"en": "Ochaco", "th": "อุราระกะ"},
+    "u1658h-ur": {"en": "Uravity Ochaco", "th": "อุราวิตี้ อุราระกะ"},
+    "u1658u-ur": {"en": "UA High 1-A Ochaco", "th": "มัธยมยูเอห้อง 1-A อุราระกะ"},
+    "u1659e-ur": {"en": "Zero Gravity Ochaco", "th": "ซีโร่ กราวิตี้ อุราระกะ"},
+    "u1660e-ur2": {"en": "Ochaco(Santa)", "th": "อุราระกะ(ซานต้า)"},
+    "u1660h-ur2": {"en": "Uravity Ochaco(Santa)", "th": "อุราวิตี้ อุราระกะ(ซานต้า)"},
+    "u1660u-ur2": {"en": "UA High 1-A Ochaco(Santa)", "th": "มัธยมยูเอห้อง 1-A อุราระกะ(ซานต้า)"},
+    "u1661e-ur2": {"en": "Zero Gravity Ochaco(Santa)", "th": "ซีโร่ กราวิตี้ อุราระกะ(ซานต้า)"},
+    # New Year / Year-End (12/28 ~ 1/29)
+    "u1662e-brown": {"en": "Koi Fish Brown", "th": "Brown ปลาคาร์พ"},
+    "u1662h-brown": {"en": "Big Harvest Koi Fish Brown", "th": "Brown ปลาคาร์พความอุดมสมบูรณ์"},
+    "u1662u-brown": {"en": "Prosperous Koi Fish Brown", "th": "Brown ปลาคาร์พความรุ่งเรือง"},
+    "u1663e-brown": {"en": "New Year Koi Fish Brown", "th": "Brown ปลาคาร์พปีใหม่"},
+    "u1664e-beans": {"en": "Dango Beans", "th": "บีนส์ดังโงะ"},
+    "u1664h-beans": {"en": "Super Sweet Dango Beans", "th": "บีนส์ดังโงะหวานอร่อย"},
+    "u1664u-beans": {"en": "Salty Sauce Dango Beans", "th": "บีนส์ดังโงะซอสเค็ม"},
+    "u1665e-beans": {"en": "New Year Dango Beans", "th": "บีนส์ดังโงะปีใหม่"},
+    "u1666e-sally": {"en": "Yarn Sheep Sally", "th": "Sally แกะไหมพรม"},
+    "u1666h-sally": {"en": "Red Yarn Sheep Sally", "th": "Sally แกะไหมพรมแดง"},
+    "u1667e-sally": {"en": "Sparkly Yarn Sheep Sally", "th": "Sally แกะไหมพรมเรืองอร่าม"},
+    "u1630e-sally": {"en": "Cancer Sally", "th": "Sally กลุ่มดาวปู"},
+    "u1615e-brown": {"en": "Stag Beetle Brown", "th": "Brown ด้วงคีม"},
+    "u1613u-moon": {"en": "Sharp Mantis Moon", "th": "Moon ตั๊กแตนตำข้าวคมกริบ"},
+    "u1598u-clark": {"en": "Maintenance Genius Clark", "th": "คลาร์คช่างเครื่องอัจฉริยะ"},
+    "u1579u-sally": {"en": "Blue Taeguk Sally", "th": "Sally พุมเซ่ฟ้า"},
     # bin/pic/HEROS mapped units
     "u1241e-brown": {"en": "Anubis Brown", "th": "Brown อนูบิส"},
     "u1241h-brown": {"en": "Guide Anubis Brown", "th": "Guide Anubis Brown"},
@@ -90,9 +115,18 @@ EQUIP_CATALOG: Dict[str, Dict[str, str]] = {
     "eq_2612_amr_08": {"en": "[MHA] Iron Sole", "th": "[MHA] ไอรอนโซล"},
     "eq_2612_amr_18": {"en": "[MHA] Air Force Glove Beta", "th": "[MHA] ถุงมือแอร์ฟอร์ซรุ่นเบต้า"},
     "eq_2612_wpn_07": {"en": "[MHA] Grenade Bracer", "th": "[MHA] เกรเนด เบย์"},
+    "eq_2701_amr_19": {"en": "NY Lucky Lamb Backpack", "th": "เป้รับโชคลูกแกะ ปีใหม่"},
+    "eq_2701_wpn_09": {"en": "NY First Sunrise Fan", "th": "พัดอาทิตย์ขึ้นรับ ปีใหม่"},
+    "eq_2701_acc_29": {"en": "NY Red Plum Blossom Lantern", "th": "โคมดอกบ๊วยแดง ปีใหม่"},
 }
 
 TARGET_PRESETS: Dict[str, Tuple[str, ...]] = {
+    "newyear": (
+        "u1662*", "u1663*", "u1664*", "u1665*", "u1666*", "u1667*",
+    ),
+    "yearend": (
+        "u1630*", "u1615*", "u1613*", "u1598*", "u1579*",
+    ),
     "mha": (
         "u1649*", "u1650*", "u1651*", "u1652*",
         "u1653*", "u1654*", "u1655*", "u1656*", "u1657*",

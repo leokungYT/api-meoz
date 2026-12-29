@@ -70,8 +70,8 @@ from .battle_crypto import build_battle_log
 
 PROD = "https://rangers-api.line-apps.com"
 API_VERSION = "v12.4"
-APP_VERSION = "LGRGS/12.4.4;android/12"
-USER_AGENT = "LGRGS/12.4.4 (Linux; U; Android 12; en-US; SM-S9260 Build/V417IR)"
+APP_VERSION = "LGRGS/12.4.6;android/12"
+USER_AGENT = "LGRGS/12.4.6 (Linux; U; Android 12; en-US; SM-S9260 Build/V417IR)"
 
 DEFAULT_HEADERS = {
     "app-version": APP_VERSION,
@@ -90,7 +90,7 @@ MIN_INTERVAL = 0.005
 
 #: ``resource-timestamp`` from the captured client - the asset build stamp.
 #: The server compares it against the client build; a stale value is rejected.
-DEFAULT_RESOURCE_TIMESTAMP = 1796190534000
+DEFAULT_RESOURCE_TIMESTAMP = 1798448841110
 
 
 class ApiError(RuntimeError):
