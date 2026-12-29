@@ -1495,6 +1495,7 @@ class _ProxyBalancer:
         self._host_rr = {}
         self._cooldown_until = {}
         self._fail_streak = {}
+        self._ok_count = {}
         self._mint_sems = {}
         self._rr = 0
         self._cooldown_sec = cooldown_sec
@@ -1522,6 +1523,7 @@ class _ProxyBalancer:
             self._inflight.setdefault(p, 0)
             self._cooldown_until.setdefault(p, 0.0)
             self._fail_streak.setdefault(p, 0)
+            self._ok_count.setdefault(p, 0)
         for h in hosts:
             self._host_inflight.setdefault(h, 0)
             self._host_rr.setdefault(h, 0)
@@ -1573,7 +1575,7 @@ class _ProxyBalancer:
                 sample = [bucket[(off + k) % nb] for k in range(step_n)]
                 pool = [p for p in sample if p != exclude] if (exclude and step_n > 1) else sample
 
-            chosen = min(pool, key=lambda p: (self._cooldown_until.get(p, 0.0) > now, self._fail_streak.get(p, 0), self._inflight.get(p, 0)))
+            chosen = min(pool, key=lambda p: (self._cooldown_until.get(p, 0.0) > now, self._fail_streak.get(p, 0), 0 if self._ok_count.get(p, 0) > 0 else 1, self._inflight.get(p, 0)))
             self._inflight[chosen] = self._inflight.get(chosen, 0) + 1
             self._host_inflight[chosen_host] = self._host_inflight.get(chosen_host, 0) + 1
             return chosen
@@ -1596,6 +1598,8 @@ class _ProxyBalancer:
                 self._fail_streak[proxy] = 0
             if proxy in self._cooldown_until:
                 self._cooldown_until[proxy] = 0.0
+            if proxy in self._ok_count:
+                self._ok_count[proxy] = min(1000, self._ok_count.get(proxy, 0) + 1)
 
     def report_fail(self, proxy, cooldown_sec=None) -> None:
         if not proxy or len(self._proxies) <= 1:
@@ -1604,13 +1608,16 @@ class _ProxyBalancer:
         with self._lock:
             streak = self._fail_streak.get(proxy, 0) + 1
             self._fail_streak[proxy] = streak
-            cd = min(120.0, float(base_cd) * (2 ** min(4, streak - 1)))
+            if proxy in self._ok_count:
+                self._ok_count[proxy] = 0
+            max_cd = max(120.0, float(base_cd) * 2.0)
+            cd = min(max_cd, float(base_cd) * (2 ** min(4, streak - 1)))
             if proxy in self._cooldown_until:
                 self._cooldown_until[proxy] = time.time() + cd
 
-    def swap(self, old_proxy, failed: bool = True):
+    def swap(self, old_proxy, failed: bool = True, cooldown_sec=None):
         if failed:
-            self.report_fail(old_proxy)
+            self.report_fail(old_proxy, cooldown_sec=cooldown_sec)
         self.release(old_proxy)
         return self.acquire(exclude=old_proxy)
 
@@ -3796,7 +3803,8 @@ def _collect_claimable_missions(obj) -> list[str]:
 
 
 def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
-                   jid: str = "", stop_ev: threading.Event | None = None, wid: int = 0) -> dict:
+                   jid: str = "", stop_ev: threading.Event | None = None, wid: int = 0,
+                   sticky_px: list | None = None) -> dict:
     """Log into one staged XML account, auto-revive expired 401 sessions (Trident + cc/guestCookie),
     fire popup rewards, optionally claim 7-day / missions / giftbox, and persist refreshed XML.
     """
@@ -3904,7 +3912,12 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                         raise
                     tag = _short_err_tag(exc)
                     if proxy_bal:
-                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                        # Quarantine 403-banned datacenter IPs for 5 min so other workers don't keep hitting them!
+                        ban_cd = 300.0 if ("403" in tag or "451" in tag) else None
+                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True, cooldown_sec=ban_cd)
+                        if sticky_px is not None:
+                            sticky_px[0] = px_ref[0]
+                            sticky_px[1] = 0
                         api_box[0] = _swap_api_proxy(api_box[0], px_ref[0], fast_fail=True)
                         if swaps[0] <= 3 or swaps[0] % 10 == 0:
                             _wline(f"🔄 {tag} -> สลับ IP (#{swaps[0]})")
@@ -4187,7 +4200,18 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
             "error": "",
         }
 
-    px_ref = [proxy_bal.acquire() if proxy_bal else (proxy_fn() if proxy_fn else None)]
+    # Sticky Good IP: reuse the worker's proven-clean IP up to 30 accounts instead of gambling on a 403-banned IP every account
+    _owns_px = True
+    if proxy_bal and sticky_px is not None:
+        _owns_px = False
+        if sticky_px[0] is None or sticky_px[1] >= 30:
+            if sticky_px[0] is not None:
+                proxy_bal.release(sticky_px[0])
+            sticky_px[0] = proxy_bal.acquire()
+            sticky_px[1] = 0
+        px_ref = [sticky_px[0]]
+    else:
+        px_ref = [proxy_bal.acquire() if proxy_bal else (proxy_fn() if proxy_fn else None)]
     last_exc = None
     outer_tries = max(16, min(60, len(proxy_bal) + 8)) if proxy_bal else 6
     try:
@@ -4196,12 +4220,21 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                 raise RuntimeError("หยุดงานโดยผู้ใช้")
             try:
                 patch = _exec_once(px_ref)
+                if proxy_bal and px_ref[0]:
+                    proxy_bal.report_ok(px_ref[0])
+                    if sticky_px is not None:
+                        sticky_px[0] = px_ref[0]
+                        sticky_px[1] = int(sticky_px[1]) + 1
                 return _login_db_update(lid, patch) or {**rec, **patch}
             except Exception as exc:
                 last_exc = exc
                 if attempt < (outer_tries - 1) and (_is_ipban(exc) or _is_transient(exc)):
                     if proxy_bal:
-                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True)
+                        _ocd = 300.0 if _is_ipban(exc) else None
+                        px_ref[0] = proxy_bal.swap(px_ref[0], failed=True, cooldown_sec=_ocd)
+                        if sticky_px is not None:
+                            sticky_px[0] = px_ref[0]
+                            sticky_px[1] = 0
                         _wline(f"🔄 retry swap IP ({attempt + 1})")
                     elif proxy_fn:
                         px_ref[0] = proxy_fn()
@@ -4224,7 +4257,7 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
         _login_db_update(lid, fail_patch)
         raise RuntimeError(err_msg)
     finally:
-        if proxy_bal and px_ref[0]:
+        if _owns_px and proxy_bal and px_ref[0]:
             proxy_bal.release(px_ref[0])
 
 
@@ -9156,33 +9189,39 @@ class Handler(BaseHTTPRequestHandler):
                 done = {"n": 0, "ok": 0, "revived": 0, "fail": 0}
                 lk = threading.Lock()
                 def _w(wid: int):
-                    while not _LOGIN_STOP_EV.is_set():
-                        try:
-                            lid = q.get_nowait()
-                        except Exception:
-                            return
-                        try:
-                            rec = _login_run_one(lid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_LOGIN_STOP_EV, wid=wid)
-                            is_rev = bool(rec.get("revived"))
-                            _job_wlog(jid, wid, ok_inc=1, hit_inc=(1 if is_rev else 0))
-                            with lk:
-                                done["n"] += 1
-                                done["ok"] += 1
-                                if is_rev:
-                                    done["revived"] += 1
-                            rev_s = "♻ ชุบ+" if is_rev else "✓"
-                            _job_log(jid, f"  {rev_s} [W{wid}] {rec.get('out_filename','?')} · rsn={rec.get('rsn','')} · Tk={rec.get('tickets','?')} Rb={rec.get('ruby','?')} ({rec.get('elapsed_ms',0)}ms)")
-                        except Exception as exc:
-                            _job_wlog(jid, wid, fail_inc=1)
-                            with lk:
-                                done["n"] += 1
-                                done["fail"] += 1
-                            _job_log(jid, f"  ✗ [W{wid}] {lid}: {str(exc)[:120]}")
-                        with JOBS_LOCK:
-                            j = JOBS.get(jid)
-                            if j:
-                                j["progress"] = {"total": len(target_ids), "done": done["n"],
-                                                 "hits": done["ok"], "revived": done["revived"], "misses": done["fail"]}
+                    sticky_px = [None, 0]
+                    try:
+                        while not _LOGIN_STOP_EV.is_set():
+                            try:
+                                lid = q.get_nowait()
+                            except Exception:
+                                return
+                            try:
+                                rec = _login_run_one(lid, opts, proxy_bal=proxy_bal, jid=jid, stop_ev=_LOGIN_STOP_EV, wid=wid, sticky_px=sticky_px)
+                                is_rev = bool(rec.get("revived"))
+                                _job_wlog(jid, wid, ok_inc=1, hit_inc=(1 if is_rev else 0))
+                                with lk:
+                                    done["n"] += 1
+                                    done["ok"] += 1
+                                    if is_rev:
+                                        done["revived"] += 1
+                                rev_s = "♻ ชุบ+" if is_rev else "✓"
+                                _job_log(jid, f"  {rev_s} [W{wid}] {rec.get('out_filename','?')} · rsn={rec.get('rsn','')} · Tk={rec.get('tickets','?')} Rb={rec.get('ruby','?')} ({rec.get('elapsed_ms',0)}ms)")
+                            except Exception as exc:
+                                _job_wlog(jid, wid, fail_inc=1)
+                                with lk:
+                                    done["n"] += 1
+                                    done["fail"] += 1
+                                _job_log(jid, f"  ✗ [W{wid}] {lid}: {str(exc)[:120]}")
+                            with JOBS_LOCK:
+                                j = JOBS.get(jid)
+                                if j:
+                                    j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                     "hits": done["ok"], "revived": done["revived"], "misses": done["fail"]}
+                    finally:
+                        if proxy_bal and sticky_px[0] is not None:
+                            proxy_bal.release(sticky_px[0])
+                            sticky_px[0] = None
                 ts = []
                 for wi in range(1, min(workers, len(target_ids)) + 1):
                     t = threading.Thread(target=_w, args=(wi,), daemon=True)
