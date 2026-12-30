@@ -4029,7 +4029,26 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
             refreshed_lf = _cur_lf
 
         # Confirm full lobby entry + daily login attendance trigger
-        home_lobby = _call_px(lambda a, _: a.call("GET", "/home"))
+        home_lobby = None
+        try:
+            home_lobby = _call_px(lambda a, _: a.call("GET", "/home"))
+        except ApiError as e_hl:
+            if str(e_hl.code) == "401":
+                try:
+                    _call_px(lambda a, _: a.login())
+                    _c2 = api_box[0].dump_cookies().get("LF_AC") or ""
+                    if _c2 and _c2 != lf:
+                        refreshed_lf = _c2
+                        revived_flag = True
+                    home_lobby = _call_px(lambda a, _: a.call("GET", "/home"))
+                except ApiError as e_hl2:
+                    if str(e_hl2.code) == "401":
+                        # /home/raw already succeeded with valid player data; continue using home_raw.
+                        home_lobby = home_raw
+                    else:
+                        raise
+            else:
+                raise
         if isinstance(home_lobby, dict):
             p2 = home_lobby.get("player") or {}
             rsn = rsn or str(p2.get("rsn") or "").strip()
