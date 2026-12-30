@@ -3896,9 +3896,9 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
 
     def _exec_once(px_ref: list) -> dict:
         api = LgrgsApi(proxy=px_ref[0])
-        # Keep >= 0.28s per-account throttle so sequential calls (/home/raw -> /home -> /attendance -> /popup)
-        # don't trip LINE's <100ms per-account errorCode=429 rate-limiter!
-        api.min_interval = max(float(getattr(api, "min_interval", 0.25) or 0.25), 0.28)
+        # Keep >= 0.35s per-account throttle so sequential calls (/home/raw -> /home -> /attendance -> /popup)
+        # look natural and don't trip LINE's per-account errorCode=429 / anti-abuse rate-limiter!
+        api.min_interval = max(float(getattr(api, "min_interval", 0.35) or 0.35), 0.35)
         if proxy_bal:
             api.retries = 0
             api.timeout = (6.0, 12.0)
@@ -4253,15 +4253,16 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
             "error": "",
         }
 
-    # Sticky Good IP: rotate every 8 accounts so one IP doesn't trip LINE's WAF 403/429 limit.
+    # Fresh IP per account (1 IP = 1 account): rotate to a different healthy IP on every new account
+    # so LINE's per-IP WAF/ban detector never sees multiple accounts stacked on the same IP!
     _owns_px = True
     if proxy_bal and sticky_px is not None:
         _owns_px = False
-        if sticky_px[0] is None or sticky_px[1] >= 8:
-            if sticky_px[0] is not None:
-                proxy_bal.release(sticky_px[0])
-            sticky_px[0] = proxy_bal.acquire()
-            sticky_px[1] = 0
+        _prev_px = sticky_px[0]
+        if _prev_px is not None:
+            proxy_bal.release(_prev_px)
+        sticky_px[0] = proxy_bal.acquire(exclude=_prev_px)
+        sticky_px[1] = 0
         px_ref = [sticky_px[0]]
     else:
         px_ref = [proxy_bal.acquire() if proxy_bal else (proxy_fn() if proxy_fn else None)]
@@ -4301,7 +4302,7 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                 break
 
         err_msg = str(last_exc or "unknown error")[:240]
-        _wline(f"FAIL {orig_fn[:16]}: {err_msg[:32]}")
+        _wline(f"FAIL {_short_err_tag(last_exc) if last_exc else 'err'} {orig_fn[:12]}: {err_msg[:22]}")
         fail_patch = {
             "status": "error",
             "entered_game": False,
