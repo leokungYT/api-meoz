@@ -163,7 +163,8 @@ def main() -> int:
         lines = parse_lines(open(src, encoding="utf-8", errors="ignore").read())
         print(f"\n[INFO] Found {len(lines):,} proxy line(s) in {os.path.relpath(src, HERE)}")
         if lines:
-            test_proxy(lines[0])
+            for px in lines[:3]:
+                test_proxy(px)
         return 0
 
     lines: list[str] = []
@@ -171,14 +172,15 @@ def main() -> int:
         print()
         u = input("  Nettify Username : ").strip()
         p = input("  Nettify Password : ").strip()
-        host = input("  Server Host:Port [default = eu.nettify.xyz:8080]: ").strip() or "eu.nettify.xyz:8080"
         if not u or not p:
             print("\n[!] Username and Password are required.")
             return 1
-        host = re.sub(r"^https?://", "", host, flags=re.IGNORECASE).strip("/")
-        if ":" not in host:
-            host = f"{host}:8080"
-        lines = [f"http://{u}:{p}@{host}"]
+        hosts = [
+            "eu.nettify.xyz:8080",
+            "eu-1.nettify.xyz:8080",
+            "na.nettify.xyz:8080",
+        ]
+        lines = [f"http://{u}:{p}@{h}" for h in hosts]
     elif choice == "2":
         raw_text = read_clipboard()
         if not raw_text:
@@ -210,7 +212,8 @@ def main() -> int:
     print(f"     -> {os.path.relpath(CHAN_OUT, HERE)}")
     print(f"     -> {os.path.relpath(DEFAULT_OUT, HERE)}")
 
-    test_proxy(lines[0])
+    for px in lines[:3]:
+        test_proxy(px)
     print("\n" + "=" * 62)
     print("  DONE! Close this window and start/restart WEB.bat.")
     print("=" * 62)
