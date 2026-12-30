@@ -29,10 +29,25 @@ DEFAULT_OUT = os.path.join(BIN_DIR, "proxy.txt")
 def read_clipboard() -> str:
     try:
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
-            capture_output=True, text=True, timeout=8,
+            [
+                "powershell", "-NoProfile", "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ],
+            capture_output=True, timeout=8,
         )
-        return (r.stdout or "").strip()
+        raw = r.stdout or b""
+        txt = raw.decode("utf-8", errors="ignore").strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        txt = str(root.clipboard_get() or "").strip()
+        root.destroy()
+        return txt
     except Exception:
         return ""
 
