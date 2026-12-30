@@ -2,12 +2,13 @@
 """Interactive 1-click Proxy Setup for Leo API (api-meoz).
 
 Supports:
-  1. Auto-paste from Windows Clipboard (Copy All from Nettify / Webshare / any proxy panel)
-  2. Manual paste line-by-line
-  3. Live test current proxy pool
+  1. Nettify Quick Setup: just enter Username + Password (auto-generates & tests!)
+  2. Import from Windows Clipboard (Copy All from Nettify Sticky 300 lines / Webshare)
+  3. Manual paste line-by-line
+  4. Live test current saved proxy
 Saves cleanly into bin/chan-proxy/web_proxies.txt (highest priority) + bin/proxy.txt,
-clears conflicting old *.txt files in bin/chan-proxy/, and live-tests the first proxy
-against both api.ipify.org and LINE Rangers API (rangers-api.line-apps.com).
+clears conflicting old *.txt files in bin/chan-proxy/, and live-tests the proxy
+against api.ipify.org and LINE Rangers API (rangers-api.line-apps.com).
 """
 from __future__ import annotations
 
@@ -134,7 +135,7 @@ def test_proxy(proxy_url: str) -> None:
         if he.code == 401:
             print(f"  [OK] LINE Rangers API reachable! (Clean IP, no 403 block, {ms2} ms)")
         elif he.code == 403:
-            print(f"  [WARN] This IP returned HTTP 403 from LINE Rangers ({ms2} ms) - try another country or Sticky 300+ lines")
+            print(f"  [WARN] This IP returned HTTP 403 from LINE Rangers ({ms2} ms)")
         else:
             print(f"  [INFO] LINE Rangers API returned HTTP {he.code} ({ms2} ms)")
     except Exception as exc:
@@ -146,25 +147,18 @@ def main() -> int:
     print("   LEO API - Auto Proxy Setup (Nettify / Webshare / General)")
     print("=" * 62)
     print()
-    print("  Recommended Nettify Generator Settings:")
-    print("    - Session Type : Sticky")
-    print("    - Rotation     : 1 or 3 (min)")
-    print("    - Count        : 300 (or 500)")
-    print("    - Protocol     : HTTP")
-    print("    - Proxy Format : user:pass@ip:port")
-    print("    - Click [ Copy All ] on Nettify, then choose [1] below.")
+    print("  Choose setup mode:")
+    print("    [1] Nettify Quick Setup (just enter Username + Password) <-- Easiest!")
+    print("    [2] Import from Clipboard (after Copy All from Nettify/Webshare)")
+    print("    [3] Paste proxies manually (type END when done)")
+    print("    [4] Test current saved proxy")
     print()
-    print("  Choose import method:")
-    print("    [1] Import from Clipboard (after Copy All)   <-- Recommended")
-    print("    [2] Paste proxies manually (type END when done)")
-    print("    [3] Test current saved proxy")
-    print()
-    choice = input("  Select (1 / 2 / 3) [default = 1]: ").strip() or "1"
+    choice = input("  Select (1 / 2 / 3 / 4) [default = 1]: ").strip() or "1"
 
-    if choice == "3":
+    if choice == "4":
         src = CHAN_OUT if os.path.isfile(CHAN_OUT) else DEFAULT_OUT
         if not os.path.isfile(src):
-            print("\n[!] No proxy file found yet. Run option [1] first.")
+            print("\n[!] No proxy file found yet. Run option [1] or [2] first.")
             return 1
         lines = parse_lines(open(src, encoding="utf-8", errors="ignore").read())
         print(f"\n[INFO] Found {len(lines):,} proxy line(s) in {os.path.relpath(src, HERE)}")
@@ -172,13 +166,26 @@ def main() -> int:
             test_proxy(lines[0])
         return 0
 
-    raw_text = ""
+    lines: list[str] = []
     if choice == "1":
+        print()
+        u = input("  Nettify Username : ").strip()
+        p = input("  Nettify Password : ").strip()
+        host = input("  Server Host:Port [default = eu.nettify.xyz:8080]: ").strip() or "eu.nettify.xyz:8080"
+        if not u or not p:
+            print("\n[!] Username and Password are required.")
+            return 1
+        host = re.sub(r"^https?://", "", host, flags=re.IGNORECASE).strip("/")
+        if ":" not in host:
+            host = f"{host}:8080"
+        lines = [f"http://{u}:{p}@{host}"]
+    elif choice == "2":
         raw_text = read_clipboard()
         if not raw_text:
-            print("\n[!] Clipboard is empty. Click [ Copy All ] on Nettify first, then retry.")
+            print("\n[!] Clipboard is empty. Click [ Copy All ] first, then retry.")
             return 1
-    elif choice == "2":
+        lines = parse_lines(raw_text, default_proto="http")
+    elif choice == "3":
         print("\nPaste proxy lines below (type END on a new line when finished):")
         buf = []
         while True:
@@ -189,22 +196,19 @@ def main() -> int:
             if ln.strip().upper() == "END":
                 break
             buf.append(ln)
-        raw_text = "\n".join(buf)
+        lines = parse_lines("\n".join(buf), default_proto="http")
     else:
-        print("\n[!] Please enter 1, 2, or 3.")
+        print("\n[!] Please enter 1, 2, 3, or 4.")
         return 1
 
-    lines = parse_lines(raw_text, default_proto="http")
     if not lines:
-        print("\n[!] No valid proxy lines found (expected user:pass@host:port or host:port:user:pass).")
+        print("\n[!] No valid proxy lines found.")
         return 1
 
     save_proxies(lines)
     print(f"\n[OK] Saved {len(lines):,} proxy line(s)!")
     print(f"     -> {os.path.relpath(CHAN_OUT, HERE)}")
     print(f"     -> {os.path.relpath(DEFAULT_OUT, HERE)}")
-    if len(lines) == 1:
-        print("  [TIP] Only 1 line detected (Rotating mode). Sticky with Count = 300 is more stable.")
 
     test_proxy(lines[0])
     print("\n" + "=" * 62)
