@@ -3997,18 +3997,28 @@ def _login_run_one(lid: str, opts: dict, proxy_fn=None, proxy_bal=None,
                     raise RuntimeError("401: กู้ไม่ได้ทั้ง Trident check/GUEST และ cc+guestCookie (บัญชีอาจถูกขาย/ลบ)")
                 refreshed_lf = _rev
                 revived_flag = True
-                # Clear jar completely so helper_cc (from another account) NEVER leaks onto /home/raw!
+                # Preserve cc if _revive_guest_session loaded it; never let stale cookies linger.
+                _rev_cc = api_box[0].dump_cookies().get("cc") or ""
                 try:
                     api_box[0].session.cookies.clear()
                 except Exception:
                     pass
-                api_box[0].load_cookies({"LF_AC": _rev, "guestCookie": _rev, "udid": udid})
+                _ck_rev = {"LF_AC": _rev, "guestCookie": _rev, "udid": udid}
+                if _rev_cc:
+                    _ck_rev["cc"] = _rev_cc
+                api_box[0].load_cookies(_ck_rev)
                 try:
                     home_raw = _call_px(lambda a, _: a.call("GET", _make_home_ep()))
                 except ApiError as exc3:
                     if str(exc3.code) == "401":
-                        # Fallback to plain /home if /home/raw rejects the freshly revived LF_AC
-                        home_raw = _call_px(lambda a, _: a.call("GET", "/home"))
+                        try:
+                            home_raw = _call_px(lambda a, _: a.call("GET", "/home"))
+                        except ApiError as exc4:
+                            if str(exc4.code) == "401":
+                                raise RuntimeError(
+                                    "401: ชุบแล้วเข้าเกมไม่ได้ (บัญชีอาจถูกแบน / ย้ายเครื่อง / ขายแล้ว)"
+                                ) from exc4
+                            raise
                     else:
                         raise
 

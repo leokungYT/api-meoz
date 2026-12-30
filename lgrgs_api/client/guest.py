@@ -578,8 +578,48 @@ def guest_login_cc(
     }
 
 
-_HELPER_CC_LOCK = threading.Lock()
-_HELPER_CC_STATE: Dict[str, Any] = {"dev": "", "refresh": "", "cc": "", "ts": 0.0}
+_HELPER_TL = threading.local()
+
+
+def _get_thread_helper(
+    proxy: Optional[str] = None,
+    force_refresh: bool = False,
+    timeout: float = 15.0,
+) -> Dict[str, str]:
+    """Return a per-thread Trident helper ``{cc, user_key}`` so concurrent workers never collide."""
+    st = getattr(_HELPER_TL, "state", None)
+    if st is None:
+        st = {"dev": "", "refresh": "", "cc": "", "user_key": "", "ts": 0.0}
+        _HELPER_TL.state = st
+    now = time.monotonic()
+    if not force_refresh and st["cc"] and (now - float(st["ts"])) < 600.0:
+        return {"cc": str(st["cc"]), "user_key": str(st["user_key"])}
+    dev = str(st["dev"] or "")
+    rtok = str(st["refresh"] or "")
+    if dev and rtok and not force_refresh:
+        try:
+            tmp = GuestAuth(
+                user_key=str(st["user_key"] or ""), user_token="",
+                refresh_user_token=rtok, provider_id="GUEST", created_time=None,
+            )
+            ref = guest_refresh(tmp, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+            if ref.cc:
+                st["cc"] = ref.cc
+                st["ts"] = now
+                return {"cc": ref.cc, "user_key": str(st["user_key"] or ref.user_key or "")}
+        except Exception:
+            pass
+    dev = new_device_id()
+    auth = guest_signup(device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+    auth = guest_refresh(auth, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
+    st.update({
+        "dev": dev,
+        "refresh": auth.refresh_user_token,
+        "cc": auth.cc,
+        "user_key": str(auth.user_key or ""),
+        "ts": time.monotonic(),
+    })
+    return {"cc": auth.cc, "user_key": str(auth.user_key or "")}
 
 
 def get_helper_cc(
@@ -587,31 +627,8 @@ def get_helper_cc(
     force_refresh: bool = False,
     timeout: float = 15.0,
 ) -> str:
-    """Return a cached Trident ``cc`` token for ``cc + guestCookie`` revival."""
-    with _HELPER_CC_LOCK:
-        now = time.monotonic()
-        if not force_refresh and _HELPER_CC_STATE["cc"] and (now - float(_HELPER_CC_STATE["ts"])) < 1200.0:
-            return str(_HELPER_CC_STATE["cc"])
-        dev = str(_HELPER_CC_STATE["dev"] or "")
-        rtok = str(_HELPER_CC_STATE["refresh"] or "")
-        if dev and rtok and not force_refresh:
-            try:
-                tmp = GuestAuth(
-                    user_key="", user_token="", refresh_user_token=rtok,
-                    provider_id="GUEST", created_time=None,
-                )
-                ref = guest_refresh(tmp, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
-                if ref.cc:
-                    _HELPER_CC_STATE["cc"] = ref.cc
-                    _HELPER_CC_STATE["ts"] = now
-                    return ref.cc
-            except Exception:
-                pass
-        dev = new_device_id()
-        auth = guest_signup(device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
-        auth = guest_refresh(auth, device_id=dev, country="TH", timeout=timeout, proxy=proxy, retries=1)
-        _HELPER_CC_STATE.update({"dev": dev, "refresh": auth.refresh_user_token, "cc": auth.cc, "ts": time.monotonic()})
-        return auth.cc
+    """Return a per-thread Trident ``cc`` token for ``cc + guestCookie`` revival."""
+    return _get_thread_helper(proxy=proxy, force_refresh=force_refresh, timeout=timeout)["cc"]
 
 
 def guest_login_cookie_combo(
@@ -627,7 +644,13 @@ def guest_login_cookie_combo(
     Matches Android ``LineCocosCookie.getSignupCookieStr`` so pre-Trident/legacy guest
     XMLs whose ``udid`` answers 404 on ``check/GUEST`` still authenticate via ``guestCookie``.
     """
-    cc = helper_cc or get_helper_cc(proxy=proxy, timeout=timeout)
+    helper_ukey = ""
+    if helper_cc:
+        cc = helper_cc
+    else:
+        info = _get_thread_helper(proxy=proxy, timeout=timeout)
+        cc = info["cc"]
+        helper_ukey = info["user_key"]
     url = f"{GAME_BASE}/{GAME_VERSION}/login"
     headers = dict(GAME_HEADERS)
     headers["cookie"] = f"udid={udid}; guestCookie={guest_cookie}; cc={cc}"
@@ -658,8 +681,11 @@ def guest_login_cookie_combo(
     if isinstance(body, dict) and "errorCode" in body:
         raise GuestError(f"login_combo: errorCode={body.get('errorCode')} {body}")
     result = body.get("result") or body
-    if not lf_ac or not result.get("id"):
+    ret_id = str(result.get("id") or "")
+    if not lf_ac or not ret_id:
         raise GuestError(f"login_combo: missing LF_AC/id {body}")
+    if helper_ukey and ret_id == helper_ukey:
+        raise GuestError("login_combo: AUTH_404 target guestCookie expired/transferred (fell back to helper)")
     return {
         "lf_ac": lf_ac,
         "cc": cc,
