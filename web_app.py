@@ -373,6 +373,8 @@ XML_GACHA_NORAND_DIR = os.path.join(XML_GACHA_DIR, "norandom")
 XML_GACHA_DB = os.path.join(XML_GACHA_DIR, "_db.json")
 FARM_DIR = os.path.join(ACCOUNTS_DIR, "FARM_RUBY")
 FARM_DB = os.path.join(FARM_DIR, "_db.json")
+FROG_DIR = os.path.join(ACCOUNTS_DIR, "FROG_SELL")
+FROG_DB = os.path.join(FROG_DIR, "_db.json")
 PVP_DIR = os.path.join(ACCOUNTS_DIR, "PVP_GRIND")
 PVP_DB = os.path.join(PVP_DIR, "_db.json")
 REVIVE_DIR = os.path.join(ACCOUNTS_DIR, "REVIVED_XML")
@@ -3784,6 +3786,7 @@ def _import_path_for_kind(kind: str, raw_path: str) -> tuple[int, int]:
             "pvp": (_pvp_stage_xml, PVP_DB, PVP_LOCK),
             "revive": (_rv_stage_xml, REVIVE_DB, REVIVE_LOCK),
             "team_show": (_team_stage_xml, TEAM_DB, TEAM_LOCK),
+            "frog_sell": (_fs_stage_xml, FROG_DB, FROG_LOCK),
         }
         if kind not in table:
             raise ValueError(f"unknown queue kind: {kind}")
@@ -5689,8 +5692,8 @@ def _format_farm_xml_name(orig_name: str, level: int | None, ruby: int | None,
 
 
 def _is_material_leonard(unit_code: str) -> bool:
-    uc = str(unit_code or "").lower()
-    return bool(re.match(r"^u0+\d+[shu]-leonard$", uc))
+    uc = str(unit_code or "").lower().strip()
+    return bool(re.match(r"^u0+\d+[shut]-leonard(?:_(?:agi|int|str))?$", uc))
 
 
 def _infer_unit_grade(u: dict) -> int:
@@ -5959,8 +5962,13 @@ def _farm_collect_units_and_team(ur: dict) -> tuple[list[dict], list[dict], set[
     return team1_units, all_units, protected_ids
 
 
-def _farm_reinforce_units(api, max_ops: int = 1, allow_fallback: bool = True) -> int:
-    """Safely level up Team 1 fighters using low-tier unlocked fodder outside teams."""
+def _farm_reinforce_units(api, max_ops: int = 1, allow_fallback: bool = True, quest_mode: bool = False) -> int:
+    """Safely level up fighters using low-tier unlocked fodder outside teams.
+
+    When ``quest_mode=True`` (for Special Quest ``unit_reinforce``), prioritizes the
+    cheapest target and feeds 1 material at a time so coin-tight accounts still clear
+    the quest instead of failing on an expensive 5-material Team 1 upgrade.
+    """
     ops = 0
     for _ in range(max(1, int(max_ops))):
         try:
@@ -5968,49 +5976,68 @@ def _farm_reinforce_units(api, max_ops: int = 1, allow_fallback: bool = True) ->
         except Exception:
             break
         team1_units, all_units, protected_ids = _farm_collect_units_and_team(ur)
-        targets = [
-            u for u in team1_units
-            if not _is_material_leonard(u.get("unitCode") or "")
+        not_max = lambda u: (
+            not _is_material_leonard(u.get("unitCode") or "")
             and int(u.get("unitLevel") or u.get("level") or 1) < int(u.get("maxLevel") or u.get("playerUnitMaxLevel") or 140)
-        ]
-        if not targets:
-            targets = [
-                u for u in sorted(
-                    all_units,
-                    key=lambda x: (_infer_unit_grade(x), int(x.get("unitLevel") or x.get("level") or 0)),
-                    reverse=True,
-                )
-                if not _is_material_leonard(u.get("unitCode") or "")
-                and int(u.get("unitLevel") or u.get("level") or 1) < int(u.get("maxLevel") or u.get("playerUnitMaxLevel") or 140)
-            ]
+        )
+        t1_cands = [u for u in team1_units if not_max(u)]
+        other_cands = [u for u in all_units if not_max(u)]
+        if quest_mode:
+            t1_cands.sort(key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)))
+            other_cands.sort(key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)))
+            seen_t: set[str] = set()
+            targets = []
+            for u in t1_cands + other_cands:
+                iid = str(u["invenId"])
+                if iid not in seen_t:
+                    seen_t.add(iid)
+                    targets.append(u)
+        else:
+            other_cands.sort(
+                key=lambda x: (_infer_unit_grade(x), int(x.get("unitLevel") or x.get("level") or 0)),
+                reverse=True,
+            )
+            targets = t1_cands or other_cands
         if not targets:
             break
-        tgt = targets[0]
-        tgt_id = str(tgt["invenId"])
-        safe_fodder = [
-            u for u in all_units
-            if str(u["invenId"]) != tgt_id
-            and str(u["invenId"]) not in protected_ids
-            and _infer_unit_grade(u) <= 4
-        ]
-        if not safe_fodder and allow_fallback:
+
+        reinforced = False
+        for tgt in targets[: (6 if quest_mode else 1)]:
+            tgt_id = str(tgt["invenId"])
             safe_fodder = [
                 u for u in all_units
                 if str(u["invenId"]) != tgt_id
                 and str(u["invenId"]) not in protected_ids
-                and _infer_unit_grade(u) <= 6
+                and _infer_unit_grade(u) <= 4
             ]
-        if not safe_fodder:
-            break
-        safe_fodder.sort(key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)))
-        mat_ids = [str(u["invenId"]) for u in safe_fodder[:5]]
-        try:
-            api.call("POST", f"/player/units/reinforce?reqId={int(time.time()*1000)}", json_body={
-                "invenId": tgt_id,
-                "materialInvenIds": mat_ids,
-            })
-            ops += 1
-        except Exception:
+            if not safe_fodder and allow_fallback:
+                safe_fodder = [
+                    u for u in all_units
+                    if str(u["invenId"]) != tgt_id
+                    and str(u["invenId"]) not in protected_ids
+                    and _infer_unit_grade(u) <= 6
+                ]
+            if not safe_fodder:
+                continue
+            safe_fodder.sort(key=lambda u: (_infer_unit_grade(u), int(u.get("unitLevel") or u.get("level") or 0)))
+            batch_sizes = (1,) if quest_mode else (5, 1)
+            for bsz in batch_sizes:
+                mat_ids = [str(u["invenId"]) for u in safe_fodder[:bsz]]
+                if not mat_ids:
+                    continue
+                try:
+                    api.call("POST", f"/player/units/reinforce?reqId={int(time.time()*1000)}", json_body={
+                        "invenId": tgt_id,
+                        "materialInvenIds": mat_ids,
+                    })
+                    ops += 1
+                    reinforced = True
+                    break
+                except Exception:
+                    continue
+            if reinforced:
+                break
+        if not reinforced:
             break
     return ops
 
@@ -6171,11 +6198,13 @@ def _farm_run_special_quests(
     stopped = False
 
     aq = None
+    last_dq = {}
     for _step in range(60):
         if stop_ev is not None and stop_ev.is_set():
             stopped = True
             break
         claimed_step, dq = _claim_ready()
+        last_dq = dq or last_dq
         total_claimed += claimed_step
         aq = _active_q(dq)
         if not aq:
@@ -6185,14 +6214,14 @@ def _farm_run_special_quests(
         if idx > 30:
             break
 
-        if max_level > 0:
+        if max_level > 0 and mtype in ("stage_main", "treasure", "stage_special"):
             if cur_level <= 0:
                 try:
                     cur_level = int(((api.call("GET", "/home") or {}).get("player") or {}).get("level") or cur_level or 0)
                 except Exception:
                     pass
             if cur_level >= max_level:
-                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดเควส")
+                _farm_log(f"🛑 [{short_tag}] ถึงเพดาน LV {cur_level}/{max_level} แล้ว — หยุดเควสที่ต้องลงด่าน")
                 break
 
         if mtype == "stage_main":
@@ -6211,9 +6240,27 @@ def _farm_run_special_quests(
                     cur_level = sm["level"]
             cl_cache = cl
         elif mtype == "unit_reinforce":
-            _farm_reinforce_units(api, max_ops=1, allow_fallback=True)
+            done_rf = _farm_reinforce_units(api, max_ops=1, allow_fallback=True, quest_mode=True)
+            if not done_rf:
+                try:
+                    api.giftbox_receive_all("gift")
+                    done_rf = _farm_reinforce_units(api, max_ops=1, allow_fallback=True, quest_mode=True)
+                except Exception:
+                    pass
+            if not done_rf:
+                _farm_log(f"⏸ [{short_tag}] เควส #{idx} (Combine Rangers) ทำต่อไม่ได้ชั่วคราว (รอตัววัตถุดิบ/เหรียญเพิ่ม)")
+                break
         elif mtype == "fort_upgrade_times":
-            _farm_fort_upgrade_lowest(api, target_lv=99)
+            ok_fu = _farm_fort_upgrade_lowest(api, target_lv=99)
+            if not ok_fu:
+                try:
+                    api.giftbox_receive_all("gift")
+                    ok_fu = _farm_fort_upgrade_lowest(api, target_lv=99)
+                except Exception:
+                    pass
+            if not ok_fu:
+                _farm_log(f"⏸ [{short_tag}] เควส #{idx} (Upgrade Mineral) เหรียญยังไม่พอ")
+                break
         elif mtype == "treasure":
             ar = str(aq.get("missionObject") or "ar01")
             anum = int(ar[2:])
@@ -6258,7 +6305,19 @@ def _farm_run_special_quests(
                 if not aq2 or aq2.get("missionType") != "treasure" or aq2.get("missionComplete"):
                     break
         elif mtype == "gear_equip":
-            _farm_auto_equip_team(api, max_attach=3)
+            eq_cnt = _farm_auto_equip_team(api, max_attach=3)
+            if not eq_cnt:
+                try:
+                    api.giftbox_receive_all("gift")
+                    eq_cnt = _farm_auto_equip_team(api, max_attach=3)
+                except Exception:
+                    pass
+            if not eq_cnt:
+                aq2 = _active_q(_get_dq())
+                if not aq2 or aq2.get("missionComplete") or int(aq2.get("index") or 0) + 1 != idx:
+                    continue
+                _farm_log(f"⏸ [{short_tag}] เควส #{idx} (Equip Gear) ยังไม่มีเกียร์ว่างให้ใส่")
+                break
         elif mtype == "stage_special":
             need = max(1, int(aq.get("completionCount") or 3) - int(aq.get("currentCount") or 0))
             sa = api.call("GET", "/special/area", params={"admission": "true"})
@@ -6282,14 +6341,24 @@ def _farm_run_special_quests(
                 sc_list.extend([sc] * rem)
                 if len(sc_list) >= need:
                     break
+            if not sc_list:
+                _farm_log(f"⏸ [{short_tag}] เควส #{idx} (Special Stage) ยังไม่มีด่านพิเศษที่ลงได้ (LV {lv_now})")
+                break
+            sp_failed = False
             for sc in sc_list[:need]:
-                ent_raw = api.call("POST", f"/special/stage/enter/{sc}", json_body={
-                    "friendUid": "", "guildMemberUid": "", "itemCodes": [], "mercenaryUid": "",
-                    "stageCode": sc, "teamType": "team1",
-                })
-                ent = StageEntry.from_payload(ent_raw, sc)
-                blog = build_battle_log(sc, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="team1")
-                api.call("POST", f"/special/stage/save/{ent.battle_sn}/{sc}", json_body=blog)
+                try:
+                    ent_raw = api.call("POST", f"/special/stage/enter/{sc}", json_body={
+                        "friendUid": "", "guildMemberUid": "", "itemCodes": [], "mercenaryUid": "",
+                        "stageCode": sc, "teamType": "team1",
+                    })
+                    ent = StageEntry.from_payload(ent_raw, sc)
+                    blog = build_battle_log(sc, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="team1")
+                    api.call("POST", f"/special/stage/save/{ent.battle_sn}/{sc}", json_body=blog)
+                except Exception:
+                    sp_failed = True
+                    break
+            if sp_failed:
+                break
         elif mtype in ("battle_pvp", "pvp_victory"):
             need = max(1, int(aq.get("completionCount") or 1) - int(aq.get("currentCount") or 0))
             ur = api.player_units_equip(inven=True, team=True, deck=True)
@@ -6298,20 +6367,31 @@ def _farm_run_special_quests(
                 if good:
                     api.save_unit_team({i: str(good[i]["invenId"]) for i in range(min(5, len(good)))}, team_type="pvpteam", represental_team_no=1)
             api.call("GET", "/pvp/main")
+            pvp_failed = False
             for _ in range(need):
-                opp = api.call("GET", "/pvp/battle/pick/opponent", params={"pickAgain": "false"})
-                info = (opp or {}).get("playerPvPOpponentInfo") or {}
-                ou, bt = info.get("opponentUid") or "", info.get("pvpBattleType") or "NORMAL"
-                ent_raw = api.call("POST", f"/pvp/battle/enter/{bt}", json_body={
-                    "opponentUid": ou, "pvpBattleType": bt, "itemCodes": [], "teamType": "pvpteam",
-                })
-                opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or 300000)
-                ent = StageEntry.from_payload(ent_raw, bt)
-                blog = build_battle_log(ou, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="pvpteam", enemy_tower_hp=opp_hp)
-                blog["opponentUid"] = ou
-                api.call("POST", f"/pvp/battle/save/{ent.battle_sn}/{bt}", json_body=blog)
+                try:
+                    opp = api.call("GET", "/pvp/battle/pick/opponent", params={"pickAgain": "false"})
+                    info = (opp or {}).get("playerPvPOpponentInfo") or {}
+                    ou, bt = info.get("opponentUid") or "", info.get("pvpBattleType") or "NORMAL"
+                    ent_raw = api.call("POST", f"/pvp/battle/enter/{bt}", json_body={
+                        "opponentUid": ou, "pvpBattleType": bt, "itemCodes": [], "teamType": "pvpteam",
+                    })
+                    opp_hp = int(((ent_raw.get("opponentBattleInfo") or {}).get("machine") or {}).get("hp") or 300000)
+                    ent = StageEntry.from_payload(ent_raw, bt)
+                    blog = build_battle_log(ou, ent.battle_sn, ent, rsn=rsn, uid=uid, win=True, duration_sec=0, team_type="pvpteam", enemy_tower_hp=opp_hp)
+                    blog["opponentUid"] = ou
+                    api.call("POST", f"/pvp/battle/save/{ent.battle_sn}/{bt}", json_body=blog)
+                except Exception:
+                    pvp_failed = True
+                    break
+            if pvp_failed:
+                break
         elif mtype == "exp_booster":
-            api.call("POST", "/player/item/purchase", json_body={"gameItemCodes": ["exp-01"]})
+            try:
+                api.call("POST", "/player/item/purchase", json_body={"gameItemCodes": ["exp-01"]})
+            except Exception:
+                _farm_log(f"⏸ [{short_tag}] เควส #{idx} (EXP Booster) ซื้อไม่สำเร็จ (เหรียญอาจไม่พอ)")
+                break
         elif mtype == "guild_join":
             joined = False
             for _ in range(6):
@@ -6331,18 +6411,37 @@ def _farm_run_special_quests(
         elif mtype == "guild_help":
             gm = api.call("GET", "/guild", params={"isReload": "true"})
             gid = ((gm or {}).get("guild") or {}).get("gid") or (gm or {}).get("gid") or ""
+            sent_help = False
             if gid:
                 ml = api.call("GET", f"/guild/{gid}/member/list")
                 other_uids = [m.get("uid") for m in ((ml or {}).get("guildMemberList") or []) if isinstance(m, dict) and m.get("uid") and m.get("uid") != uid]
                 if other_uids:
                     api.call("POST", f"/guild/member/{gid}/help/all", json_body={"receiverUids": other_uids[:5]})
+                    sent_help = True
+            if not sent_help:
+                break
         else:
             break
 
-    if not stopped and aq is not None:
-        claimed_end, _ = _claim_ready()
+    if not stopped:
+        claimed_end, dq_end = _claim_ready()
+        last_dq = dq_end or last_dq
         total_claimed += claimed_end
-    return {"quests_claimed": total_claimed, "last_stage": last_stage, "level": cur_level, "stopped": stopped}
+    rem_q = _active_q(last_dq)
+    rem_idx = (int(rem_q.get("index") or 0) + 1) if rem_q else 0
+    rem_type = str(rem_q.get("missionType") or "") if rem_q else ""
+    all_cleared = (rem_q is None)
+    actionable_cleared = (rem_q is None) or (rem_idx >= 25)
+    return {
+        "quests_claimed": total_claimed,
+        "last_stage": last_stage,
+        "level": cur_level,
+        "stopped": stopped,
+        "all_cleared": all_cleared,
+        "actionable_cleared": actionable_cleared,
+        "remaining_index": rem_idx,
+        "remaining_type": rem_type,
+    }
 
 
 _ACTIVE_FARM_BALANCER = [None]
@@ -6700,16 +6799,15 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                 filename=str(rec.get("filename") or ""),
                 on_log=lambda m: _farm_log(f"[{short_tag}] {m}"),
             )
-        # Skip pre-stage upgrade pass when gold is still low; post-stage runs with all earned Gold.
-        if upgrade_mineral and not do_special_quest and pre_level >= 20:
-            _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
-
         exp_boost_until_ms = 0
         if buy_exp_boost:
             _ok_exp, exp_boost_until_ms = _farm_ensure_exp_boost(api, player_obj=player, exp_until_ms=0, short_tag=short_tag)
 
         sq_claimed = 0
-        if do_special_quest and (max_level == 0 or cur_level < max_level):
+        sq_actionable_done = not do_special_quest
+        sq_rem_idx = 0
+        sq_rem_type = ""
+        if do_special_quest:
             _farm_log(f"📜 [{short_tag}] เริ่มทำ Special Quest #1→#30...")
             _farm_db_update(fid, {
                 "status": "running", "rsn": rsn, "pre_level": pre_level, "level": cur_level,
@@ -6722,6 +6820,9 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
                     wait_sec=wait_sec, stop_ev=stop_ev, max_level=max_level,
                 )
                 sq_claimed = int(sq_res.get("quests_claimed") or 0)
+                sq_actionable_done = bool(sq_res.get("actionable_cleared"))
+                sq_rem_idx = int(sq_res.get("remaining_index") or 0)
+                sq_rem_type = str(sq_res.get("remaining_type") or "")
                 if sq_res.get("last_stage"):
                     cur_last = str(sq_res["last_stage"])
                 if sq_res.get("level"):
@@ -7037,23 +7138,54 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
         except Exception:
             pass
 
-        # Post-farm polish: attach quest gears onto Team 1 & spend earned Gold on all unlocked UPGRADE stats
+        # Post-farm polish: finish any remaining Special Quests AFTER stages/rewards first,
+        # then spend remaining coins on mineral upgrades only after quests are cleared.
         if stop_reason != "stopped":
-            if do_special_quest:
+            if do_special_quest and not sq_actionable_done:
+                _farm_log(f"📜 [{short_tag}] เก็บตก Special Quest รอบหลังรับของ/ตีด่าน (ค้างที่ #{sq_rem_idx or '?'} {sq_rem_type})...")
+                try:
+                    sq_res2 = _farm_run_special_quests(
+                        api, rsn, uid, short_tag, fid,
+                        wait_sec=wait_sec, stop_ev=stop_ev, max_level=max_level,
+                    )
+                    sq_claimed += int(sq_res2.get("quests_claimed") or 0)
+                    sq_actionable_done = bool(sq_res2.get("actionable_cleared"))
+                    sq_rem_idx = int(sq_res2.get("remaining_index") or 0)
+                    sq_rem_type = str(sq_res2.get("remaining_type") or "")
+                    if sq_res2.get("last_stage"):
+                        cur_last = str(sq_res2["last_stage"])
+                    if sq_res2.get("level"):
+                        cur_level = int(sq_res2["level"])
+                    if sq_res2.get("stopped"):
+                        stop_reason = "stopped"
+                    h_sq = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home_post_sq")
+                    if isinstance(h_sq, dict):
+                        pe2 = h_sq.get("player") or {}
+                        cur_level = int(pe2.get("level") or cur_level or 0)
+                        cur_last = str(pe2.get("lastStageCode") or cur_last or "")
+                        rb_sq = _extract_ruby_balance(h_sq)
+                        if rb_sq is not None:
+                            cur_ruby = rb_sq
+                except Exception as sq2_exc:
+                    _farm_log(f"⚠️ [{short_tag}] เก็บตก Special Quest หยุด: {str(sq2_exc)[:90]}")
+            if do_special_quest and stop_reason != "stopped":
                 try:
                     eq_n = _farm_auto_equip_team(api, max_attach=15)
-                    rf_n = _farm_reinforce_units(api, max_ops=2, allow_fallback=False)
+                    rf_n = _farm_reinforce_units(api, max_ops=2, allow_fallback=False) if sq_actionable_done else 0
                     if eq_n or rf_n:
                         _farm_log(f"🛡 [{short_tag}] ติดเกียร์ทีม 1 (+{eq_n}) · อัปเวลตัว (+{rf_n})")
                 except Exception:
                     pass
-            if upgrade_mineral:
-                try:
-                    up_n = _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
-                    if up_n:
-                        _farm_log(f"⛏ [{short_tag}] อัปแร่ + Max Limit (+{up_n} ระดับ · LV {cur_level})")
-                except Exception:
-                    pass
+            if upgrade_mineral and stop_reason != "stopped":
+                if do_special_quest and not sq_actionable_done:
+                    _farm_log(f"⏸ [{short_tag}] ยังเคลียร์ Special Quest ไม่ครบ (#{sq_rem_idx or '?'} {sq_rem_type}) — เก็บเหรียญไว้ทำเควสก่อน ยังไม่อัปแร่")
+                else:
+                    try:
+                        up_n = _farm_upgrade_minerals(api, target_lv=99, player_level=cur_level)
+                        if up_n:
+                            _farm_log(f"⛏ [{short_tag}] เคลียร์เควสครบแล้ว → ใช้เหรียญที่เหลืออัปแร่ + Max Limit (+{up_n} ระดับ · LV {cur_level})")
+                    except Exception:
+                        pass
 
         # Confirm nickname cleanly without blasting bulk tutorial_confirm skip APIs.
         if stop_reason != "stopped":
@@ -7107,6 +7239,555 @@ def _farm_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=N
             _end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
             if _end_lf and _end_lf != lf:
                 _write_pref_xml_atomic(xml_path, udid, _end_lf, nation=nation, lock=FARM_LOCK)
+        except Exception:
+            pass
+        if proxy_bal is not None and cur_proxy:
+            proxy_bal.release(cur_proxy)
+
+
+# ---------- Frog Sell (ขายกบเพิ่มเหรียญ + ชุบ 401) ----------
+FROG_LOCK = threading.Lock()
+_FROG_DB_MEM: dict | None = None
+_FROG_DB_PATH_CACHE = [""]
+_FROG_STOP_EV = threading.Event()
+_FROG_ACTIVE = [False]
+_FROG_LOGS: list[str] = []
+_FROG_LOG_LOCK = threading.Lock()
+_ACTIVE_FROG_BALANCER = [None]
+_LV_COIN_PREFIX_RE = re.compile(r"^\d+Lv_\d+Coin_", re.IGNORECASE)
+
+_FROG_INFO_MAP: dict[str, tuple[int, str]] = {
+    # Dr. Leonard (EXP - กบเขียว)
+    "u001s-leonard": (1, "dr"),
+    "u002s-leonard": (2, "dr"),
+    "u003s-leonard": (3, "dr"),
+    "u004s-leonard": (4, "dr"),
+    "u005s-leonard": (5, "dr"),
+    "u011s-leonard": (6, "dr"),
+    "u012s-leonard": (7, "dr"),
+    "u013s-leonard": (8, "dr"),
+    "u018s-leonard": (9, "dr"),
+    # Super Leonard (MAX - กบแดง)
+    "u014s-leonard": (1, "super"),
+    "u015s-leonard": (2, "super"),
+    "u006s-leonard": (3, "super"),
+    "u007s-leonard": (4, "super"),
+    "u008s-leonard": (5, "super"),
+    "u009s-leonard": (6, "super"),
+    "u010s-leonard": (7, "super"),
+    "u016s-leonard": (8, "super"),
+    "u016s-leonard_agi": (8, "super"),
+    "u016s-leonard_int": (8, "super"),
+    "u016s-leonard_str": (8, "super"),
+    "u019s-leonard": (9, "super"),
+    "u019s-leonard_agi": (9, "super"),
+    "u019s-leonard_int": (9, "super"),
+    "u019s-leonard_str": (9, "super"),
+    # Ultra Leonard
+    "u0004u-leonard": (4, "ultra"),
+    "u0005u-leonard": (5, "ultra"),
+    "u0006u-leonard": (6, "ultra"),
+    "u0007u-leonard": (7, "ultra"),
+    "u0008u-leonard": (8, "ultra"),
+    "u0008u-leonard_agi": (8, "ultra"),
+    "u0008u-leonard_int": (8, "ultra"),
+    "u0008u-leonard_str": (8, "ultra"),
+    # Hyper Leonard
+    "u0007h-leonard": (7, "hyper"),
+    "u0008h-leonard": (8, "hyper"),
+    "u0008h-leonard_agi": (8, "hyper"),
+    "u0008h-leonard_int": (8, "hyper"),
+    "u0008h-leonard_str": (8, "hyper"),
+    # Talent Leonard
+    "u0009t-leonard": (9, "talent"),
+}
+
+
+def _classify_frog_unit(unit_code: str, unit_dict: dict | None = None) -> tuple[int, str] | None:
+    """Return ``(star_grade, kind)`` if ``unit_code`` is a material Leonard frog, else ``None``.
+
+    ``kind`` is one of ``dr``, ``super``, ``ultra``, ``hyper``, ``talent``.
+    """
+    uc = str(unit_code or "").lower().strip()
+    if uc in _FROG_INFO_MAP:
+        return _FROG_INFO_MAP[uc]
+    m = re.match(r"^u0*(\d+)([shut])-leonard(?:_(?:agi|int|str))?$", uc)
+    if not m:
+        return None
+    num = int(m.group(1))
+    ch = m.group(2)
+    kind = {"u": "ultra", "h": "hyper", "t": "talent"}.get(ch, "super")
+    g = int((unit_dict or {}).get("grade") or (unit_dict or {}).get("unitGrade") or 0)
+    if g <= 0:
+        g = num if 1 <= num <= 9 else (9 if ch == "t" else 8)
+    return (g, kind)
+
+
+def _classify_sell_unit(unit_code: str, unit_dict: dict | None = None) -> tuple[int, str]:
+    """Return ``(star_grade, kind)`` for any unit (material frog or regular ranger).
+
+    ``kind`` is ``dr`` / ``super`` / ``ultra`` / ``hyper`` / ``talent`` for material
+    Leonards, or ``ranger`` for regular units. Uses ``maxLevel`` when present on
+    regular units (20=1★, 30=2★, 40=3★, 50=4★, 60=5★, 80=6★, 100=7★, 120/140=8★, 160=9★)
+    so 8★ ``e``-form units (maxLevel=120) are never confused with 6★/7★ units.
+    """
+    frog = _classify_frog_unit(unit_code, unit_dict)
+    if frog is not None:
+        return frog
+    u = unit_dict or {}
+    g = int(u.get("grade") or u.get("unitGrade") or 0)
+    uc = str(unit_code or u.get("unitCode") or u.get("code") or "").lower().strip()
+    m = re.match(r"^u\d+([a-z]?)-", uc)
+    ch = m.group(1) if m else ""
+    if g <= 0:
+        max_lv = int(u.get("maxLevel") or u.get("playerUnitMaxLevel") or 0)
+        if max_lv > 0:
+            if max_lv <= 20:
+                g = 1
+            elif max_lv <= 30:
+                g = 2
+            elif max_lv <= 40:
+                g = 3
+            elif max_lv <= 50:
+                g = 4
+            elif max_lv <= 60:
+                g = 5
+            elif max_lv <= 80:
+                g = 6
+            elif max_lv <= 100:
+                g = 7
+            elif max_lv <= 140:
+                g = 8
+            else:
+                g = 9
+        else:
+            g = _infer_unit_grade(u)
+    if ch in ("u", "h") and g < 8:
+        g = 8
+    elif ch == "t" and g < 9:
+        g = 9
+    return (g, "ranger")
+
+
+def _fs_log(msg: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    with _FROG_LOG_LOCK:
+        _FROG_LOGS.append(line)
+        if len(_FROG_LOGS) > 250:
+            del _FROG_LOGS[: len(_FROG_LOGS) - 250]
+
+
+def _fs_logs_tail(limit: int = 120) -> list[str]:
+    with _FROG_LOG_LOCK:
+        return list(_FROG_LOGS[-limit:])
+
+
+def _fs_write_disk_locked(db: dict) -> None:
+    os.makedirs(FROG_DIR, exist_ok=True)
+    tmp = f"{FROG_DB}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        if len(db) > 1000:
+            json.dump(db, fh, ensure_ascii=False, separators=(",", ":"))
+        else:
+            json.dump(db, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, FROG_DB)
+
+
+def _fs_load_locked() -> dict:
+    global _FROG_DB_MEM
+    if _FROG_DB_MEM is not None and _FROG_DB_PATH_CACHE[0] == FROG_DB:
+        return _FROG_DB_MEM
+    try:
+        with open(FROG_DB, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        _FROG_DB_MEM = data if isinstance(data, dict) else {}
+    except Exception:
+        _FROG_DB_MEM = {}
+    _FROG_DB_PATH_CACHE[0] = FROG_DB
+    return _FROG_DB_MEM
+
+
+def _fs_db_load() -> dict:
+    with FROG_LOCK:
+        return {k: dict(v) for k, v in _fs_load_locked().items()}
+
+
+def _fs_db_save(db: dict) -> None:
+    global _FROG_DB_MEM
+    with FROG_LOCK:
+        _FROG_DB_MEM = {k: dict(v) for k, v in (db or {}).items()}
+        _FROG_DB_PATH_CACHE[0] = FROG_DB
+        _fs_write_disk_locked(_FROG_DB_MEM)
+
+
+def _fs_db_update(fid: str, patch: dict, flush: bool = False) -> dict | None:
+    with FROG_LOCK:
+        db = _fs_load_locked()
+        rec = db.get(fid)
+        if not rec:
+            return None
+        rec.update(patch)
+        _fs_write_disk_locked(db)
+        return dict(rec)
+
+
+def _format_frog_xml_name(orig_name: str, level: int | None, coin: int | None,
+                          rename: bool = True) -> str:
+    base = os.path.basename((orig_name or "account.xml").replace("\\", "/")).strip() or "account.xml"
+    if not base.lower().endswith(".xml"):
+        base += ".xml"
+    if not rename or (level is None and coin is None):
+        return base
+    clean = _LV_COIN_PREFIX_RE.sub("", base)
+    lv = max(0, int(level or 0))
+    cn = max(0, int(coin or 0))
+    return f"{lv}Lv_{cn}Coin_{clean}"
+
+
+def _fs_stage_xml(xml_text: str, filename: str, persist: bool = True) -> dict:
+    parsed = _parse_pref_xml(xml_text)
+    if not parsed:
+        raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่พบ _DEVICE_UUID_KEY/_UDID หรือ _ENC_LF_AC_KEY/LF_AC)")
+    orig = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    fid = f"fs_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    os.makedirs(FROG_DIR, exist_ok=True)
+    xml_path = os.path.join(FROG_DIR, f"{fid}.xml")
+    with open(xml_path, "w", encoding="utf-8") as fh:
+        fh.write(xml_text)
+    rec = {
+        "id": fid,
+        "filename": orig,
+        "out_filename": orig,
+        "udid": parsed["udid"],
+        "nation": parsed["nation"],
+        "xml_path": xml_path,
+        "saved_at": int(time.time()),
+        "status": "pending",
+        "revived": False,
+        "rsn": "",
+        "level": 0,
+        "ruby": None,
+        "pre_coin": None,
+        "coin": None,
+        "coin_gained": 0,
+        "sold_count": 0,
+        "sold_by_grade": {},
+        "frogs_left": 0,
+        "error": "",
+    }
+    if persist:
+        with FROG_LOCK:
+            db = _fs_load_locked()
+            db[fid] = rec
+            _fs_write_disk_locked(db)
+    return rec
+
+
+def _fs_pick_frogs_to_sell(
+    ur: dict,
+    sell_grades: set[int],
+    sell_kinds: set[str],
+) -> tuple[list[dict], dict[int, int], int]:
+    """Select unlocked, non-team, unequipped units (frogs and/or regular rangers) matching ``sell_grades`` & ``sell_kinds``.
+
+    Returns ``(to_sell_units, total_matching_kind_by_grade, skipped_protected_cnt)``.
+    """
+    _, all_units, protected_ids = _farm_collect_units_and_team(ur)
+    tgroup = (ur or {}).get("playerUnitTeamGroupMap") or {}
+    if isinstance(tgroup, dict):
+        for team_map in tgroup.values():
+            if isinstance(team_map, dict):
+                for slot_list in team_map.values():
+                    if isinstance(slot_list, list):
+                        for tu in slot_list:
+                            if isinstance(tu, dict) and tu.get("invenId"):
+                                protected_ids.add(str(tu["invenId"]))
+    for u in all_units:
+        emap = u.get("equipMap")
+        if isinstance(emap, dict) and any(emap.values()):
+            protected_ids.add(str(u["invenId"]))
+
+    to_sell: list[dict] = []
+    frogs_by_grade: dict[int, int] = {}
+    skipped_protected = 0
+    for u in all_units:
+        uc = u.get("unitCode") or u.get("code") or ""
+        grade, kind = _classify_sell_unit(uc, u)
+        if kind != "ranger":
+            frogs_by_grade[grade] = frogs_by_grade.get(grade, 0) + 1
+        elif "ranger" not in sell_kinds:
+            continue
+        iid = str(u.get("invenId") or "")
+        if not iid or iid in protected_ids:
+            if kind != "ranger" or grade in sell_grades:
+                skipped_protected += 1
+            continue
+        if grade in sell_grades and kind in sell_kinds:
+            to_sell.append({"invenId": iid, "unitCode": uc, "grade": grade, "kind": kind})
+
+    # Safety: server forbids selling the very last remaining unit in inventory.
+    if to_sell and len(to_sell) >= len(all_units):
+        to_sell = to_sell[:-1]
+    return to_sell, frogs_by_grade, skipped_protected
+
+
+def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=None) -> dict:
+    """Login (with optional Trident 401 auto-revive), inspect inventory, and sell selected Leonard frogs."""
+    from lgrgs_api.client.api import LgrgsApi, ApiError
+
+    t0 = time.time()
+    rec = _fs_db_load().get(fid)
+    if not rec:
+        raise ValueError("no such frog_sell record")
+
+    xml_path = rec.get("xml_path") or ""
+    if not os.path.isfile(xml_path):
+        raise FileNotFoundError("ไม่พบไฟล์ XML ต้นฉบับ")
+    with open(xml_path, "r", encoding="utf-8", errors="replace") as fh:
+        parsed = _parse_pref_xml(fh.read())
+    if not parsed:
+        raise ValueError("อ่าน _UDID / LF_AC จากไฟล์ XML ไม่ได้")
+
+    lf = parsed["LF_AC"]
+    udid = parsed["udid"]
+    nation = parsed.get("nation") or "TH"
+    raw_grades = opts.get("grades")
+    sell_grades = {int(g) for g in raw_grades if 1 <= int(g) <= 9} if raw_grades is not None else {1, 2, 3, 4, 5, 6, 7}
+    raw_kinds = opts.get("kinds")
+    sell_kinds = {str(k).lower().strip() for k in raw_kinds if str(k).strip()} if raw_kinds is not None else {"dr", "super", "ranger"}
+    auto_revive = bool(opts.get("auto_revive", True))
+    auto_giftbox = bool(opts.get("auto_giftbox", False))
+    rename_xml = bool(opts.get("rename_xml", True))
+
+    cur_proxy = proxy_bal.acquire() if proxy_bal is not None else (proxy_fn() if proxy_fn else None)
+    short_fid = (rec.get("rsn") or rec.get("filename") or fid)[:18]
+    _use_fast_pool = (proxy_bal is not None and len(proxy_bal) > 0) or (proxy_fn is not None)
+
+    def _make_api(px: str | None, cookies: dict | None = None, lr=None, res_ts: int = 0) -> LgrgsApi:
+        a = LgrgsApi(
+            proxy=px,
+            resource_timestamp=res_ts,
+            timeout=(12.0 if _use_fast_pool else 30.0),
+            retries=(0 if _use_fast_pool else 1),
+        )
+        a.load_cookies(cookies or {"LF_AC": lf, "guestCookie": lf, "udid": udid})
+        if lr is not None:
+            a.login_result = lr
+        return a
+
+    _raw_api = _make_api(cur_proxy)
+    revived_flag = [False]
+
+    def _proxy_label(px: str | None) -> str:
+        if not px:
+            return "direct"
+        at = px.rfind("@")
+        return px[at + 1:] if at >= 0 else px.split("://", 1)[-1]
+
+    def _swap_api_proxy(reason: str, exc=None) -> bool:
+        nonlocal cur_proxy, _raw_api
+        old_px = cur_proxy
+        if proxy_bal is not None:
+            cur_proxy = proxy_bal.swap(old_px, failed=True)
+        elif proxy_fn is not None:
+            nxt = proxy_fn()
+            if nxt == old_px:
+                nxt = proxy_fn()
+            cur_proxy = nxt
+        elif exc is not None and _is_ipban(exc):
+            return _rotate_ip(f"frog_sell:{fid}:{reason}")
+        else:
+            return False
+        try:
+            old_cookies = {c.name: c.value for c in _raw_api.session.cookies}
+        except Exception:
+            old_cookies = {}
+        old_lr = _raw_api.login_result
+        old_ts = int(getattr(_raw_api, "resource_timestamp", 0) or 0)
+        _raw_api = _make_api(cur_proxy, cookies=old_cookies or None, lr=old_lr, res_ts=old_ts)
+        _fs_log(f"🔄 [{short_fid}] {reason} — สลับ proxy {_proxy_label(old_px)} → {_proxy_label(cur_proxy)}")
+        return True
+
+    def _call_with_retry(fn, label: str):
+        last_e = None
+        pool_n = len(proxy_bal) if proxy_bal is not None else 0
+        has_pool = (proxy_bal is not None and pool_n > 0) or (proxy_fn is not None)
+        max_tries = max(6, min(12, pool_n + 3)) if has_pool else 4
+        tried_401_login = False
+        tried_401_revive = False
+        tried_401_swap = False
+        for attempt in range(max_tries):
+            if stop_ev is not None and stop_ev.is_set():
+                raise RuntimeError("หยุดโดยผู้ใช้")
+            try:
+                res = fn()
+                if proxy_bal is not None and cur_proxy:
+                    proxy_bal.report_ok(cur_proxy)
+                return res
+            except Exception as exc:
+                last_e = exc
+                is_last = attempt >= max_tries - 1
+                if isinstance(exc, ApiError) and str(exc.code) == "401" and not is_last:
+                    if not tried_401_login:
+                        tried_401_login = True
+                        try:
+                            _raw_api.login()
+                            _nlf = _raw_api.dump_cookies().get("LF_AC") or ""
+                            if _nlf and _nlf != lf:
+                                _write_pref_xml_atomic(xml_path, udid, _nlf, nation=nation, lock=FROG_LOCK)
+                            continue
+                        except Exception as login_exc:
+                            if has_pool and (_is_ipban(login_exc) or _is_transient(login_exc)):
+                                _swap_api_proxy(f"{label}:401-login", login_exc)
+                                continue
+                    if auto_revive and not tried_401_revive:
+                        tried_401_revive = True
+                        try:
+                            _rev_lf = _revive_guest_session(
+                                _raw_api, udid, nation=nation, proxy=cur_proxy, xml_path=xml_path, lock=FROG_LOCK, orig_lf=lf
+                            )
+                            if _rev_lf:
+                                revived_flag[0] = True
+                                _fs_log(f"🩺 [{short_fid}] ชุบ session 401 สำเร็จ")
+                                continue
+                        except Exception as rev_exc:
+                            if has_pool and (_is_ipban(rev_exc) or _is_transient(rev_exc)):
+                                _swap_api_proxy(f"{label}:401-revive", rev_exc)
+                                continue
+                    if has_pool and not tried_401_swap:
+                        tried_401_swap = True
+                        _swap_api_proxy(f"{label}:401", exc)
+                        continue
+                if not is_last and (_is_ipban(exc) or _is_transient(exc)):
+                    if has_pool:
+                        _swap_api_proxy(f"{label}:{str(exc)[:36]}", exc)
+                    elif _is_ipban(exc):
+                        _rotate_ip(f"frog_sell:{fid}:{label}")
+                    else:
+                        time.sleep(2)
+                    continue
+                raise last_e
+        raise last_e
+
+    try:
+        home = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home")
+        if not isinstance(home, dict):
+            raise RuntimeError("เข้าเกมไม่สำเร็จ (/home)")
+        player = home.get("player") or {}
+        rsn = str(player.get("rsn") or "").strip()
+        uid = str(player.get("uid") or "").strip()
+        level = int(player.get("level") or 0)
+        ruby = _extract_ruby_balance(home)
+        pre_coin = int(player.get("coin") or 0)
+        short_tag = rsn or (rec.get("filename") or fid)[:18]
+
+        if _raw_api.login_result is None and uid:
+            import types as _t
+            _raw_api.login_result = _t.SimpleNamespace(uid=uid, rsn=rsn)
+
+        if auto_giftbox:
+            try:
+                _call_with_retry(lambda: _raw_api.giftbox_receive_all("gift"), "giftbox")
+            except Exception:
+                pass
+
+        ur = _call_with_retry(
+            lambda: _raw_api.player_units_equip(inven=True, team=True, deck=True),
+            "units",
+        )
+        ur_player = (ur or {}).get("player") or {}
+        if ur_player.get("coin") is not None:
+            pre_coin = max(pre_coin, int(ur_player.get("coin") or 0))
+
+        to_sell, frogs_by_grade, _ = _fs_pick_frogs_to_sell(ur or {}, sell_grades, sell_kinds)
+        total_frogs_before = sum(frogs_by_grade.values())
+        sold_count = 0
+        sold_by_grade: dict[str, int] = {}
+        cur_coin = pre_coin
+
+        if to_sell:
+            batch_size = 50
+            for start_i in range(0, len(to_sell), batch_size):
+                if stop_ev is not None and stop_ev.is_set():
+                    break
+                chunk = to_sell[start_i: start_i + batch_size]
+                inv_ids = [u["invenId"] for u in chunk]
+                sell_res = _call_with_retry(
+                    lambda _ids=inv_ids: _raw_api.call("POST", "/player/units/sell", json_body={"invenIds": _ids}),
+                    "sell_frogs",
+                )
+                sold_count += len(chunk)
+                for u in chunk:
+                    gk = str(u["grade"])
+                    sold_by_grade[gk] = sold_by_grade.get(gk, 0) + 1
+                if isinstance(sell_res, dict):
+                    sp = sell_res.get("player") or (sell_res.get("save") or {}).get("afterRewardPlayer") or {}
+                    if isinstance(sp, dict) and sp.get("coin") is not None:
+                        cur_coin = int(sp["coin"])
+
+        if sold_count > 0:
+            try:
+                h_after = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home_after")
+                pa = (h_after or {}).get("player") or {}
+                if pa.get("coin") is not None:
+                    cur_coin = int(pa["coin"])
+                if pa.get("level") is not None:
+                    level = int(pa["level"])
+                rb2 = _extract_ruby_balance(h_after or {})
+                if rb2 is not None:
+                    ruby = rb2
+            except Exception:
+                pass
+
+        sold_frogs = sum(1 for u in to_sell[:sold_count] if u["kind"] != "ranger")
+        sold_rangers = sold_count - sold_frogs
+        coin_gained = max(0, cur_coin - pre_coin)
+        frogs_left = max(0, total_frogs_before - sold_frogs)
+        out_fn = _format_frog_xml_name(
+            rec.get("filename") or "account.xml",
+            level,
+            cur_coin,
+            rename=rename_xml,
+        )
+        rev_s = "♻ " if revived_flag[0] else ""
+        if sold_count > 0:
+            g_str = " ".join(f"{k}★×{v}" for k, v in sorted(sold_by_grade.items()))
+            kind_note = f"กบ {sold_frogs} · ตัวปกติ {sold_rangers}" if sold_rangers else f"กบ {sold_frogs}"
+            _fs_log(f"🐸 {rev_s}[{short_tag}] ขาย {sold_count} ตัว ({kind_note} | {g_str}) · เหรียญ {pre_coin:,}→{cur_coin:,} (+{coin_gained:,})")
+        else:
+            _fs_log(f"🐸 {rev_s}[{short_tag}] ไม่มีกบตรงดาว/ประเภทที่เลือก (มีทั้งหมด {total_frogs_before} ตัว · {cur_coin:,} เหรียญ)")
+
+        patch = {
+            "status": "done",
+            "revived": bool(revived_flag[0]),
+            "rsn": rsn,
+            "level": level,
+            "ruby": ruby,
+            "pre_coin": pre_coin,
+            "coin": cur_coin,
+            "coin_gained": coin_gained,
+            "sold_count": sold_count,
+            "sold_by_grade": sold_by_grade,
+            "frogs_left": frogs_left,
+            "out_filename": out_fn,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": "",
+        }
+        return _fs_db_update(fid, patch, flush=True) or {**rec, **patch}
+    except Exception as exc:
+        err_msg = str(exc)[:240]
+        _fs_log(f"❌ [{(rec.get('rsn') or rec.get('filename') or fid)[:18]}] พลาด: {err_msg[:120]}")
+        _fs_db_update(fid, {
+            "status": "error",
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "error": err_msg,
+        }, flush=True)
+        raise RuntimeError(err_msg)
+    finally:
+        try:
+            _end_lf = _raw_api.dump_cookies().get("LF_AC") or ""
+            if _end_lf and _end_lf != lf:
+                _write_pref_xml_atomic(xml_path, udid, _end_lf, nation=nation, lock=FROG_LOCK)
         except Exception:
             pass
         if proxy_bal is not None and cur_proxy:
@@ -9138,6 +9819,69 @@ class Handler(BaseHTTPRequestHandler):
                        headers={"content-disposition": f'attachment; filename="pvp_{ok_n}ok_{fail_n}fail.zip"'})
             return
 
+        if path == "/api/frog_sell/list":
+            db = _fs_db_load()
+            rows = sorted(db.values(), key=lambda r: r.get("saved_at", 0), reverse=True)
+            self._send(200, _json({
+                "rows": rows,
+                "logs": _fs_logs_tail(120),
+                "active": bool(_FROG_ACTIVE[0]),
+                "frog_dir": FROG_DIR,
+            }))
+            return
+
+        if path == "/api/frog_sell/xml":
+            fid = q("id")
+            rec = _fs_db_load().get(fid)
+            if not rec or not os.path.isfile(rec.get("xml_path", "")):
+                self._send(404, b"not found", "text/plain"); return
+            fn = rec.get("out_filename") or rec.get("filename") or f"{fid}.xml"
+            with open(rec["xml_path"], "rb") as fh:
+                self._send(200, fh.read(), "application/xml; charset=utf-8",
+                           headers={"content-disposition": f'attachment; filename="{fn}"'})
+            return
+
+        if path == "/api/frog_sell/zip":
+            db = _fs_db_load()
+            buf = io.BytesIO()
+            ok_n, fail_n = 0, 0
+            used_names = set()
+            report_lines = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or "pending"
+                    fn = rec.get("out_filename") or rec.get("filename") or os.path.basename(xp)
+                    if st == "done":
+                        arc = fn; ok_n += 1
+                    else:
+                        arc = "failed/" + (rec.get("filename") or fn); fail_n += 1
+                    if arc in used_names:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used_names:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
+                    report_lines.append(
+                        f"[{st.upper()}] {arc} | rsn={rec.get('rsn','')} | lv={rec.get('level',0)} | "
+                        f"sold={rec.get('sold_count',0)} | coin={rec.get('pre_coin','?')}->{rec.get('coin','?')} "
+                        f"(+{rec.get('coin_gained',0)})"
+                        + (f" | {rec.get('error','')}" if rec.get("error") else "")
+                    )
+                if report_lines:
+                    header = f"Frog Sell Report: DONE={ok_n}, FAIL={fail_n}\n" + ("=" * 60) + "\n"
+                    zf.writestr("report.txt", (header + "\n".join(report_lines) + "\n").encode("utf-8"))
+            total_n = ok_n + fail_n
+            if not total_n:
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีไฟล์ XML ในคิวขายกบ"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": f'attachment; filename="frog_sell_{ok_n}ok_{total_n}total.zip"'})
+            return
+
         if path == "/api/farm/list":
             db = _farm_db_load()
             _st_pri = {"running": 0, "done": 1, "partial": 2, "stopped": 2, "error": 2, "pending": 3}
@@ -9960,22 +10704,48 @@ class Handler(BaseHTTPRequestHandler):
                 _REVIVE_LOGS.clear()
             self._send(200, _json({"ok": True, "removed": n})); return
 
-        if path in ("/api/pvp/revive", "/api/farm/revive", "/api/revive/run"):
-            kind = "revive" if path == "/api/revive/run" else ("pvp" if path == "/api/pvp/revive" else "farm")
+        if path in ("/api/pvp/revive", "/api/farm/revive", "/api/frog_sell/revive", "/api/revive/run"):
+            kind = (
+                "revive" if path == "/api/revive/run"
+                else ("pvp" if path == "/api/pvp/revive"
+                      else ("frog_sell" if path == "/api/frog_sell/revive" else "farm"))
+            )
             if kind == "revive" and _REVIVE_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังชุบ .xml อยู่แล้ว"})); return
             if kind == "pvp" and _PVP_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังรัน PvP อยู่ — กดหยุดก่อนชุบ XML"})); return
+            if kind == "frog_sell" and _FROG_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังขายกบอยู่ — กดหยุดก่อนชุบ XML"})); return
             if kind == "farm" and _FARM_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังรันไก่บี้อยู่ — กดหยุดก่อนชุบ XML"})); return
             workers = max(1, min(64, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", True))
             revive_all = bool(body.get("all", False))
-            load_fn = _rv_db_load if kind == "revive" else (_pvp_db_load if kind == "pvp" else _farm_db_load)
-            upd_fn = _rv_db_update if kind == "revive" else (_pvp_db_update if kind == "pvp" else _farm_db_update)
-            log_fn = _rv_log if kind == "revive" else (_pvp_log if kind == "pvp" else _farm_log)
-            db_lock = REVIVE_LOCK if kind == "revive" else (PVP_LOCK if kind == "pvp" else FARM_LOCK)
-            active_flag = _REVIVE_ACTIVE if kind == "revive" else (_PVP_ACTIVE if kind == "pvp" else _FARM_ACTIVE)
+            load_fn = (
+                _rv_db_load if kind == "revive"
+                else (_pvp_db_load if kind == "pvp"
+                      else (_fs_db_load if kind == "frog_sell" else _farm_db_load))
+            )
+            upd_fn = (
+                _rv_db_update if kind == "revive"
+                else (_pvp_db_update if kind == "pvp"
+                      else (_fs_db_update if kind == "frog_sell" else _farm_db_update))
+            )
+            log_fn = (
+                _rv_log if kind == "revive"
+                else (_pvp_log if kind == "pvp"
+                      else (_fs_log if kind == "frog_sell" else _farm_log))
+            )
+            db_lock = (
+                REVIVE_LOCK if kind == "revive"
+                else (PVP_LOCK if kind == "pvp"
+                      else (FROG_LOCK if kind == "frog_sell" else FARM_LOCK))
+            )
+            active_flag = (
+                _REVIVE_ACTIVE if kind == "revive"
+                else (_PVP_ACTIVE if kind == "pvp"
+                      else (_FROG_ACTIVE if kind == "frog_sell" else _FARM_ACTIVE))
+            )
             db = load_fn()
             if revive_all:
                 target_ids = list(db.keys())
@@ -10212,6 +10982,167 @@ class Handler(BaseHTTPRequestHandler):
                                    "proxy_count": len(proxy_pool)}))
             return
 
+        if path == "/api/frog_sell/stage":
+            zip_b64 = body.get("zip_b64")
+            if zip_b64:
+                try:
+                    raw = base64.b64decode(zip_b64)
+                    items = _login_extract_zip(raw)
+                except Exception as exc:
+                    self._send(200, _json({"ok": False, "err": f"อ่านไฟล์ ZIP ไม่ได้: {exc}"})); return
+                added, failed = [], []
+                for fn, txt in items:
+                    try:
+                        added.append(_fs_stage_xml(txt, fn))
+                    except Exception as exc:
+                        failed.append({"filename": fn, "err": str(exc)[:180]})
+                self._send(200, _json({"ok": True, "added": len(added), "failed": failed}))
+                return
+            xml_text = str(body.get("xml") or "")
+            filename = str(body.get("filename") or "upload.xml")
+            try:
+                rec = _fs_stage_xml(xml_text, filename)
+                self._send(200, _json({"ok": True, "added": 1, "rec": rec}))
+            except Exception as exc:
+                self._send(200, _json({"ok": False, "err": str(exc)[:240], "filename": filename}))
+            return
+
+        if path == "/api/frog_sell/stop":
+            _FROG_STOP_EV.set()
+            _fs_log("⏹ รับคำสั่งหยุด — รอไอดีปัจจุบันจบแล้วจะบันทึกทันที")
+            self._send(200, _json({"ok": True}))
+            return
+
+        if path == "/api/frog_sell/run":
+            if _FROG_ACTIVE[0]:
+                self._send(200, _json({"ok": False, "err": "กำลังขายกบอยู่แล้ว — รอให้จบหรือกดหยุดก่อน"})); return
+            workers = max(1, min(128, int(body.get("workers") or 10)))
+            use_proxy_pool = bool(body.get("use_proxy_pool", False))
+            rerun_all = bool(body.get("rerun_all", False))
+            raw_grades = body.get("grades")
+            grades = [int(g) for g in raw_grades if 1 <= int(g) <= 9] if isinstance(raw_grades, list) else [1, 2, 3, 4, 5, 6, 7]
+            raw_kinds = body.get("kinds")
+            kinds = [str(k).lower().strip() for k in raw_kinds if str(k).strip()] if isinstance(raw_kinds, list) else ["dr", "super", "ranger"]
+            if not grades:
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกอย่างน้อย 1 ดาวกบที่ต้องการขาย"})); return
+            if not kinds:
+                self._send(200, _json({"ok": False, "err": "กรุณาเลือกอย่างน้อย 1 ประเภทกบที่ต้องการขาย"})); return
+            opts = {
+                "grades": grades,
+                "kinds": kinds,
+                "auto_revive": bool(body.get("auto_revive", True)),
+                "auto_giftbox": bool(body.get("auto_giftbox", False)),
+                "rename_xml": bool(body.get("rename_xml", True)),
+            }
+            db = _fs_db_load()
+            if rerun_all:
+                target_ids = list(db.keys())
+                for fid in target_ids:
+                    _fs_db_update(fid, {"status": "pending", "error": ""})
+            else:
+                target_ids = [
+                    fid for fid, r in db.items()
+                    if (r.get("status") or "pending") in ("pending", "error", "stopped", "running")
+                ]
+            if not target_ids:
+                self._send(200, _json({"ok": True, "started": 0, "msg": "ไม่มีรายการที่ต้องขายกบ"})); return
+
+            _FROG_STOP_EV.clear()
+            _FROG_ACTIVE[0] = True
+            proxy_pool = runner.load_proxy_pool(_resolve_proxy_source()[0]) if (use_proxy_pool or _chan_proxy_has_content()) else []
+            proxy_bal = _ProxyBalancer(proxy_pool, cooldown_sec=10.0, mint_per_gateway=max(10, workers)) if proxy_pool else None
+            _ACTIVE_FROG_BALANCER[0] = proxy_bal
+
+            jid = _job_new("frog_sell", {"count": len(target_ids), "workers": workers, "grades": grades, "kinds": kinds})
+            px_txt = f" · Proxy Pool {len(proxy_pool)} IP" if proxy_pool else ""
+            g_lbl = ",".join(f"{g}★" for g in sorted(grades))
+            _fs_log(f"🐸 เริ่มขายกบ {len(target_ids)} ไอดี · ดาว [{g_lbl}] · ประเภท [{','.join(kinds)}] · {workers}w{px_txt}")
+
+            def _run_frog_batch():
+                import queue as _q
+                qu = _q.Queue()
+                for fid in target_ids:
+                    qu.put(fid)
+                done = {"n": 0, "ok": 0, "fail": 0, "sold": 0, "coins": 0}
+                lk = threading.Lock()
+
+                def _w():
+                    while not _FROG_STOP_EV.is_set():
+                        try:
+                            fid = qu.get_nowait()
+                        except Exception:
+                            return
+                        try:
+                            rec = _fs_run_one(fid, opts, proxy_bal=proxy_bal, stop_ev=_FROG_STOP_EV)
+                            with lk:
+                                done["n"] += 1
+                                done["ok"] += 1
+                                done["sold"] += int(rec.get("sold_count") or 0)
+                                done["coins"] += int(rec.get("coin_gained") or 0)
+                            _job_log(jid, f"  ✔ {rec.get('out_filename','?')} · sold={rec.get('sold_count',0)} · +{rec.get('coin_gained',0):,} Coin")
+                        except Exception as exc:
+                            with lk:
+                                done["n"] += 1
+                                done["fail"] += 1
+                            _job_log(jid, f"  ✗ {fid}: {str(exc)[:120]}")
+                        with JOBS_LOCK:
+                            j = JOBS.get(jid)
+                            if j:
+                                j["progress"] = {"total": len(target_ids), "done": done["n"],
+                                                 "hits": done["ok"], "misses": done["fail"]}
+
+                try:
+                    ts = []
+                    for _ in range(min(workers, len(target_ids))):
+                        t = threading.Thread(target=_w, daemon=True)
+                        t.start()
+                        ts.append(t)
+                    for t in ts:
+                        t.join()
+                    _fs_log(f"🏁 จบงานขายกบ: สำเร็จ {done['ok']} · ขายรวม {done['sold']:,} ตัว · ได้เหรียญ +{done['coins']:,} · พลาด {done['fail']}")
+                    _job_done(jid, result=done)
+                finally:
+                    with FROG_LOCK:
+                        _fs_write_disk_locked(_fs_load_locked())
+                    _ACTIVE_FROG_BALANCER[0] = None
+                    _FROG_ACTIVE[0] = False
+
+            threading.Thread(target=_run_frog_batch, daemon=True).start()
+            self._send(202, _json({"ok": True, "job_id": jid, "started": len(target_ids),
+                                   "proxy_count": len(proxy_pool)}))
+            return
+
+        if path == "/api/frog_sell/delete":
+            fid = str(body.get("id") or "").strip()
+            db = _fs_db_load()
+            rec = db.pop(fid, None)
+            if rec:
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try:
+                        os.remove(xp)
+                    except OSError:
+                        pass
+                _fs_db_save(db)
+            self._send(200, _json({"ok": bool(rec)})); return
+
+        if path == "/api/frog_sell/clear":
+            _FROG_STOP_EV.set()
+            db = _fs_db_load()
+            n = 0
+            for rec in db.values():
+                xp = rec.get("xml_path") or ""
+                if xp and os.path.isfile(xp):
+                    try:
+                        os.remove(xp)
+                        n += 1
+                    except OSError:
+                        pass
+            _fs_db_save({})
+            with _FROG_LOG_LOCK:
+                _FROG_LOGS.clear()
+            self._send(200, _json({"ok": True, "removed": n})); return
+
         if path == "/api/farm/stage":
             zip_b64 = body.get("zip_b64")
             if zip_b64:
@@ -10406,6 +11337,7 @@ class Handler(BaseHTTPRequestHandler):
         _IMPORT_PATH_ROUTES = {
             "/api/check/import_path": "check",
             "/api/farm/import_path": "farm",
+            "/api/frog_sell/import_path": "frog_sell",
             "/api/pvp/import_path": "pvp",
             "/api/revive/import_path": "revive",
             "/api/xml_gacha/import_path": "xml_gacha",
@@ -10718,6 +11650,7 @@ class Handler(BaseHTTPRequestHandler):
                     "XML_GACHA_HIT": XML_GACHA_HIT_DIR,
                     "XML_GACHA_NORANDOM": XML_GACHA_NORAND_DIR,
                     "FARM_RUBY": FARM_DIR,
+                    "FROG_SELL": FROG_DIR,
                     "PVP_GRIND": PVP_DIR,
                     "REVIVED_XML": REVIVE_DIR,
                     "HELP_XML": HELP_XML_DIR,

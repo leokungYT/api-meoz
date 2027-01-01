@@ -3202,6 +3202,255 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
                 '18Tk_1250Rb_u1794e-iz+[99887766]+_LINE_COCOS_PREF_KEY.xml',
             )
 
+    def test_farm_special_quests_finish_before_mineral_upgrade(self):
+        import json, re, sys, tempfile, threading, time, uuid
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from lgrgs_api.client import api as _api_mod
+        from lgrgs_api.flows import runner as _rn
+
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('# ---------- Farm Ruby / ไก่บี้')
+        end = src.index('\n# ---------- HIT Sync Hub', start)
+        ns = {
+            'os': os, 're': re, 'json': json, 'time': time, 'uuid': uuid,
+            'threading': threading, 'FARM_DIR': '', 'FARM_DB': '',
+            '_parse_pref_xml': lambda s: None, '_extract_ruby_balance': lambda h: 0,
+            '_is_ipban': lambda e: False, '_is_transient': lambda e: False,
+            '_rotate_ip': lambda r: None, 'runner': _rn,
+        }
+        exec(src[start:end], ns)
+        mc_start = src.index('def _collect_claimable_missions(')
+        mc_end = src.index('\ndef _login_run_one(', mc_start)
+        exec(src[mc_start:mc_end], ns)
+
+        def _run_scenario(unblock_after_giftbox: bool):
+            events = []
+            has_fodder = [False]
+            quest13_done = [False]
+            mineral_lv = [1]
+            coins = [10_000]
+
+            class _FakeQuestApi:
+                def __init__(self, proxy=None, resource_timestamp=0, timeout=30.0, retries=1):
+                    self.login_result = None
+                    self.session = type('S', (), {'cookies': []})()
+                def load_cookies(self, c):
+                    pass
+                def dump_cookies(self):
+                    return {'LF_AC': 'tok'}
+                def stage_last(self):
+                    return {'lastStage': {'stageCode': 'st21', 'clearCount': 1}}
+                def player_units_equip(self, **kw):
+                    units = [
+                        {'invenId': '10', 'unitCode': 'u1649u-mi', 'unitLevel': 86, 'maxLevel': 140, 'grade': 8},
+                        {'invenId': '11', 'unitCode': 'u32-brown', 'unitLevel': 1, 'maxLevel': 20, 'grade': 1},
+                    ]
+                    if has_fodder[0]:
+                        units.append({'invenId': '99', 'unitCode': 'u37-moon', 'unitLevel': 1, 'maxLevel': 20, 'grade': 1})
+                    return {'playerUnits': units, 'playerUnitTeamGroupMap': {'team1': {'1': [units[0], units[1]]}}}
+                def player_item(self, **kw):
+                    return {}
+                def save_unit_team(self, deck_slots, **kw):
+                    return {'ok': True}
+                def popup_reward(self, code):
+                    return {'ok': True}
+                def mission_list(self):
+                    return {}
+                def sevendays_list(self):
+                    return []
+                def giftbox_receive_all(self, box):
+                    if box == 'gift' and unblock_after_giftbox and not has_fodder[0]:
+                        has_fodder[0] = True
+                        coins[0] += 100_000
+                        events.append('giftbox_unlocked')
+                    return {'received': {}}
+                def stage_win(self, code, **kw):
+                    events.append(f'stage:{code}')
+                    return {'save': {'afterRewardPlayer': {'level': 86, 'lastStageCode': code}}}
+                def call(self, method, path, **kw):
+                    if path == '/home':
+                        return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 86, 'ruby': 100, 'lastStageCode': 'st21', 'hearts': {'total': 50}}}
+                    if path.startswith('/home/raw'):
+                        return {}
+                    if path == '/dailyquest':
+                        if not quest13_done[0]:
+                            return {'playerDailyQuest': {'questType': 'NEWBI', 'contents': [
+                                {'index': 12, 'missionType': 'unit_reinforce', 'availableProgress': True, 'missionComplete': False, 'receiveReward': False},
+                                {'index': 13, 'missionType': 'stage_special', 'availableProgress': False, 'missionComplete': False, 'receiveReward': False},
+                            ]}}
+                        return {'playerDailyQuest': {'questType': 'NEWBI', 'contents': [
+                            {'index': 12, 'missionType': 'unit_reinforce', 'availableProgress': False, 'missionComplete': True, 'receiveReward': True},
+                            {'index': 24, 'missionType': 'raid_play', 'availableProgress': True, 'missionComplete': False, 'receiveReward': False},
+                        ]}}
+                    if path.startswith('/dailyquest/receive/reward/'):
+                        events.append('claim_q13')
+                        return {'ok': True}
+                    if path.startswith('/player/units/reinforce'):
+                        jb = kw.get('json_body') or {}
+                        events.append(('reinforce', jb.get('invenId'), len(jb.get('materialInvenIds') or [])))
+                        # Quest #13 must use cheapest target (invenId '11') and 1 material!
+                        assert jb.get('invenId') == '11', f"expected cheap target '11', got {jb}"
+                        assert len(jb.get('materialInvenIds') or []) == 1
+                        quest13_done[0] = True
+                        return {'ok': True}
+                    if path == '/player/upgrade/status':
+                        return {'playerUpgradeLevelStatus': {'energyProductionLevel': mineral_lv[0], 'energyLimitLevel': mineral_lv[0]}}
+                    if path == '/player/upgrade/':
+                        if coins[0] < 5000:
+                            raise RuntimeError('not enough coins')
+                        coins[0] -= 5000
+                        mineral_lv[0] += 1
+                        events.append('upgrade_mineral')
+                        return {'ok': True}
+                    return {}
+
+            with tempfile.TemporaryDirectory() as td:
+                ns['FARM_DIR'] = td
+                ns['FARM_DB'] = os.path.join(td, '_db.json')
+                ns['_FARM_DB_MEM'] = None
+                ns['_FARM_DB_PATH_CACHE'] = ['']
+                ns['_parse_pref_xml'] = lambda s: {'udid': 'u1', 'LF_AC': 'tok', 'nation': 'TH'}
+                ns['_extract_ruby_balance'] = lambda h: 100
+                rec = ns['_farm_stage_xml']('<map/>', 'q_order.xml')
+                with mock.patch.object(_api_mod, 'LgrgsApi', _FakeQuestApi):
+                    ns['_farm_run_one'](rec['id'], {
+                        'start_stage': 1, 'end_stage': 21, 'skip_cleared': True,
+                        'fill_team5': False, 'do_special_quest': True, 'upgrade_mineral': True,
+                        'auto_giftbox': True, 'max_level': 80, 'wait_sec': 0,
+                    })
+            return events
+
+        # Case 1: Giftbox unlocks fodder -> Pass 2 finishes Quest #13 BEFORE mineral upgrades run!
+        ev_ok = _run_scenario(unblock_after_giftbox=True)
+        self.assertIn(('reinforce', '11', 1), ev_ok)
+        self.assertIn('upgrade_mineral', ev_ok)
+        self.assertLess(ev_ok.index(('reinforce', '11', 1)), ev_ok.index('upgrade_mineral'))
+
+        # Case 2: Quest #13 remains unfinished -> mineral upgrade MUST NOT spend coins!
+        ev_blocked = _run_scenario(unblock_after_giftbox=False)
+        self.assertNotIn('upgrade_mineral', ev_blocked)
+
+    def test_frog_sell_classification_safety_revive_and_sell(self):
+        import json, re, sys, tempfile, threading, time, uuid
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from lgrgs_api.client import api as _api_mod
+        from lgrgs_api.flows import runner as _rn
+
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        start = src.index('# ---------- Farm Ruby / ไก่บี้')
+        end = src.index('\n# ---------- HIT Sync Hub', start)
+        ns = {
+            'os': os, 're': re, 'json': json, 'time': time, 'uuid': uuid,
+            'threading': threading, 'FARM_DIR': '', 'FARM_DB': '',
+            'FROG_DIR': '', 'FROG_DB': '',
+            '_parse_pref_xml': lambda s: None, '_extract_ruby_balance': lambda h: 0,
+            '_is_ipban': lambda e: False, '_is_transient': lambda e: False,
+            '_rotate_ip': lambda r: None, 'runner': _rn,
+        }
+        exec(src[start:end], ns)
+
+        cls_f = ns['_classify_frog_unit']
+        cls_u = ns['_classify_sell_unit']
+        self.assertEqual(cls_f('u001s-leonard'), (1, 'dr'))
+        self.assertEqual(cls_f('u011s-leonard'), (6, 'dr'))
+        self.assertEqual(cls_f('u012s-leonard'), (7, 'dr'))
+        self.assertEqual(cls_f('u006s-leonard'), (3, 'super'))
+        self.assertEqual(cls_f('u016s-leonard_agi'), (8, 'super'))
+        self.assertEqual(cls_f('u0008u-leonard'), (8, 'ultra'))
+        self.assertEqual(cls_f('u0008h-leonard_str'), (8, 'hyper'))
+        self.assertEqual(cls_f('u0009t-leonard'), (9, 'talent'))
+        self.assertIsNone(cls_f('u033e-leonard'))
+        self.assertIsNone(cls_f('u1649u-mi'))
+        self.assertEqual(cls_u('u021e-brown', {'unitCode': 'u021e-brown', 'maxLevel': 80}), (6, 'ranger'))
+        self.assertEqual(cls_u('u1099e-james', {'unitCode': 'u1099e-james', 'maxLevel': 100}), (7, 'ranger'))
+        self.assertEqual(cls_u('u1649e-mi', {'unitCode': 'u1649e-mi', 'maxLevel': 120}), (8, 'ranger'))
+        self.assertEqual(cls_u('u1649u-mi', {'unitCode': 'u1649u-mi', 'maxLevel': 140}), (8, 'ranger'))
+
+        ur_sample = {
+            'playerUnitTeamGroupMap': {
+                'team1': {'1': [{'invenId': '100', 'unitCode': 'u006s-leonard'}]},
+                'team2': {'2': [{'invenId': '108', 'unitCode': 'u1099e-james', 'maxLevel': 100}]},
+            },
+            'playerUnits': [
+                {'invenId': '100', 'unitCode': 'u006s-leonard'},  # in team1 -> protected
+                {'invenId': '101', 'unitCode': 'u006s-leonard', 'lockYn': True},  # locked -> protected
+                {'invenId': '102', 'unitCode': 'u006s-leonard', 'useLab': True},  # lab -> protected
+                {'invenId': '103', 'unitCode': 'u006s-leonard'},  # 3* super -> SELL
+                {'invenId': '104', 'unitCode': 'u011s-leonard'},  # 6* dr -> SELL
+                {'invenId': '105', 'unitCode': 'u012s-leonard'},  # 7* dr -> SELL when 7* checked
+                {'invenId': '106', 'unitCode': 'u0008u-leonard'},  # 8* ultra -> NOT in kinds/grades
+                {'invenId': '107', 'unitCode': 'u1649e-mi', 'maxLevel': 120},  # 8* hero -> NOT in 1..7*
+                {'invenId': '108', 'unitCode': 'u1099e-james', 'maxLevel': 100},  # 7* in team2 -> protected
+                {'invenId': '109', 'unitCode': 'u1099e-james', 'maxLevel': 100},  # 7* regular ranger -> SELL
+                {'invenId': '110', 'unitCode': 'u021e-brown', 'maxLevel': 80},  # 6* regular ranger -> SELL
+            ],
+        }
+        to_sell, by_g, skipped = ns['_fs_pick_frogs_to_sell'](ur_sample, {1, 2, 3, 4, 5, 6, 7}, {'dr', 'super', 'ranger'})
+        self.assertEqual([u['invenId'] for u in to_sell], ['103', '104', '105', '109', '110'])
+        self.assertEqual(skipped, 4)
+        self.assertEqual(by_g[3], 4)
+        self.assertEqual(by_g[6], 1)
+        self.assertEqual(by_g[7], 1)
+
+        sold_batches = []
+        home_calls = [0]
+
+        class _FakeFrogApi:
+            def __init__(self, proxy=None, resource_timestamp=0, timeout=30.0, retries=1):
+                self.login_result = None
+                self.cookies = {'LF_AC': 'old_lf'}
+                self.session = type('S', (), {'cookies': []})()
+            def load_cookies(self, c):
+                self.cookies.update(c or {})
+            def dump_cookies(self):
+                return dict(self.cookies)
+            def login(self):
+                raise _api_mod.ApiError(401, {'errorCode': 401}, '/login')
+            def player_units_equip(self, **kw):
+                return ur_sample
+            def call(self, method, path, **kw):
+                if path == '/home':
+                    if self.cookies.get('LF_AC') == 'old_lf':
+                        raise _api_mod.ApiError(401, {'errorCode': 401}, '/home')
+                    home_calls[0] += 1
+                    coin = 23685 if home_calls[0] == 1 else 223685
+                    return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 86, 'ruby': 905, 'coin': coin}}
+                if path == '/player/units/sell':
+                    ids = (kw.get('json_body') or {}).get('invenIds') or []
+                    sold_batches.append(list(ids))
+                    return {'player': {'coin': 223685}}
+                return {}
+
+        with tempfile.TemporaryDirectory() as td:
+            ns['FROG_DIR'] = td
+            ns['FROG_DB'] = os.path.join(td, '_db.json')
+            ns['_FROG_DB_MEM'] = None
+            ns['_FROG_DB_PATH_CACHE'] = ['']
+            ns['_parse_pref_xml'] = lambda s: {'udid': 'u1', 'LF_AC': 'old_lf', 'nation': 'TH'}
+            ns['_extract_ruby_balance'] = lambda h: 905
+            ns['_revive_guest_session'] = lambda api, udid, **kw: (api.load_cookies({'LF_AC': 'new_lf'}) or 'new_lf')
+            ns['_write_pref_xml_atomic'] = lambda *a, **kw: True
+
+            rec = ns['_fs_stage_xml']('<map/>', 'low_coin.xml')
+            with mock.patch.object(_api_mod, 'LgrgsApi', _FakeFrogApi):
+                out = ns['_fs_run_one'](rec['id'], {
+                    'grades': [1, 2, 3, 4, 5, 6, 7],
+                    'kinds': ['dr', 'super', 'ranger'],
+                    'auto_revive': True,
+                    'rename_xml': True,
+                })
+            self.assertEqual(out['status'], 'done')
+            self.assertTrue(out['revived'])
+            self.assertEqual(sold_batches, [['103', '104', '105', '109', '110']])
+            self.assertEqual(out['sold_count'], 5)
+            self.assertEqual(out['pre_coin'], 23685)
+            self.assertEqual(out['coin'], 223685)
+            self.assertEqual(out['coin_gained'], 200000)
+            self.assertEqual(out['frogs_left'], 4)
+            self.assertEqual(out['out_filename'], '86Lv_223685Coin_low_coin.xml')
+
 
 if __name__ == '__main__':
     unittest.main()

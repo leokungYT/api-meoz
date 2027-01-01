@@ -281,6 +281,10 @@
     <span class="ico">🐔</span>
     <span class="tt"><b>ไก่บี้</b><small>เล่นด่าน st01–ตันสุด ปั๊มบี้/เวล</small></span>
   </button>
+  <button class="tab" data-tab="frogsell" onclick="showTab('frogsell')">
+    <span class="ico">🐸</span>
+    <span class="tt"><b>ขายกบ/ตัวดาว</b><small>ขายกบ+ตัว 6★/7★ + ชุบ 401</small></span>
+  </button>
   <button class="tab" data-tab="pvp" onclick="showTab('pvp')">
     <span class="ico">⚔️</span>
     <span class="tt"><b>เรื้อน PvP</b><small>รูบี้→ขนนกรุ้ง แล้วลุย PvP จนหมด</small></span>
@@ -349,6 +353,7 @@
   body[data-tab="reroll"]   [data-page]:not([data-page="reroll"])  {display:none !important}
   body[data-tab="xmlgacha"] [data-page]:not([data-page="xmlgacha"]){display:none !important}
   body[data-tab="farm"]     [data-page]:not([data-page="farm"])    {display:none !important}
+  body[data-tab="frogsell"] [data-page]:not([data-page="frogsell"]){display:none !important}
   body[data-tab="pvp"]      [data-page]:not([data-page="pvp"])     {display:none !important}
   body[data-tab="login"]    [data-page]:not([data-page="login"])   {display:none !important}
   body[data-tab="revive"]   [data-page]:not([data-page="revive"])  {display:none !important}
@@ -358,6 +363,7 @@
   body[data-tab="create"]   main{grid-template-columns:1fr}
   body[data-tab="xmlgacha"] main{display:none}
   body[data-tab="farm"]     main{display:none}
+  body[data-tab="frogsell"] main{display:none}
   body[data-tab="pvp"]      main{display:none}
   body[data-tab="login"]    main{display:none}
   body[data-tab="revive"]   main{display:none}
@@ -366,9 +372,9 @@
   body[data-tab="accounts"] main{grid-template-columns:1fr}
   .lg-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
   @media(max-width:920px){.lg-grid{grid-template-columns:1fr}}
-  #lg-drop:hover,#tm-drop:hover,#xg-drop:hover,#fm-drop:hover,#pv-drop:hover,#rv-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
-  #lg-drop.drag,#tm-drop.drag,#xg-drop.drag,#fm-drop.drag,#pv-drop.drag,#rv-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
-  #lg-drop.drag svg,#tm-drop.drag svg,#xg-drop.drag svg,#fm-drop.drag svg,#pv-drop.drag svg,#rv-drop.drag svg{stroke:#3b82f6}
+  #lg-drop:hover,#tm-drop:hover,#xg-drop:hover,#fm-drop:hover,#fs-drop:hover,#pv-drop:hover,#rv-drop:hover{border-color:#8fa4bd;background:#f1f5fa;color:#4a5566}
+  #lg-drop.drag,#tm-drop.drag,#xg-drop.drag,#fm-drop.drag,#fs-drop.drag,#pv-drop.drag,#rv-drop.drag{border-color:#3b82f6;background:#eef5ff;color:#1e40af}
+  #lg-drop.drag svg,#tm-drop.drag svg,#xg-drop.drag svg,#fm-drop.drag svg,#fs-drop.drag svg,#pv-drop.drag svg,#rv-drop.drag svg{stroke:#3b82f6}
   .lg-step{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;color:#334155}
   .lg-step b.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
     border-radius:50%;background:#eff6ff;color:#2563eb;font-size:12px;flex:0 0 22px}
@@ -1015,9 +1021,9 @@
               <input type="checkbox" id="fm-special-quest" checked><i></i>
               <span>📜 ทำ Special Quest (#1–#30) + ติดเกียร์/อัปตัว</span>
             </label>
-            <label class="sw" title="อัปเกรด Production Rate และ Max Limit ควบคู่และหลังจบด่าน">
+            <label class="sw" title="อัปเกรด Production Rate และ Max Limit หลังเคลียร์ Special Quest ครบแล้วด้วยเหรียญที่เหลือ">
               <input type="checkbox" id="fm-upgrade-mineral" checked><i></i>
-              <span>⛏ อัปแร่ (Production Rate + Max Limit)</span>
+              <span>⛏ อัปแร่ (หลังเคลียร์เควสครบ · ใช้เหรียญที่เหลือ)</span>
             </label>
             <label class="sw" title="เลือกตัว 5 ตัวที่ไม่ซ้ำกันมาตั้งหน้าทีม 1 อัตโนมัติก่อนลงด่าน">
               <input type="checkbox" id="fm-fill-team5" checked><i></i>
@@ -1142,6 +1148,211 @@
           </thead>
           <tbody id="fm-tbody">
             <tr><td colspan="9" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section style="padding:0 28px 28px">
+  <div data-page="frogsell">
+    <div class="lg-grid">
+      <div class="card">
+        <div class="flex" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:14px">
+          <div>
+            <h2 style="border:none;padding:0;margin:0">🐸 ขายกบ &amp; ตัว 6★/7★ เพิ่มเงิน — เลือกดาวที่ขาย + ชุบ 401</h2>
+            <div class="muted" style="font-size:12px;margin-top:2px">โยนไฟล์ .xml / .zip สำหรับไอดีที่เหรียญไม่พอทำเควส — ติ๊กเลือกดาวกบและตัวเรนเจอร์ปกติ (เช่น 6★, 7★) ที่ต้องการขาย พร้อมระบบชุบ 401 อัตโนมัติ</div>
+          </div>
+          <span class="pill b" id="fs-queue-badge">0 ไอดี</span>
+        </div>
+
+        <label id="fs-drop" for="fs-file"
+          style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+                 border:1.5px dashed #cfd6e0;border-radius:14px;padding:28px 20px;text-align:center;
+                 background:#f8fafc;color:#475569;cursor:pointer;transition:.15s;user-select:none">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <div style="font-weight:700;font-size:14px;color:#0f172a">ลากไฟล์มาวาง หรือกดเลือกไฟล์ (.xml / .zip)</div>
+          <div class="muted" style="font-size:12px">รองรับหลายไฟล์พร้อมกัน — ชุบ 401 อัตโนมัติและโหลดกลับเป็น ZIP พร้อมยอดเหรียญใหม่ได้ทันที</div>
+          <input id="fs-file" type="file" accept=".xml,.zip" multiple style="display:none"
+                 onchange="fsHandleFiles(this.files); this.value=''">
+        </label>
+        <input id="fs-dir" type="file" webkitdirectory directory multiple style="display:none"
+               onchange="fsHandleFiles(this.files); this.value=''">
+        <div class="row" style="gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('fs-file').click()">📄 เลือกไฟล์ (.xml / .zip)</button>
+          <button type="button" class="small ghost" style="margin:0" onclick="document.getElementById('fs-dir').click()">📁 เลือกทั้งโฟลเดอร์</button>
+        </div>
+        <div class="path-bar" style="margin-top:6px">
+          <input id="fs-path-in" list="lgr-recent-paths" placeholder="⚡ วาง Path โฟลเดอร์ หรือกด 📁 เลือก... (เจาะทะลุ + Enter)" onkeydown="if(event.key==='Enter'){event.preventDefault();importPathFor('frog_sell','fs-path-in','fs-status',loadFrogSell);}">
+          <button type="button" class="small ghost" onclick="browseFolderTo('fs-path-in','frog_sell','fs-status',loadFrogSell)">📁 เลือก...</button>
+          <button type="button" class="small" style="background:#16a34a" onclick="importPathFor('frog_sell','fs-path-in','fs-status',loadFrogSell)">📂 นำเข้า Path</button>
+        </div>
+
+        <div style="margin-top:12px;padding:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+            <span style="font-weight:700;font-size:12.5px;color:#166534">⭐ เลือกดาวที่จะขาย (ใช้ได้ทั้งกบ และตัวเรนเจอร์ปกติ)</span>
+            <div class="flex" style="gap:4px;flex-wrap:wrap">
+              <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;background:#fff" onclick="fsApplyGradePreset('safe')">1–6★</button>
+              <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;background:#fff" onclick="fsApplyGradePreset('1to7')">1–7★ (แนะนำ)</button>
+              <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;background:#fff" onclick="fsApplyGradePreset('6to7')">เฉพาะ 6–7★</button>
+              <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;background:#fff" onclick="fsApplyGradePreset('all')">ทั้งหมด (1–9★)</button>
+              <button type="button" class="small ghost" style="margin:0;padding:2px 8px;font-size:11px;background:#fff" onclick="fsApplyGradePreset('none')">ล้าง</button>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g1" checked style="width:auto;margin:0"> <b>1★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g2" checked style="width:auto;margin:0"> <b>2★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g3" checked style="width:auto;margin:0"> <b>3★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g4" checked style="width:auto;margin:0"> <b>4★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g5" checked style="width:auto;margin:0"> <b>5★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g6" checked style="width:auto;margin:0"> <b>6★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g7" checked style="width:auto;margin:0"> <b>7★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g8" style="width:auto;margin:0"> <b>8★</b></label>
+            <label class="pill" style="cursor:pointer;background:#fff;border:1px solid #cbd5e1;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="fs-g9" style="width:auto;margin:0"> <b>9★</b></label>
+          </div>
+
+          <div style="font-weight:700;font-size:12.5px;color:#166534;margin:10px 0 6px">🐸 / 🦸 ประเภทตัวที่จะขาย</div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
+            <label class="sw" title="Dr. Leonard (กบเขียว EXP)">
+              <input type="checkbox" id="fs-k-dr" checked><i></i>
+              <span>🟢 Dr. Leonard (EXP)</span>
+            </label>
+            <label class="sw" title="Super Leonard (กบแดง MAX)">
+              <input type="checkbox" id="fs-k-super" checked><i></i>
+              <span>🔴 Super Leonard (MAX)</span>
+            </label>
+            <label class="sw" title="ขายตัวเรนเจอร์ปกติที่ไม่ใช่กบ (ตามดาวที่ติ๊ก เช่น 6★, 7★ · ไม่แตะตัวในทีม/ล็อก/ใส่เกียร์/8★)">
+              <input type="checkbox" id="fs-k-ranger" checked><i></i>
+              <span>🦸 ตัวเรนเจอร์ปกติ (6★/7★ ฯลฯ)</span>
+            </label>
+            <label class="sw" title="Ultra Leonard (กบม่วง/อุลตร้า)">
+              <input type="checkbox" id="fs-k-ultra"><i></i>
+              <span>🟣 Ultra Leonard</span>
+            </label>
+            <label class="sw" title="Hyper Leonard (กบดำ/ไฮเปอร์)">
+              <input type="checkbox" id="fs-k-hyper"><i></i>
+              <span>⚫ Hyper Leonard</span>
+            </label>
+            <label class="sw" title="Talent Leonard (กบ Talent ★9)">
+              <input type="checkbox" id="fs-k-talent"><i></i>
+              <span>🟡 Talent Leonard</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="margin-top:10px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:12px">
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;align-items:center">
+            <label class="sw" title="ถ้า session ติด 401 ให้ชุบชีวิตผ่าน Trident (check/GUEST + cc) อัตโนมัติแล้วอัปเดต LF_AC ลง .xml">
+              <input type="checkbox" id="fs-auto-revive" checked><i></i>
+              <span>♻ ชุบชีวิต 401 อัตโนมัติ</span>
+            </label>
+            <label class="sw" title="รับของในกล่องจดหมายก่อนตรวจกระเป๋ากบ">
+              <input type="checkbox" id="fs-auto-giftbox"><i></i>
+              <span>🎁 รับกล่องจดหมายก่อนขาย</span>
+            </label>
+            <label class="sw" title="ตั้งชื่อไฟล์ตอนโหลดเป็น {Lv}Lv_{Coin}Coin_ชื่อเดิม.xml">
+              <input type="checkbox" id="fs-rename" checked><i></i>
+              <span>ตั้งชื่อไฟล์ {Lv}Lv_{Coin}Coin_ชื่อเดิม</span>
+            </label>
+            <label class="sw" title="ใช้ Proxy Pool (bin/chan-proxy / bin/proxy.txt) พร้อมสลับอัตโนมัติ">
+              <input type="checkbox" id="fs-proxy-pool" checked><i></i>
+              <span>ใช้ Proxy Pool (สลับ IP อัตโนมัติ)</span>
+            </label>
+          </div>
+          <div class="row" style="gap:8px;margin-top:8px">
+            <div style="flex:1">
+              <label>Workers (1–128)</label>
+              <input id="fs-workers" type="number" min="1" max="128" value="10">
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button style="flex:2;min-width:165px;margin:0;background:#16a34a" onclick="fsStartRun(false)">🐸 เริ่มขายกบ (รอ/พลาด)</button>
+          <button class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="fsStopRun()">⏹ หยุด</button>
+          <button class="small ghost" style="flex:1;min-width:120px;margin:0;background:#eef5ff;color:#1d4ed8;border:1px solid #bfdbfe" onclick="fsStartRun(true)">🔁 รันใหม่ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#fef3c7;color:#92400e;border:1px solid #fcd34d" onclick="reviveQueueXml('frog_sell')" title="ชุบ .xml ที่ติด 401 ผ่าน Trident (ไม่ต้องเปิด MuMu)">🩺 ชุบ .xml 401</button>
+          <button class="small ghost" style="flex:1;min-width:140px;margin:0;background:#0284c7;color:#fff" onclick="fsDownloadZip()">⬇ โหลด ZIP ทั้งหมด</button>
+          <button class="small ghost" style="margin:0;background:#4d1f1f;color:#ffb9b9" onclick="fsClearAll()">🗑 ล้างคิว</button>
+        </div>
+        <div id="fs-status" class="muted" style="margin-top:8px;font-size:12.5px">พร้อมรับไฟล์ .xml หรือ .zip</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#16a34a;text-transform:uppercase;margin-bottom:4px">HOW IT WORKS</div>
+          <h2 style="border:none;padding:0;margin:0 0 10px">ระบบขายกบ + ชุบชีวิตทำอะไรให้</h2>
+          <div class="lg-step"><b class="num">1</b><div><b>เข้าเกม + ชุบชีวิต 401 อัตโนมัติ</b> — หากไฟล์ <code>.xml</code> หมดอายุ ระบบยิง Trident กู้ <code>cc → LF_AC</code> ใหม่ให้ทันที หรือกด <code>🩺 ชุบ .xml 401</code> แยกได้</div></div>
+          <div class="lg-step"><b class="num">2</b><div><b>คัดเฉพาะกบตรงดาวและประเภทที่ติ๊ก</b> — ไม่แตะตัวละครที่ล็อก (<code>lockYn</code>), ตัวที่อยู่ในทีม, ตัวที่ใส่เกียร์ หรือตัวใน Lab</div></div>
+          <div class="lg-step"><b class="num">3</b><div><b>ขายเป็นชุดผ่าน API (<code>/player/units/sell</code>)</b> — ได้เหรียญเพิ่มทันทีโดยไม่ต้องเปิด MuMu พร้อมเก็บสถิติเหรียญก่อน→หลัง</div></div>
+          <div class="lg-step"><b class="num">4</b><div><b>โหลดกลับเป็น ZIP + .xml อัปเดตแล้ว</b> — ได้ไฟล์ที่อัปเดต <code>LF_AC</code> ใหม่ พร้อมนำกลับไปวิ่งไก่บี้/ทำเควสต่อได้ทันที</div></div>
+        </div>
+
+        <div class="card">
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center">
+            <div style="padding:10px 6px;border-radius:10px;background:#f8fafc;border:1px solid var(--line)">
+              <div style="font-size:20px;font-weight:800;color:#0f172a" id="fs-st-total">0</div>
+              <div class="muted" style="font-size:11.5px">ทั้งหมด</div>
+            </div>
+            <div style="padding:10px 6px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0">
+              <div style="font-size:20px;font-weight:800;color:#059669" id="fs-st-ok">0</div>
+              <div class="muted" style="font-size:11.5px">ขายสำเร็จ</div>
+            </div>
+            <div style="padding:10px 6px;border-radius:10px;background:#eff6ff;border:1px solid #bfdbfe">
+              <div style="font-size:20px;font-weight:800;color:#2563eb" id="fs-st-sold">0</div>
+              <div class="muted" style="font-size:11.5px">ขายกบรวม (ตัว)</div>
+            </div>
+            <div style="padding:10px 6px;border-radius:10px;background:#fefce8;border:1px solid #fde047">
+              <div style="font-size:18px;font-weight:800;color:#b45309" id="fs-st-coins">+0</div>
+              <div class="muted" style="font-size:11.5px">เหรียญที่ได้เพิ่ม</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:14px 16px">
+          <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b style="font-size:13px;color:#0f172a">📜 Log การขายกบสด</b>
+            <span class="muted" id="fs-log-cnt" style="font-size:11.5px">0 บรรทัด</span>
+          </div>
+          <pre id="fs-log" class="log" style="margin:0;height:210px;max-height:210px;padding:10px 12px;font-size:11.5px;line-height:1.45;background:#0f172a;color:#bbf7d0">ยังไม่มี log — โยนไฟล์ .xml แล้วกด "🐸 เริ่มขายกบ"</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <div class="flex" style="gap:8px;align-items:center">
+          <h2 style="border:none;padding:0;margin:0">รายการขายกบ</h2>
+          <span class="pill b" id="fs-tbl-count">0</span>
+        </div>
+        <div class="flex" style="gap:8px;align-items:center">
+          <input id="fs-q" placeholder="ค้นหาชื่อไฟล์ / rsn / สถานะ..." style="width:220px;margin:0" oninput="renderFrogSell()">
+          <button class="small ghost" style="margin:0" onclick="openAccountsDir('FROG_SELL')">📂 เปิดโฟลเดอร์</button>
+          <button class="small ghost" style="margin:0" onclick="_fsSig='';loadFrogSell()">↻ รีเฟรช</button>
+        </div>
+      </div>
+      <div style="overflow:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead>
+            <tr>
+              <th>ไฟล์ออก / เดิม</th>
+              <th>rsn / LV</th>
+              <th>🪙 เหรียญ (ก่อน → หลัง)</th>
+              <th>🐸 ขายแล้ว</th>
+              <th>กบเหลือ</th>
+              <th>สถานะ</th>
+              <th>.xml</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="fs-tbody">
+            <tr><td colspan="8" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>
           </tbody>
         </table>
       </div>
@@ -3544,6 +3755,9 @@ const XG_IDS  = ['xg-targets','xg-presets','xg-grade','xg-index','xg-per','xg-pa
 const FM_IDS  = ['fm-start','fm-end','fm-max-lv','fm-workers','fm-team-mode','fm-custom-name',
                  'fm-special-quest','fm-upgrade-mineral','fm-buy-exp','fm-fill-team5',
                  'fm-skip-cleared','fm-auto-giftbox','fm-rename','fm-repeat-max','fm-proxy-pool'];
+const FS_IDS  = ['fs-g1','fs-g2','fs-g3','fs-g4','fs-g5','fs-g6','fs-g7','fs-g8','fs-g9',
+                 'fs-k-dr','fs-k-super','fs-k-ranger','fs-k-ultra','fs-k-hyper','fs-k-talent',
+                 'fs-auto-revive','fs-auto-giftbox','fs-rename','fs-proxy-pool','fs-workers'];
 const PV_IDS  = ['pv-maxb','pv-maxs','pv-stop-rb','pv-workers','pv-proxy-pool','pv-custom-name'];
 function settingsSave(){
   try{
@@ -3566,7 +3780,7 @@ function settingsHydrate(){
   if (typeof xgRenderPickedBanners === 'function') xgRenderPickedBanners();
 }
 function settingsWire(){
-  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS, PV_IDS).forEach(id=>{
+  RR_IDS.concat(CHK_IDS, ACC_IDS, LG_IDS, TM_IDS, XG_IDS, FM_IDS, FS_IDS, PV_IDS).forEach(id=>{
     const el = document.getElementById(id); if (!el) return;
     el.addEventListener('change', settingsSave);
     el.addEventListener('input',  settingsSave);
@@ -3994,6 +4208,7 @@ function loadAll(){
   if ((tab === 'teamshow' || first) && typeof loadTeamShow === 'function') loadTeamShow();
   if ((tab === 'xmlgacha' || first) && typeof loadXmlGacha === 'function') loadXmlGacha();
   if ((tab === 'farm' || first) && typeof loadFarm === 'function') loadFarm();
+  if ((tab === 'frogsell' || first) && typeof loadFrogSell === 'function') loadFrogSell();
   if ((tab === 'pvp' || first) && typeof loadPvp === 'function') loadPvp();
   if ((tab === 'revive' || first) && typeof loadRevive === 'function') loadRevive();
 }
@@ -4349,10 +4564,11 @@ function showTab(name){
   document.querySelectorAll('nav#tabs .tab').forEach(b=>{
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', pvp:'เรื้อน PvP', revive:'ชุบ .xml 401', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
+  const labels = {create:'สร้าง guest', reroll:'Auto Reroll', xmlgacha:'สุ่มจาก XML', farm:'ไก่บี้', frogsell:'ขายกบเพิ่มเงิน', pvp:'เรื้อน PvP', revive:'ชุบ .xml 401', login:'Login เข้าเกม', team:'จัดทีมโชว์', check:'เช็ค hero', accounts:'บัญชี'};
   const cr = document.getElementById('crumb-tab');
   if (cr) cr.textContent = labels[name] || name;
   try { localStorage.setItem('activeTab', name); } catch(e) {}
+  if (name === 'frogsell' && typeof loadFrogSell === 'function') loadFrogSell();
   if (name === 'pvp' && typeof loadPvp === 'function') loadPvp();
   if (name === 'revive' && typeof loadRevive === 'function') loadRevive();
   if (name === 'accounts' && typeof loadAccounts === 'function') loadAccounts();
@@ -5675,18 +5891,27 @@ async function pvHandleFiles(files){
 
 async function reviveQueueXml(kind){
   const isPvp = (kind === 'pvp');
-  const st = document.getElementById(isPvp ? 'pv-status' : 'fm-status');
-  const workers = Math.max(1, Math.min(64, parseInt(document.getElementById(isPvp ? 'pv-workers' : 'fm-workers')?.value || '10', 10) || 10));
-  const useProxy = !!document.getElementById(isPvp ? 'pv-proxy-pool' : 'fm-proxy-pool')?.checked;
+  const isFrog = (kind === 'frog_sell');
+  const st = document.getElementById(isPvp ? 'pv-status' : (isFrog ? 'fs-status' : 'fm-status'));
+  const wId = isPvp ? 'pv-workers' : (isFrog ? 'fs-workers' : 'fm-workers');
+  const pId = isPvp ? 'pv-proxy-pool' : (isFrog ? 'fs-proxy-pool' : 'fm-proxy-pool');
+  const workers = Math.max(1, Math.min(64, parseInt(document.getElementById(wId)?.value || '10', 10) || 10));
+  const useProxy = !!document.getElementById(pId)?.checked;
+  const endpoint = isPvp ? '/api/pvp/revive' : (isFrog ? '/api/frog_sell/revive' : '/api/farm/revive');
+  const reloadFn = async (resetSig) => {
+    if (isPvp){ if (resetSig) _pvSig = ''; await loadPvp(); }
+    else if (isFrog){ if (resetSig) _fsSig = ''; await loadFrogSell(); }
+    else { if (resetSig) _fmSig = ''; await loadFarm(); }
+  };
   if (st) st.textContent = '🩺 กำลังชุบไฟล์ .xml ผ่าน Trident (ไม่ต้องเปิด MuMu)...';
-  const r = await API.post(isPvp ? '/api/pvp/revive' : '/api/farm/revive', {workers, use_proxy_pool: useProxy});
+  const r = await API.post(endpoint, {workers, use_proxy_pool: useProxy});
   if (!r.ok){ if (st) st.textContent = 'ชุบไม่สำเร็จ: ' + (r.err || '?'); return; }
   if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีไฟล์ .xml ให้ชุบ'; return; }
   const jid = r.job_id;
-  if (isPvp){ _pvSig = ''; await loadPvp(); } else { _fmSig = ''; await loadFarm(); }
+  await reloadFn(true);
   const tm = setInterval(async () => {
     const j = await API.get('/api/job?id=' + jid).catch(() => null);
-    if (isPvp) await loadPvp(); else await loadFarm();
+    await reloadFn(false);
     if (!j) return;
     const p = j.progress || {};
     if (st) st.textContent = `🩺 กำลังชุบ .xml · ${p.done||0}/${p.total||r.started} (✔ ${p.hits||0} · ❌ ${p.misses||0})`;
@@ -5694,7 +5919,7 @@ async function reviveQueueXml(kind){
       clearInterval(tm);
       const res = j.result || {};
       if (st) st.textContent = `🩺 ชุบ .xml เสร็จ! ได้ไฟล์ใหม่ ${res.ok||0} ไฟล์ · ไม่ผ่าน ${res.fail||0} (โหลด ZIP หรือกดเริ่มต่อได้เลย)`;
-      if (isPvp){ _pvSig = ''; await loadPvp(); } else { _fmSig = ''; await loadFarm(); }
+      await reloadFn(true);
     }
   }, 1000);
 }
@@ -6343,7 +6568,7 @@ window.importPathFor = async function(kind, inputId, statusId, loadFn){
 };
 
 (function wireReviveAndPvpDrop(){
-  [['fm-drop', fmHandleFiles], ['pv-drop', pvHandleFiles], ['rv-drop', rvHandleFiles]].forEach(([id, fn]) => {
+  [['fm-drop', fmHandleFiles], ['fs-drop', fsHandleFiles], ['pv-drop', pvHandleFiles], ['rv-drop', rvHandleFiles]].forEach(([id, fn]) => {
     const dz = document.getElementById(id);
     if (!dz || dz.dataset.wired) return;
     dz.dataset.wired = '1';
@@ -6355,6 +6580,221 @@ window.importPathFor = async function(kind, inputId, statusId, loadFn){
     });
   });
 })();
+
+let FS_ROWS = [], FS_LOGS = [], FS_ACTIVE = false, _fsSig = '', _fsPollTimer = null, _fsFastTimer = null, _fsLogInit = false;
+
+function fsApplyGradePreset(mode){
+  const setG = (g, v) => { const el = document.getElementById('fs-g' + g); if (el) el.checked = !!v; };
+  for (let g = 1; g <= 9; g++){
+    if (mode === 'safe') setG(g, g <= 6);
+    else if (mode === '1to7') setG(g, g <= 7);
+    else if (mode === '6to7') setG(g, g === 6 || g === 7);
+    else if (mode === 'all') setG(g, true);
+    else setG(g, false);
+  }
+  settingsSave();
+}
+
+function _fsSelectedGrades(){
+  const out = [];
+  for (let g = 1; g <= 9; g++){
+    if (document.getElementById('fs-g' + g)?.checked) out.push(g);
+  }
+  return out;
+}
+
+function _fsSelectedKinds(){
+  const map = [['fs-k-dr','dr'], ['fs-k-super','super'], ['fs-k-ranger','ranger'], ['fs-k-ultra','ultra'], ['fs-k-hyper','hyper'], ['fs-k-talent','talent']];
+  const out = [];
+  for (const [id, k] of map){
+    if (document.getElementById(id)?.checked) out.push(k);
+  }
+  return out;
+}
+
+async function fsHandleFiles(files){
+  const list = Array.from(files || []).filter(f => /\.(xml|zip)$/i.test(f.name || ''));
+  if (!list.length) return;
+  const st = document.getElementById('fs-status');
+  let added = 0, failed = 0;
+  for (let i = 0; i < list.length; i++){
+    const f = list[i];
+    if (st) st.textContent = `กำลังอัปโหลด ${i+1}/${list.length}: ${f.name} ...`;
+    try{
+      if (/\.zip$/i.test(f.name)){
+        const b64 = await _readFileAsBase64(f);
+        const r = await API.post('/api/frog_sell/stage', {zip_b64: b64, filename: f.name});
+        if (r.ok){ added += (r.added||0); failed += (r.failed? r.failed.length:0); } else failed += 1;
+      } else {
+        const xml = await f.text();
+        const r = await API.post('/api/frog_sell/stage', {xml, filename: f.name});
+        if (r.ok) added += 1; else failed += 1;
+      }
+    }catch(e){ failed += 1; }
+  }
+  _fsSig = '';
+  await loadFrogSell();
+  if (st) st.textContent = `อัปโหลดเสร็จ: เพิ่มเข้าคิวขายกบ ${added} ไอดี${failed?` (ไม่ผ่าน ${failed})`:''} — กด "🐸 เริ่มขายกบ"`;
+}
+
+async function fsStartRun(rerunAll){
+  const st = document.getElementById('fs-status');
+  const grades = _fsSelectedGrades();
+  const kinds = _fsSelectedKinds();
+  if (!grades.length){ alert('กรุณาเลือกอย่างน้อย 1 ดาวกบที่จะขายครับ'); return; }
+  if (!kinds.length){ alert('กรุณาเลือกอย่างน้อย 1 ประเภทกบที่จะขายครับ'); return; }
+  const payload = {
+    grades,
+    kinds,
+    auto_revive: !!document.getElementById('fs-auto-revive')?.checked,
+    auto_giftbox: !!document.getElementById('fs-auto-giftbox')?.checked,
+    rename_xml: !!document.getElementById('fs-rename')?.checked,
+    use_proxy_pool: !!document.getElementById('fs-proxy-pool')?.checked,
+    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fs-workers')?.value || '10', 10) || 10)),
+    rerun_all: !!rerunAll,
+  };
+  if (st) st.textContent = `กำลังเริ่มขายกบ (${grades.map(g=>g+'★').join(', ')})...`;
+  const r = await API.post('/api/frog_sell/run', payload);
+  if (!r.ok){ if (st) st.textContent = 'เริ่มไม่สำเร็จ: ' + (r.err || '?'); return; }
+  if (!r.started){ if (st) st.textContent = r.msg || 'ไม่มีรายการที่ต้องขายกบ'; return; }
+  const jid = r.job_id;
+  const startedAt = Date.now();
+  const netNote = r.proxy_count ? ` · Proxy Pool ${r.proxy_count} IP` : '';
+  if (st) st.textContent = `🐸 กำลังขายกบ ${r.started} ไอดี (${payload.workers}w${netNote})`;
+  _fsSig = '';
+  await loadFrogSell();
+  if (_fsPollTimer) clearInterval(_fsPollTimer);
+  _fsPollTimer = setInterval(async () => {
+    const j = await API.get('/api/job?id=' + jid).catch(() => null);
+    await loadFrogSell();
+    if (!j) return;
+    const p = j.progress || {};
+    const sec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    if (st) st.textContent = `🐸 กำลังทำงาน · เสร็จ ${p.done||0}/${p.total||r.started} (✔ ${p.hits||0} · ❌ ${p.misses||0}) · ${sec}s`;
+    if (j.state === 'done' || j.state === 'error'){
+      clearInterval(_fsPollTimer); _fsPollTimer = null;
+      const res = j.result || {};
+      if (st) st.textContent = `✅ เสร็จแล้ว! สำเร็จ ${res.ok||0} · ขายรวม ${Number(res.sold||0).toLocaleString()} ตัว · ได้เหรียญ +${Number(res.coins||0).toLocaleString()} · พลาด ${res.fail||0}`;
+      _fsSig = '';
+      await loadFrogSell();
+    }
+  }, 1000);
+}
+
+async function fsStopRun(){
+  const st = document.getElementById('fs-status');
+  await API.post('/api/frog_sell/stop', {});
+  if (st) st.textContent = '⏹ ส่งคำสั่งหยุดแล้ว';
+  _fsSig = ''; await loadFrogSell();
+}
+
+function fsDownloadZip(){
+  if (!FS_ROWS.length){ alert('ยังไม่มีไฟล์ในรายการขายกบ'); return; }
+  window.location = '/api/frog_sell/zip';
+}
+
+async function fsClearAll(){
+  if (!confirm('ล้างรายการขายกบทั้งหมด?')) return;
+  await API.post('/api/frog_sell/clear', {});
+  _fsSig = '';
+  const st = document.getElementById('fs-status');
+  if (st) st.textContent = 'ล้างรายการเรียบร้อย · พร้อมรับไฟล์ .xml หรือ .zip';
+  loadFrogSell();
+}
+
+async function fsDeleteOne(fid){
+  await API.post('/api/frog_sell/delete', {id: fid});
+  _fsSig = ''; loadFrogSell();
+}
+
+async function loadFrogSell(){
+  try{
+    const d = await API.get('/api/frog_sell/list');
+    const next = d.rows || [];
+    const logs = Array.isArray(d.logs) ? d.logs : [];
+    const active = !!d.active;
+    const lastLog = logs.length ? logs[logs.length - 1] : '';
+    const sig = [
+      next.length, active ? 1 : 0, logs.length, lastLog,
+      next.map(r => `${r.id}:${r.status}:${r.sold_count||0}:${r.coin??''}:${r.revived?1:0}`).join(','),
+    ].join('|');
+    FS_ROWS = next;
+    FS_LOGS = logs;
+    FS_ACTIVE = active;
+    if (sig !== _fsSig){
+      _fsSig = sig;
+      renderFrogSell();
+    }
+    if (active && !_fsPollTimer && !_fsFastTimer){
+      _fsFastTimer = setInterval(loadFrogSell, 1500);
+    } else if (!active && _fsFastTimer){
+      clearInterval(_fsFastTimer); _fsFastTimer = null;
+    }
+  }catch(e){}
+}
+
+function renderFrogSell(){
+  const rows = FS_ROWS || [];
+  const logs = FS_LOGS || [];
+  const okN = rows.filter(r => r.status === 'done').length;
+  const totSold = rows.reduce((acc, r) => acc + Number(r.sold_count || 0), 0);
+  const totCoins = rows.reduce((acc, r) => acc + Number(r.coin_gained || 0), 0);
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('fs-queue-badge', `${rows.length} ไอดี`);
+  setTxt('fs-st-total', rows.length);
+  setTxt('fs-st-ok', okN);
+  setTxt('fs-st-sold', totSold.toLocaleString());
+  setTxt('fs-st-coins', '+' + totCoins.toLocaleString());
+  setTxt('fs-log-cnt', `${logs.length} บรรทัด`);
+  const logEl = document.getElementById('fs-log');
+  if (logEl){
+    const nearBottom = !_fsLogInit || (logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 28);
+    logEl.textContent = logs.length ? logs.join('\n') : (rows.length ? 'พร้อมขายกบ — เลือกดาวแล้วกด "🐸 เริ่มขายกบ"' : 'ยังไม่มี log — โยนไฟล์ .xml แล้วกด "🐸 เริ่มขายกบ"');
+    if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+    _fsLogInit = true;
+  }
+
+  const q = (document.getElementById('fs-q')?.value || '').toLowerCase().trim();
+  const filt = q ? rows.filter(r => {
+    const hay = [r.out_filename, r.filename, r.rsn, r.status, r.error].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : rows;
+  setTxt('fs-tbl-count', filt.length);
+  const tb = document.getElementById('fs-tbody');
+  if (!tb) return;
+  if (!filt.length){
+    tb.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:18px">ยังไม่มีไฟล์ — ลากไฟล์ .xml หรือ .zip มาวางด้านบนได้เลย</td></tr>';
+    return;
+  }
+  tb.innerHTML = filt.slice(0, 200).map(r => {
+    const st = r.status || 'pending';
+    let stPill = '<span class="pill">⏳ รอคิว</span>';
+    if (st === 'done') stPill = `<span class="pill g">${r.revived ? '♻ ' : ''}✔ สำเร็จ</span>`;
+    else if (st === 'error') stPill = `<span class="pill r" title="${_escHtml(r.error||'')}">❌ ${_escHtml((r.error||'error').slice(0,28))}</span>`;
+    const dispFn = r.out_filename || r.filename || r.id;
+    const preC = r.pre_coin != null ? Number(r.pre_coin).toLocaleString() : '-';
+    const curC = r.coin != null ? Number(r.coin).toLocaleString() : '-';
+    const gainC = Number(r.coin_gained || 0);
+    const coinTxt = (r.coin != null)
+      ? `<span>${preC} → <b>${curC}</b></span>${gainC > 0 ? ` <span class="pill g" style="padding:1px 6px;font-size:11px">+${gainC.toLocaleString()}</span>` : ''}`
+      : '<span class="muted">-</span>';
+    const byG = r.sold_by_grade || {};
+    const gBreak = Object.keys(byG).sort((a,b)=>Number(a)-Number(b)).map(g=>`${g}★×${byG[g]}`).join(' ');
+    const soldTxt = (r.sold_count > 0)
+      ? `<b>${Number(r.sold_count).toLocaleString()} ตัว</b>${gBreak ? `<div class="muted" style="font-size:11px">${_escHtml(gBreak)}</div>` : ''}`
+      : (st === 'done' ? '<span class="muted">0 ตัว</span>' : '<span class="muted">-</span>');
+    return `<tr>
+      <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${_escHtml(dispFn)}"><b>${_escHtml(dispFn)}</b></td>
+      <td style="white-space:nowrap"><b>${_escHtml(r.rsn||'-')}</b> <span class="muted">LV${r.level||0}</span></td>
+      <td style="white-space:nowrap">${coinTxt}</td>
+      <td>${soldTxt}</td>
+      <td>${st === 'done' ? Number(r.frogs_left||0).toLocaleString() : '-'}</td>
+      <td>${stPill}</td>
+      <td><a class="pill g" style="text-decoration:none;white-space:nowrap" href="/api/frog_sell/xml?id=${encodeURIComponent(r.id)}">⬇ .xml</a></td>
+      <td><button class="small ghost" style="margin:0;padding:3px 8px" onclick="fsDeleteOne('${r.id}')">🗑</button></td>
+    </tr>`;
+  }).join('');
+}
 
 let RV_ROWS = [], RV_LOGS = [], RV_ACTIVE = false, _rvSig = '', _rvPoll = null;
 
