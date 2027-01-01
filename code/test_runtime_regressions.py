@@ -3143,6 +3143,65 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
             self.assertEqual(played_b, ['st20', 'st19', 'st20', 'st21'])
             self.assertEqual(out_b['last_stage'], 'st21')
 
+    def test_hero_check_ruby_tickets_in_filename_and_hit_copy(self):
+        import re, shutil, tempfile
+        src = (ROOT / 'web_app.py').read_text(encoding='utf-8')
+        s1 = src.index('def _checked_tk_rb(')
+        e1 = src.index('\ndef _export_checked_hits_folder(', s1)
+        s2 = src.index('_TK_RB_PREFIX_RE =')
+        e2 = src.index('\ndef _login_stage_xml(', s2)
+        ns = {
+            'os': os, 're': re, 'shutil': shutil,
+            'json': __import__('json'), 'time': __import__('time'),
+            'uuid': __import__('uuid'), 'threading': __import__('threading'),
+            'LOGIN_LOCK': __import__('threading').Lock(),
+            'LOGIN_DIR': '', 'LOGIN_DB': '',
+            '_combo_folder_parts': lambda cc: ('ranger(1)', '+'.join(cc)),
+            '_rec_hit_combo_codes': lambda rec: [h['code'] for h in (rec.get('hits') or []) if h.get('code')],
+        }
+        exec(src[s2:e2], ns)
+        exec(src[s1:e1], ns)
+
+        rec_done = {
+            'id': 'chk_1',
+            'name': 'chk_acct1_123456',
+            'filename': 'acct1.xml',
+            'status': 'done',
+            'snapshot': {
+                'user_key': 'u99887766',
+                'ruby': 1250,
+                'tickets': {'premium': 10, 'classic': 3, 'event': 5, 'total': 18},
+            },
+            'hits': [{'code': 'u1794e-iz', 'target': 'u1794e-iz'}],
+        }
+        tk, rb = ns['_checked_tk_rb'](rec_done)
+        self.assertEqual((tk, rb), (18, 1250))
+        self.assertEqual(ns['_format_checked_xml_name']('acct1.xml', tk, rb), '18Tk_1250Rb_acct1.xml')
+        self.assertEqual(ns['_format_checked_xml_name']('5Tk_100Rb_acct1.xml', tk, rb), '18Tk_1250Rb_acct1.xml')
+        self.assertEqual(
+            ns['_format_checked_hit_xml_name'](rec_done, 'Izuku', '99887766'),
+            '18Tk_1250Rb_Izuku+[99887766]+_LINE_COCOS_PREF_KEY.xml',
+        )
+        # Unchecked pending record does not get 0Tk_0Rb_ prefix
+        self.assertEqual(ns['_checked_tk_rb']({'status': 'pending', 'snapshot': {}}), (None, None))
+        self.assertEqual(
+            ns['_format_checked_hit_xml_name']({'status': 'pending', 'snapshot': {}}, 'Izuku', '99887766'),
+            'Izuku+[99887766]+_LINE_COCOS_PREF_KEY.xml',
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            src_xml = os.path.join(td, 'src.xml')
+            with open(src_xml, 'w', encoding='utf-8') as fh:
+                fh.write('<map/>')
+            rec_done['xml_path'] = src_xml
+            dest_root = os.path.join(td, 'checked-hit')
+            dest = ns['_write_checked_hit_copy'](rec_done, dest_root)
+            self.assertTrue(os.path.isfile(dest))
+            self.assertEqual(
+                os.path.basename(dest),
+                '18Tk_1250Rb_u1794e-iz+[99887766]+_LINE_COCOS_PREF_KEY.xml',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

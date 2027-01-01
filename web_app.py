@@ -2848,6 +2848,54 @@ def _combo_folder_parts(combo_codes: list[str]) -> tuple[str, str]:
     return (f"ranger({len(codes)})", hero_dir)
 
 
+def _checked_tk_rb(rec: dict) -> tuple[int | None, int | None]:
+    """Return ``(tickets_total, ruby)`` from a checked record's snapshot, or ``(None, None)`` if unchecked."""
+    snap = (rec or {}).get("snapshot") or {}
+    if not isinstance(snap, dict) or ("ruby" not in snap and "tickets" not in snap and (rec or {}).get("status") != "done"):
+        return None, None
+    try:
+        rb = max(0, int(snap.get("ruby") or 0))
+    except Exception:
+        rb = 0
+    tk_obj = snap.get("tickets")
+    tk = 0
+    if isinstance(tk_obj, dict):
+        if tk_obj.get("total") is not None:
+            try:
+                tk = int(tk_obj.get("total") or 0)
+            except Exception:
+                tk = 0
+        else:
+            for k in ("premium", "classic", "event"):
+                try:
+                    tk += int(tk_obj.get(k) or 0)
+                except Exception:
+                    pass
+    elif tk_obj is not None:
+        try:
+            tk = int(tk_obj or 0)
+        except Exception:
+            tk = 0
+    return max(0, tk), rb
+
+
+def _format_checked_xml_name(orig_name: str, tickets: int | None, ruby: int | None) -> str:
+    """Format checked XML filename as ``{Tk}Tk_{Rb}Rb_{orig}.xml`` without duplicate prefixes."""
+    return _format_login_xml_name(orig_name, tickets, ruby, rename=True)
+
+
+def _format_checked_hit_xml_name(rec: dict, tag: str, uid: str) -> str:
+    """Format HIT XML filename as ``{Tk}Tk_{Rb}Rb_{Hero}+[{uid}]+_LINE_COCOS_PREF_KEY.xml``."""
+    safe_tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(tag or "HIT"))[:80]
+    safe_uid = re.sub(r"[^A-Za-z0-9_\-]+", "", str(uid or ""))
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", f"{safe_tag}+[{safe_uid}]+") or str((rec or {}).get("name") or "hit")
+    fn = f"{base}_LINE_COCOS_PREF_KEY.xml"
+    tk, rb = _checked_tk_rb(rec)
+    if tk is not None or rb is not None:
+        return f"{max(0, int(tk or 0))}Tk_{max(0, int(rb or 0))}Rb_{fn}"
+    return fn
+
+
 def _write_checked_hit_copy(rec: dict, dest_root: str, move: bool = False) -> str:
     """Copy (or move) a HIT record's XML into ``dest_root/ranger(N)/<HeroNames>/...xml`` cleanly."""
     xp = rec.get("xml_path") or ""
@@ -2861,8 +2909,7 @@ def _write_checked_hit_copy(rec: dict, dest_root: str, move: bool = False) -> st
     os.makedirs(target_dir, exist_ok=True)
     snap = rec.get("snapshot") or {}
     uid = re.sub(r"[^A-Za-z0-9_\-]+", "", str(snap.get("user_key") or snap.get("rsn") or rec.get("id") or "")[-8:]) or "uid"
-    base_tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", hero_dir)[:80]
-    fn = f"{base_tag}+[{uid}]+_LINE_COCOS_PREF_KEY.xml"
+    fn = _format_checked_hit_xml_name(rec, hero_dir, uid)
     dest = os.path.join(target_dir, fn)
     if os.path.abspath(xp) != os.path.abspath(dest):
         if move:
@@ -3017,7 +3064,9 @@ def _account_units(
         evt = int(tot.get("event") or 0)
         tickets = {"premium": prem, "classic": clc, "event": evt,
                    "total": prem + clc + evt}
-    except Exception: pass
+    except Exception as _tk_exc:
+        if _is_ipban(_tk_exc) or _is_transient(_tk_exc):
+            raise
     def _n(v):
         if isinstance(v, dict):
             for k in ("amount", "value", "count", "total"):
@@ -3027,10 +3076,11 @@ def _account_units(
         except Exception: return 0
     def _s(v):
         return str(v) if (v is not None and not isinstance(v, (dict, list))) else ""
+    rb_home = _extract_ruby_balance(home or {})
     if lr is not None:
         snap = {
             "user_key": _s(lr.user_key), "mid": _s(lr.mid), "rsn": _s(lr.rsn),
-            "level": _n(lr.level), "ruby": _n(lr.ruby), "coin": _n(lr.coin),
+            "level": _n(lr.level), "ruby": max(_n(lr.ruby), _n(rb_home)), "coin": _n(lr.coin),
             "guild": _s(lr.guild_name), "last_stage": _s(lr.last_stage),
             "tickets": tickets,
         }
@@ -3039,7 +3089,7 @@ def _account_units(
         snap = {
             "user_key": _s(player.get("userKey")), "mid": _s(player.get("mid")),
             "rsn": _s(player.get("rsn")), "level": _n(player.get("level")),
-            "ruby": max(_n(player.get("ruby")), _n(_extract_ruby_balance(home or {}))),
+            "ruby": max(_n(player.get("ruby")), _n(rb_home)),
             "coin": _n(player.get("coin")),
             "guild": "", "last_stage": _s(player.get("lastStageCode")),
             "tickets": tickets,
@@ -3052,14 +3102,15 @@ def _stage_hero_xml(xml_text: str, filename: str):
     if not parsed:
         raise ValueError("ไฟล์ XML ไม่ถูกต้อง (ไม่มี _UDID หรือ LF_AC)")
     os.makedirs(CHECKED_DIR, exist_ok=True)
-    short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(os.path.basename(filename or ""))[0]) or "acct"
+    orig_fn = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
+    short = re.sub(r"[^A-Za-z0-9_\-]+", "_", os.path.splitext(orig_fn)[0]) or "acct"
     cid = f"chk_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
     name = f"chk_{short[:40]}_{cid[-6:]}"
     xml_path = os.path.join(CHECKED_DIR, f"{name}.xml")
     with open(xml_path, "w", encoding="utf-8") as f:
         f.write(xml_text)
     rec = {
-        "id": cid, "name": name, "filename": filename,
+        "id": cid, "name": name, "filename": orig_fn, "out_filename": orig_fn,
         "udid": parsed["udid"], "nation": parsed["nation"],
         "xml_path": xml_path, "saved_at": int(time.time()),
         "codes": [], "team": [], "snapshot": {}, "targets": [],
@@ -3156,9 +3207,11 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None, wid: int
         if proxy_bal is not None and px:
             proxy_bal.release(px)
     hits = _match_hits(codes, list(targets or []))
+    tk_val, rb_val = _checked_tk_rb({"snapshot": snap, "status": "done"})
+    out_fn = _format_checked_xml_name(rec.get("filename") or rec.get("name") or "", tk_val, rb_val)
     updated = _checked_db_update(
         cid,
-        {"codes": codes, "team": team, "snapshot": snap,
+        {"codes": codes, "team": team, "snapshot": snap, "out_filename": out_fn,
          "targets": list(targets or []), "hits": hits, "status": "done"},
         remove_keys=("err",),
     )
@@ -3170,9 +3223,9 @@ def _run_pending_check(cid: str, targets, proxy_bal=None, stop_ev=None, wid: int
     if jid and wid:
         if hits:
             hc = ",".join(h.get("code") or "" for h in hits[:3])
-            _job_wlog(jid, wid, f"★ HIT {fn_short[:15]} [{hc}]", ok_inc=1, hit_inc=1)
+            _job_wlog(jid, wid, f"★ HIT {fn_short[:12]} 💎{rb_val} 🎫{tk_val} [{hc}]", ok_inc=1, hit_inc=1)
         else:
-            _job_wlog(jid, wid, f"OK {fn_short[:18]} ({len(codes)}u)", ok_inc=1)
+            _job_wlog(jid, wid, f"OK {fn_short[:14]} 💎{rb_val} 🎫{tk_val} ({len(codes)}u)", ok_inc=1)
     return updated or rec
 
 def _run_hero_check(xml_text: str, filename: str, targets):
@@ -3221,14 +3274,21 @@ def _run_hero_check(xml_text: str, filename: str, targets):
                 continue
             raise
     hits = _match_hits(codes, targets)
+    tk_val, rb_val = _checked_tk_rb({"snapshot": snap, "status": "done"})
+    out_fn = _format_checked_xml_name(filename or name, tk_val, rb_val)
     rec = {
-        "id": cid, "name": name, "filename": filename,
+        "id": cid, "name": name, "filename": filename, "out_filename": out_fn,
         "udid": parsed["udid"], "nation": parsed["nation"],
         "xml_path": xml_path, "saved_at": int(time.time()),
         "codes": codes, "team": team, "snapshot": snap,
-        "targets": list(targets or []), "hits": hits,
+        "targets": list(targets or []), "hits": hits, "status": "done",
     }
     db = _checked_db_load(); db[cid] = rec; _checked_db_save(db)
+    if hits:
+        try:
+            _write_checked_hit_copy(rec, CHECKED_HIT_DIR)
+        except Exception:
+            pass
     return rec
 
 def _purge_stray_chk_accounts():
@@ -3281,8 +3341,9 @@ def _stage_hero_xml_many(items, on_step=None) -> tuple[int, int]:
             with open(xml_path, "w", encoding="utf-8") as f:
                 f.write(xml_text)
             is_ext = False
+        orig_fn = os.path.basename((filename or "upload.xml").replace("\\", "/")).strip() or "upload.xml"
         new_recs[cid] = {
-            "id": cid, "name": name, "filename": os.path.basename(filename or "upload.xml"),
+            "id": cid, "name": name, "filename": orig_fn, "out_filename": orig_fn,
             "udid": parsed["udid"], "nation": parsed["nation"],
             "xml_path": xml_path, "external": bool(is_ext), "saved_at": now_ts,
             "codes": [], "team": [], "snapshot": {}, "targets": [],
@@ -8483,6 +8544,12 @@ class Handler(BaseHTTPRequestHandler):
             rows = []
             for r in vals:
                 row = {k: v for k, v in r.items() if k != "_lf_ac"}
+                if not row.get("out_filename"):
+                    tk_v, rb_v = _checked_tk_rb(row)
+                    if tk_v is not None or rb_v is not None:
+                        row["out_filename"] = _format_checked_xml_name(
+                            row.get("filename") or row.get("name") or "", tk_v, rb_v
+                        )
                 c_list = r.get("codes") or []
                 for c in set(c_list):
                     stock_counts[c] = stock_counts.get(c, 0) + 1
@@ -8524,7 +8591,11 @@ class Handler(BaseHTTPRequestHandler):
             if not rec or not os.path.exists(rec.get("xml_path", "")):
                 self._send(404, b"not found", "text/plain"); return
             with open(rec["xml_path"], "rb") as fh:
-                fn = os.path.basename(rec.get("filename") or rec.get("xml_path"))
+                fn = rec.get("out_filename") or ""
+                if not fn:
+                    tk_v, rb_v = _checked_tk_rb(rec)
+                    fn = _format_checked_xml_name(rec.get("filename") or rec.get("xml_path"), tk_v, rb_v)
+                fn = os.path.basename(fn)
                 self._send(200, fh.read(), "application/xml; charset=utf-8",
                            headers={"content-disposition": f'attachment; filename="{fn}"'})
             return
@@ -8553,8 +8624,7 @@ class Handler(BaseHTTPRequestHandler):
                     uid = (rec.get("snapshot", {}).get("user_key") or "")[-8:]
                     grp_dir, hero_dir = _combo_folder_parts(cc) if cc else ("ranger(1)", hero_code or "HIT")
                     tag = hero_dir if (wanted_combo or (not hero_code and cc)) else (hero_code or "HIT")
-                    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", f"{tag}+[{uid}]+") or rec.get("name", "hit")
-                    fn_xml = f"{base}_LINE_COCOS_PREF_KEY.xml"
+                    fn_xml = _format_checked_hit_xml_name(rec, tag, uid)
                     if not wanted_combo and not hero_code and cc:
                         arc = f"{grp_dir}/{hero_dir}/{fn_xml}"
                     else:
@@ -8575,6 +8645,62 @@ class Handler(BaseHTTPRequestHandler):
                 dl_name = "hero_check_hits.zip"
             self._send(200, buf.getvalue(), "application/zip",
                        headers={"content-disposition": f'attachment; filename="{dl_name}"'})
+            return
+
+        if path == "/api/check/zip_all":
+            db = _checked_db_load()
+            buf = io.BytesIO()
+            ok_n, fail_n = 0, 0
+            used_names: set[str] = set()
+            report_lines = []
+            z_comp = zipfile.ZIP_STORED if len(db) > 5000 else zipfile.ZIP_DEFLATED
+            with zipfile.ZipFile(buf, "w", z_comp) as zf:
+                for rec in sorted(db.values(), key=lambda r: r.get("saved_at", 0)):
+                    xp = rec.get("xml_path") or ""
+                    if not xp or not os.path.isfile(xp):
+                        continue
+                    st = rec.get("status") or ("error" if rec.get("err") else "done")
+                    if st == "pending":
+                        continue
+                    is_err = (st == "error" or bool(rec.get("err")))
+                    if is_err:
+                        arc = "failed/" + os.path.basename(rec.get("filename") or os.path.basename(xp))
+                        fail_n += 1
+                    else:
+                        fn = rec.get("out_filename") or ""
+                        if not fn:
+                            tk_v, rb_v = _checked_tk_rb(rec)
+                            fn = _format_checked_xml_name(rec.get("filename") or os.path.basename(xp), tk_v, rb_v)
+                        arc = os.path.basename(fn)
+                        ok_n += 1
+                    if arc in used_names:
+                        base, ext = os.path.splitext(arc)
+                        k = 2
+                        while f"{base}_{k}{ext}" in used_names:
+                            k += 1
+                        arc = f"{base}_{k}{ext}"
+                    used_names.add(arc)
+                    zf.write(xp, arcname=arc)
+                    snap = rec.get("snapshot") or {}
+                    tk_obj = snap.get("tickets") or {}
+                    tk_tot = tk_obj.get("total") if isinstance(tk_obj, dict) else 0
+                    if not is_err:
+                        hits_str = ",".join(h.get("code") or "" for h in (rec.get("hits") or []))
+                        report_lines.append(
+                            f"[OK] {arc} | rsn={snap.get('rsn','')} | lv={snap.get('level',0)} | "
+                            f"Tk={tk_tot} (G={tk_obj.get('premium',0)} Ev={tk_obj.get('event',0)} Cls={tk_obj.get('classic',0)}) "
+                            f"Rb={snap.get('ruby',0)} | units={len(rec.get('codes') or [])}"
+                            + (f" | HIT={hits_str}" if hits_str else "")
+                        )
+                    else:
+                        report_lines.append(f"[FAIL] {rec.get('filename','?')} | {rec.get('err','')}")
+                if report_lines:
+                    header = f"Hero Check Report: OK={ok_n}, FAIL={fail_n}, TOTAL={ok_n + fail_n}\n" + ("=" * 60) + "\n"
+                    zf.writestr("report.txt", (header + "\n".join(report_lines) + "\n").encode("utf-8"))
+            if not (ok_n + fail_n):
+                self._send(404, _json({"ok": False, "err": "ยังไม่มีรายการที่เช็คเสร็จ"})); return
+            self._send(200, buf.getvalue(), "application/zip",
+                       headers={"content-disposition": 'attachment; filename="hero_check_all.zip"'})
             return
 
         if path == "/api/login_batch/list":
@@ -10373,11 +10499,15 @@ class Handler(BaseHTTPRequestHandler):
                             with lk:
                                 done["n"] += 1; done["ok"] += 1
                                 if hits_r: done["hit"] += 1
+                            snap_r = rec.get("snapshot") or {}
+                            tk_r = (snap_r.get("tickets") or {}).get("total", 0)
+                            rb_r = snap_r.get("ruby", 0)
+                            disp_fn = rec.get("out_filename") or rec.get("filename") or "?"
                             if hits_r:
                                 hcodes = ",".join(h.get("code") or "" for h in hits_r[:4])
-                                _job_log(jid, f"  [W{wid}] ★ HIT {rec.get('filename','?')} · {hcodes}")
+                                _job_log(jid, f"  [W{wid}] ★ HIT {disp_fn} · 💎{rb_r} 🎫{tk_r} · {hcodes}")
                             else:
-                                _job_log(jid, f"  [W{wid}] ✓ {rec.get('filename','?')} · {len(rec.get('codes') or [])} ตัว")
+                                _job_log(jid, f"  [W{wid}] ✓ {disp_fn} · 💎{rb_r} 🎫{tk_r} · {len(rec.get('codes') or [])} ตัว")
                         except Exception as exc:
                             with lk:
                                 done["n"] += 1; done["fail"] += 1

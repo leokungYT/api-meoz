@@ -779,6 +779,7 @@
           <button type="button" class="small ghost" style="margin:0;background:#7c2d12;color:#fed7aa" onclick="chkStopRun()">⏹ หยุด</button>
           <button type="button" class="small ghost" style="margin:0;flex:1" onclick="chkRematchAll()">🔁 match ใหม่</button>
           <button type="button" class="small" style="margin:0;flex:1;background:#16a34a" onclick="chkZipHits()">📦 ZIP (HIT)</button>
+          <button type="button" class="small" style="margin:0;flex:1;background:#0284c7" onclick="chkZipAll()" title="โหลด .zip ทุกไอดีที่เช็คเสร็จ พร้อมชื่อไฟล์ {Tk}Tk_{Rb}Rb_">📦 ZIP (ทั้งหมด)</button>
           <button type="button" class="small danger" style="margin:0" onclick="chkClearAll()">🗑 ล้าง db</button>
         </div>
 
@@ -7034,6 +7035,10 @@ function chkZipHits(){
   window.location.href = '/api/check/zip_hits';
 }
 
+function chkZipAll(){
+  window.location.href = '/api/check/zip_all';
+}
+
 function chkZipStockHero(code){
   const c = String(code || _chkStockHero || '').trim().toLowerCase();
   if (!c) return;
@@ -7297,7 +7302,7 @@ function renderCheckedRows(){
     if (q){
       const s = r.snapshot || {};
       const hay = [
-        r.filename, r.name, s.rsn,
+        r.out_filename, r.filename, r.name, s.rsn,
         ...(r.hits||[]).map(h=>`${h.code} ${nameFor(h.code)||''}`),
         ...(r.team||[]).map(x=>`${x.code} ${nameFor(x.code)||''}`),
         ...(r.codes||[]).map(c=>`${c} ${nameFor(c)||''}`),
@@ -7336,6 +7341,7 @@ function renderCheckedRows(){
     const s = r.snapshot||{};
     const t = s.tickets||{};
     const pCnt = t.premium || 0, eCnt = t.event || 0, cCnt = t.classic || 0;
+    const tTotal = (t.total != null) ? Number(t.total || 0) : (pCnt + eCnt + cCnt);
     const tkParts = [];
     if (pCnt) tkParts.push(`<span class="pill b" style="padding:1px 7px;font-size:11px" title="ตั๋ว G (Premium)">🎫 G ${pCnt}</span>`);
     if (eCnt) tkParts.push(`<span class="pill y" style="padding:1px 7px;font-size:11px" title="ตั๋ว Event ปัจจุบัน">🎟 Ev ${eCnt}</span>`);
@@ -7354,6 +7360,10 @@ function renderCheckedRows(){
         ${im?`<img src="${im}" style="width:20px;height:20px;border-radius:50%;object-fit:cover">`:''}<span>${nm}</span></span>`;
     }).join('') || '<span class="muted">-</span>';
     const totalHeroes = r.codes_count ?? (r.codes||[]).length;
+    const dispName = r.out_filename || r.filename || r.name || '';
+    const origTitle = (r.out_filename && r.filename && r.out_filename !== r.filename)
+      ? `${r.out_filename}\n(เดิม: ${r.filename})`
+      : dispName;
 
     if (r.err || r.status === 'error'){
       return `<tr style="border-top:1px solid #fee2e2;background:#fef2f2">
@@ -7371,9 +7381,9 @@ function renderCheckedRows(){
     }
     const rowBg = (r.hits||[]).length ? '#f0fdf4' : '#ffffff';
     return `<tr style="border-top:1px solid #e2e8f0;background:${rowBg}">
-      <td style="padding:8px 10px;font-weight:600;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${r.filename||r.name||''}">${r.filename||r.name||''}</td>
+      <td style="padding:8px 10px;font-weight:600;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${origTitle.replace(/"/g,'&quot;')}">${dispName}</td>
       <td style="padding:6px 8px;white-space:nowrap"><b>${s.rsn||'-'}</b> <span class="muted">LV${s.level||0}</span></td>
-      <td style="padding:6px 8px;white-space:nowrap"><b>💎 ${s.ruby??0}</b><div style="font-size:11.5px">${tkTxt}</div></td>
+      <td style="padding:6px 8px;white-space:nowrap"><b>💎 ${Number(s.ruby??0).toLocaleString()}</b> · <span class="muted">🎫 ${tTotal.toLocaleString()}</span><div style="font-size:11.5px">${tkTxt}</div></td>
       <td style="padding:6px 8px;min-width:180px;max-width:255px">${teamTxt}</td>
       <td style="padding:6px 8px;white-space:nowrap"><button type="button" class="small ghost" style="margin:0;padding:3px 9px;white-space:nowrap" onclick="openChkAllModal('${r.id}')">👁 ${totalHeroes} ตัว</button></td>
       <td style="padding:6px 8px;min-width:120px">${hitTxt}</td>
@@ -7413,7 +7423,8 @@ async function openChkAllModal(cid){
   _chkModalRec = rec;
   const s = rec.snapshot || {};
   const tEl = document.getElementById('chk-all-title');
-  if (tEl) tEl.textContent = `🦸 ${rec.filename || rec.name || cid} (${s.rsn || '-'} · LV${s.level || 0})`;
+  const tkTot = ((s.tickets || {}).total != null) ? (s.tickets || {}).total : (((s.tickets || {}).premium || 0) + ((s.tickets || {}).event || 0) + ((s.tickets || {}).classic || 0));
+  if (tEl) tEl.textContent = `🦸 ${rec.out_filename || rec.filename || rec.name || cid} (${s.rsn || '-'} · LV${s.level || 0} · 💎${s.ruby ?? 0} · 🎫${tkTot})`;
   const qEl = document.getElementById('chk-all-q'); if (qEl) qEl.value = '';
   const fEl = document.getElementById('chk-all-flt'); if (fEl) fEl.value = 'all';
   document.getElementById('chk-all-modal').classList.add('on');
