@@ -3416,11 +3416,17 @@ class ResourceTimestampRecoveryTests(unittest.TestCase):
                         raise _api_mod.ApiError(401, {'errorCode': 401}, '/home')
                     home_calls[0] += 1
                     coin = 23685 if home_calls[0] == 1 else 223685
-                    return {'player': {'rsn': 'aa11bb22', 'uid': 'u1', 'level': 86, 'ruby': 905, 'coin': coin}}
+                    return {
+                        'player': {
+                            'rsn': 'aa11bb22', 'uid': 'u1', 'level': 86, 'ruby': 905,
+                            'coin': {'innerFree': coin, 'free': coin, 'total': coin, 'paid': 0},
+                        },
+                        'coinBalance': {'total': coin, 'free': coin, 'paid': 0},
+                    }
                 if path == '/player/units/sell':
                     ids = (kw.get('json_body') or {}).get('invenIds') or []
                     sold_batches.append(list(ids))
-                    return {'player': {'coin': 223685}}
+                    return {'player': {'coin': {'total': 223685, 'free': 223685, 'paid': 0}}}
                 return {}
 
         with tempfile.TemporaryDirectory() as td:

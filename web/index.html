@@ -1267,8 +1267,8 @@
           </div>
           <div class="row" style="gap:8px;margin-top:8px">
             <div style="flex:1">
-              <label>Workers (1–128)</label>
-              <input id="fs-workers" type="number" min="1" max="128" value="10">
+              <label>Workers (1–1000)</label>
+              <input id="fs-workers" type="number" min="1" max="1000" value="10">
             </div>
           </div>
         </div>
@@ -6650,7 +6650,7 @@ async function fsStartRun(rerunAll){
     auto_giftbox: !!document.getElementById('fs-auto-giftbox')?.checked,
     rename_xml: !!document.getElementById('fs-rename')?.checked,
     use_proxy_pool: !!document.getElementById('fs-proxy-pool')?.checked,
-    workers: Math.max(1, Math.min(128, parseInt(document.getElementById('fs-workers')?.value || '10', 10) || 10)),
+    workers: Math.max(1, Math.min(1000, parseInt(document.getElementById('fs-workers')?.value || '10', 10) || 10)),
     rerun_all: !!rerunAll,
   };
   if (st) st.textContent = `กำลังเริ่มขายกบ (${grades.map(g=>g+'★').join(', ')})...`;

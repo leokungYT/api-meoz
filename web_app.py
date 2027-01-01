@@ -7420,6 +7420,60 @@ def _fs_db_save(db: dict) -> None:
         _fs_write_disk_locked(_FROG_DB_MEM)
 
 
+def _fs_int(v, default: int = 0) -> int:
+    if isinstance(v, dict):
+        for k in ("total", "amount", "value", "count", "free"):
+            if v.get(k) is not None:
+                v = v[k]
+                break
+        else:
+            return default
+    try:
+        return int(v) if v is not None else default
+    except Exception:
+        return default
+
+
+def _extract_coin_balance(payload: dict | None) -> int | None:
+    """Extract numeric coin balance whether ``coin`` / ``coinBalance`` is a dict or int."""
+    if not isinstance(payload, dict):
+        return None
+    for top_k in ("coinBalance", "coin"):
+        cb = payload.get(top_k)
+        if isinstance(cb, dict):
+            for k in ("total", "amount", "free", "value", "count"):
+                if cb.get(k) is not None:
+                    try:
+                        return int(cb[k])
+                    except Exception:
+                        pass
+        elif cb is not None and not isinstance(cb, (list, dict)):
+            try:
+                return int(cb)
+            except Exception:
+                pass
+    for p_k in ("player", "afterRewardPlayer"):
+        pl = payload.get(p_k)
+        if isinstance(pl, dict) and pl.get("coin") is not None:
+            cv = pl["coin"]
+            if isinstance(cv, dict):
+                for k in ("total", "amount", "free", "value", "count"):
+                    if cv.get(k) is not None:
+                        try:
+                            return int(cv[k])
+                        except Exception:
+                            pass
+            elif not isinstance(cv, (list, dict)):
+                try:
+                    return int(cv)
+                except Exception:
+                    pass
+    save = payload.get("save")
+    if isinstance(save, dict):
+        return _extract_coin_balance(save)
+    return None
+
+
 def _fs_db_update(fid: str, patch: dict, flush: bool = False) -> dict | None:
     with FROG_LOCK:
         db = _fs_load_locked()
@@ -7427,7 +7481,8 @@ def _fs_db_update(fid: str, patch: dict, flush: bool = False) -> dict | None:
         if not rec:
             return None
         rec.update(patch)
-        _fs_write_disk_locked(db)
+        if flush:
+            _fs_write_disk_locked(db)
         return dict(rec)
 
 
@@ -7676,9 +7731,10 @@ def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=Non
         player = home.get("player") or {}
         rsn = str(player.get("rsn") or "").strip()
         uid = str(player.get("uid") or "").strip()
-        level = int(player.get("level") or 0)
+        level = _fs_int(player.get("level"), 0)
         ruby = _extract_ruby_balance(home)
-        pre_coin = int(player.get("coin") or 0)
+        c_home = _extract_coin_balance(home)
+        pre_coin = c_home if c_home is not None else 0
         short_tag = rsn or (rec.get("filename") or fid)[:18]
 
         if _raw_api.login_result is None and uid:
@@ -7695,9 +7751,9 @@ def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=Non
             lambda: _raw_api.player_units_equip(inven=True, team=True, deck=True),
             "units",
         )
-        ur_player = (ur or {}).get("player") or {}
-        if ur_player.get("coin") is not None:
-            pre_coin = max(pre_coin, int(ur_player.get("coin") or 0))
+        c_ur = _extract_coin_balance(ur)
+        if c_ur is not None:
+            pre_coin = max(pre_coin, c_ur)
 
         to_sell, frogs_by_grade, _ = _fs_pick_frogs_to_sell(ur or {}, sell_grades, sell_kinds)
         total_frogs_before = sum(frogs_by_grade.values())
@@ -7720,19 +7776,19 @@ def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=Non
                 for u in chunk:
                     gk = str(u["grade"])
                     sold_by_grade[gk] = sold_by_grade.get(gk, 0) + 1
-                if isinstance(sell_res, dict):
-                    sp = sell_res.get("player") or (sell_res.get("save") or {}).get("afterRewardPlayer") or {}
-                    if isinstance(sp, dict) and sp.get("coin") is not None:
-                        cur_coin = int(sp["coin"])
+                c_sell = _extract_coin_balance(sell_res)
+                if c_sell is not None:
+                    cur_coin = c_sell
 
         if sold_count > 0:
             try:
                 h_after = _call_with_retry(lambda: _raw_api.call("GET", "/home"), "home_after")
                 pa = (h_after or {}).get("player") or {}
-                if pa.get("coin") is not None:
-                    cur_coin = int(pa["coin"])
+                c_after = _extract_coin_balance(h_after)
+                if c_after is not None:
+                    cur_coin = c_after
                 if pa.get("level") is not None:
-                    level = int(pa["level"])
+                    level = _fs_int(pa.get("level"), level)
                 rb2 = _extract_ruby_balance(h_after or {})
                 if rb2 is not None:
                     ruby = rb2
@@ -7773,7 +7829,7 @@ def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=Non
             "elapsed_ms": int((time.time() - t0) * 1000),
             "error": "",
         }
-        return _fs_db_update(fid, patch, flush=True) or {**rec, **patch}
+        return _fs_db_update(fid, patch, flush=bool(opts.get("flush", True))) or {**rec, **patch}
     except Exception as exc:
         err_msg = str(exc)[:240]
         _fs_log(f"❌ [{(rec.get('rsn') or rec.get('filename') or fid)[:18]}] พลาด: {err_msg[:120]}")
@@ -7781,7 +7837,7 @@ def _fs_run_one(fid: str, opts: dict, proxy_fn=None, stop_ev=None, proxy_bal=Non
             "status": "error",
             "elapsed_ms": int((time.time() - t0) * 1000),
             "error": err_msg,
-        }, flush=True)
+        }, flush=bool(opts.get("flush", True)))
         raise RuntimeError(err_msg)
     finally:
         try:
@@ -11016,7 +11072,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/frog_sell/run":
             if _FROG_ACTIVE[0]:
                 self._send(200, _json({"ok": False, "err": "กำลังขายกบอยู่แล้ว — รอให้จบหรือกดหยุดก่อน"})); return
-            workers = max(1, min(128, int(body.get("workers") or 10)))
+            workers = max(1, min(1000, int(body.get("workers") or 10)))
             use_proxy_pool = bool(body.get("use_proxy_pool", False))
             rerun_all = bool(body.get("rerun_all", False))
             raw_grades = body.get("grades")
@@ -11033,6 +11089,7 @@ class Handler(BaseHTTPRequestHandler):
                 "auto_revive": bool(body.get("auto_revive", True)),
                 "auto_giftbox": bool(body.get("auto_giftbox", False)),
                 "rename_xml": bool(body.get("rename_xml", True)),
+                "flush": False,
             }
             db = _fs_db_load()
             if rerun_all:
